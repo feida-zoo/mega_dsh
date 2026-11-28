@@ -1,0 +1,5 @@
+# Mega host service. Preset declarations are added after the native capability spike.
+- insert:
+    - id: mega
+      name: '@mega-dsh/mega'
+      config: {}

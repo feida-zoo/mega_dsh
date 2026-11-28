@@ -1,0 +1,1141 @@
+import { randomUUID } from 'node:crypto';
+import {
+  BudgetError,
+  DependencyError,
+  InvalidStateError,
+  LimitError,
+  NotFoundError,
+  RevisionConflictError,
+  StaleExecutionError,
+  ValidationError,
+} from './errors.js';
+import { MemoryTaskRepository } from './repository.js';
+
+export const TASK_STATUSES = Object.freeze([
+  'pending',
+  'ready',
+  'running',
+  'blocked',
+  'succeeded',
+  'failed',
+  'cancelled',
+]);
+
+const TERMINAL = new Set(['succeeded', 'failed', 'cancelled']);
+const copy = (value) => value === undefined ? undefined : structuredClone(value);
+const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+
+function requireString(value, field) {
+  if (typeof value !== 'string' || value.length === 0) {
+    throw new ValidationError('invalid_field', `${field} must be a non-empty string`, { field });
+  }
+  return value;
+}
+
+function nonNegative(value, field, fallback = 0) {
+  const result = value ?? fallback;
+  if (typeof result !== 'number' || !Number.isFinite(result) || result < 0) {
+    throw new ValidationError('invalid_field', `${field} must be a finite non-negative number`, { field });
+  }
+  return result;
+}
+
+function integer(value, field, fallback, minimum = 0) {
+  const result = value ?? fallback;
+  if (!Number.isSafeInteger(result) || result < minimum) {
+    throw new ValidationError('invalid_field', `${field} must be an integer >= ${minimum}`, { field });
+  }
+  return result;
+}
+
+function errorRecord(error, fallbackCode = 'execution_failed') {
+  if (isObject(error) && error.code === 'task_cancelled') return copy(error);
+  const source = isObject(error) ? error : {};
+  const code = typeof source.code === 'string' ? source.code : fallbackCode;
+  const message = typeof source.message === 'string'
+    ? source.message
+    : typeof error === 'string'
+      ? error
+      : 'Execution failed';
+  const result = {
+    code,
+    message,
+    retryable: source.retryable !== false,
+  };
+  if (source.details !== undefined) result.details = copy(source.details);
+  if (source.stack !== undefined) result.stack = String(source.stack);
+  return result;
+}
+
+function failureFromResult(result) {
+  if (!isObject(result)) return null;
+  if (result.ok !== false && result.status !== 'failed' && result.outcome !== 'failure') return null;
+  return errorRecord(result.error ?? {
+    code: 'execution_failed',
+    message: result.summary ?? result.message ?? 'Executor reported failure',
+    retryable: result.retryable,
+    details: result.data,
+  });
+}
+
+function normalizeResult(result, now) {
+  if (isObject(result)) {
+    return {
+      ok: true,
+      summary: typeof result.summary === 'string' ? result.summary : '',
+      data: copy(result.data ?? result.value ?? null),
+      metadata: copy(result.metadata ?? {}),
+      usage: { amount: nonNegative(result.usage?.amount ?? result.cost, 'result.usage.amount', 0) },
+      completedAt: now,
+    };
+  }
+  return {
+    ok: true,
+    summary: '',
+    data: copy(result ?? null),
+    metadata: {},
+    usage: { amount: 0 },
+    completedAt: now,
+  };
+}
+
+function normalizeArtifacts(artifacts) {
+  if (artifacts === undefined) return [];
+  if (!Array.isArray(artifacts)) {
+    throw new ValidationError('invalid_artifacts', 'artifacts must be an array');
+  }
+  return artifacts.map((artifact, index) => {
+    if (!isObject(artifact)) {
+      throw new ValidationError('invalid_artifacts', `Artifact ${index} must be an object`);
+    }
+    return {
+      id: artifact.id ?? `artifact-${index + 1}`,
+      name: artifact.name ?? `Artifact ${index + 1}`,
+      uri: artifact.uri ?? null,
+      mimeType: artifact.mimeType ?? null,
+      data: copy(artifact.data ?? null),
+      metadata: copy(artifact.metadata ?? {}),
+    };
+  });
+}
+
+/**
+ * UI/DSH-independent dynamic DAG scheduler.
+ *
+ * Public mutations are serialized, while executor promises run concurrently.
+ * Every task write uses repository.saveTask(task, previousRevision). A Host can
+ * therefore back this class with durable storage without importing DSH here.
+ */
+export class Scheduler {
+  #repository;
+  #executor;
+  #limits;
+  #clock;
+  #timers;
+  #idGenerator;
+  #autoStart;
+  #onError;
+  #queue = Promise.resolve();
+  #active = new Map();
+  #wakeTimer = null;
+  #wakeAt = null;
+  #activityWaiters = new Set();
+  #listeners = new Set();
+
+  constructor({
+    repository = new MemoryTaskRepository(),
+    executor,
+    limits = {},
+    clock = () => Date.now(),
+    timers = globalThis,
+    idGenerator = () => randomUUID(),
+    autoStart = false,
+    onError,
+  } = {}) {
+    if (typeof executor?.execute !== 'function') {
+      throw new ValidationError('invalid_executor', 'executor.execute(context) is required');
+    }
+    this.#repository = repository;
+    this.#executor = executor;
+    this.#clock = clock;
+    this.#timers = timers;
+    this.#idGenerator = idGenerator;
+    this.#autoStart = autoStart;
+    this.#onError = onError;
+    const globalBudget = limits.budget ?? {};
+    this.#limits = {
+      maxConcurrent: integer(limits.maxConcurrent, 'limits.maxConcurrent', 4, 1),
+      maxDepth: integer(limits.maxDepth, 'limits.maxDepth', 8, 0),
+      maxChildren: integer(limits.maxChildren ?? limits.maxSubtasks, 'limits.maxChildren', 16, 0),
+      maxAgents: integer(limits.maxAgents ?? limits.maxTotalAgents, 'limits.maxAgents', 64, 1),
+      maxAttempts: integer(limits.maxAttempts, 'limits.maxAttempts', 8, 1),
+      budget: {
+        limit: globalBudget.limit ?? null,
+        unit: globalBudget.unit ?? 'units',
+      },
+    };
+    if (this.#limits.budget.limit !== null) {
+      nonNegative(this.#limits.budget.limit, 'limits.budget.limit');
+    }
+  }
+
+  #now() {
+    const value = typeof this.#clock === 'function' ? this.#clock() : this.#clock.now();
+    const timestamp = value instanceof Date ? value.getTime() : value;
+    if (!Number.isFinite(timestamp)) throw new ValidationError('invalid_clock', 'clock must return milliseconds');
+    return timestamp;
+  }
+
+  #enqueue(operation, notify = true) {
+    const run = this.#queue.then(async () => {
+      try {
+        return await operation();
+      } finally {
+        if (notify) this.#notifyActivity();
+      }
+    });
+    this.#queue = run.then(() => undefined, () => undefined);
+    return run;
+  }
+
+  #background(operation) {
+    this.#enqueue(operation).catch((error) => this.#onError?.(error));
+  }
+
+  #notifyActivity() {
+    for (const resolve of this.#activityWaiters) resolve();
+    this.#activityWaiters.clear();
+  }
+
+  async #command(commandId, type, operation) {
+    if (commandId === undefined || commandId === null) return operation();
+    requireString(commandId, 'commandId');
+    const previous = await this.#repository.getCommand(commandId);
+    if (previous) return copy(previous.response);
+    const response = await operation();
+    await this.#repository.saveCommand({
+      commandId,
+      type,
+      response: copy(response),
+      createdAt: this.#now(),
+    });
+    return copy(response);
+  }
+
+  async #requireTask(taskId) {
+    requireString(taskId, 'taskId');
+    const task = await this.#repository.getTask(taskId);
+    if (!task) throw new NotFoundError('task_not_found', `Task ${taskId} does not exist`, { taskId });
+    return task;
+  }
+
+  #checkRevision(task, expectedRevision) {
+    if (expectedRevision === undefined) return;
+    if (!Number.isSafeInteger(expectedRevision)) {
+      throw new ValidationError('invalid_revision', 'expectedRevision must be an integer');
+    }
+    if (task.revision !== expectedRevision) {
+      throw new RevisionConflictError(task.id, expectedRevision, task.revision);
+    }
+  }
+
+  #event(task, type, data = {}) {
+    return {
+      sequence: (task.events.at(-1)?.sequence ?? 0) + 1,
+      type,
+      at: this.#now(),
+      revision: task.revision,
+      data: copy(data),
+    };
+  }
+
+  #emit(task, event) {
+    for (const listener of this.#listeners) {
+      try {
+        listener({ taskId: task.id, sessionId: task.sessionId, ...copy(event) });
+      } catch (error) {
+        this.#onError?.(error);
+      }
+    }
+  }
+
+  async #commit(task, expectedRevision, type, data = {}) {
+    task.revision = expectedRevision + 1;
+    task.updatedAt = this.#now();
+    const event = this.#event(task, type, data);
+    task.events.push(event);
+    await this.#repository.saveTask(task, expectedRevision);
+    this.#emit(task, event);
+    return task;
+  }
+
+  #normalizeTask(spec, parent = null) {
+    if (!isObject(spec)) throw new ValidationError('invalid_task', 'Task specification must be an object');
+    const id = spec.id ?? this.#idGenerator('task');
+    requireString(id, 'task.id');
+    const sessionId = parent?.sessionId ?? spec.sessionId;
+    requireString(sessionId, 'task.sessionId');
+    requireString(spec.objective, 'task.objective');
+    const role = spec.role ?? (parent ? 'worker' : 'worker');
+    if (!['boss', 'admin', 'worker'].includes(role)) {
+      throw new ValidationError('invalid_role', 'role must be boss, admin, or worker');
+    }
+    const retry = spec.retry ?? {};
+    const maxAttempts = retry.maxAttempts
+      ?? (spec.maxRetries === undefined ? undefined : spec.maxRetries + 1)
+      ?? spec.maxAttempts
+      ?? 3;
+    integer(maxAttempts, 'task.retry.maxAttempts', 3, 1);
+    if (maxAttempts > this.#limits.maxAttempts) {
+      throw new LimitError('retry_limit', `maxAttempts cannot exceed ${this.#limits.maxAttempts}`);
+    }
+    const timeoutMs = spec.timeoutMs === null ? null : integer(spec.timeoutMs, 'task.timeoutMs', 60_000, 1);
+    const budget = spec.budget ?? {};
+    const limit = budget.limit ?? null;
+    if (limit !== null) nonNegative(limit, 'task.budget.limit');
+    const now = this.#now();
+    const task = {
+      id,
+      sessionId,
+      parentId: parent?.id ?? spec.parentId ?? null,
+      childIds: [],
+      dependsOn: [...new Set(spec.dependsOn ?? [])],
+      depth: parent ? parent.depth + 1 : integer(spec.depth, 'task.depth', 0, 0),
+      role,
+      assigneeId: spec.assigneeId ?? null,
+      executionId: null,
+      objective: spec.objective,
+      input: copy(spec.input ?? null),
+      completionCriteria: copy(spec.completionCriteria ?? []),
+      status: 'pending',
+      priority: spec.priority ?? 0,
+      attempt: 0,
+      retry: {
+        maxAttempts,
+        backoffMs: nonNegative(retry.backoffMs, 'task.retry.backoffMs', 100),
+        backoffMultiplier: nonNegative(retry.backoffMultiplier, 'task.retry.backoffMultiplier', 2),
+        maxBackoffMs: nonNegative(retry.maxBackoffMs, 'task.retry.maxBackoffMs', 30_000),
+      },
+      timeoutMs,
+      budget: {
+        limit,
+        used: 0,
+        reserved: 0,
+        reserve: nonNegative(budget.reserve, 'task.budget.reserve', 0),
+        unit: budget.unit ?? this.#limits.budget.unit,
+      },
+      result: null,
+      artifacts: [],
+      error: null,
+      blockedReasons: [],
+      executions: [],
+      events: [],
+      paused: false,
+      revision: 0,
+      createdAt: now,
+      updatedAt: now,
+      availableAt: null,
+      startedAt: null,
+      finishedAt: null,
+      metadata: copy(spec.metadata ?? {}),
+    };
+    if (typeof task.priority !== 'number' || !Number.isFinite(task.priority)) {
+      throw new ValidationError('invalid_field', 'task.priority must be finite');
+    }
+    if (task.depth > this.#limits.maxDepth) {
+      throw new LimitError('depth_limit', `Task depth ${task.depth} exceeds ${this.#limits.maxDepth}`);
+    }
+    for (const dependency of task.dependsOn) {
+      requireString(dependency, 'task.dependsOn');
+      if (dependency === id) throw new DependencyError('dependency_cycle', `Task ${id} depends on itself`);
+    }
+    task.events.push({
+      sequence: 1,
+      type: 'task_created',
+      at: now,
+      revision: 1,
+      data: { parentId: task.parentId, role: task.role },
+    });
+    task.revision = 1;
+    return task;
+  }
+
+  #assertAcyclic(tasks) {
+    const graph = new Map(tasks.map((task) => [task.id, task.dependsOn]));
+    const visiting = new Set();
+    const visited = new Set();
+    const visit = (id) => {
+      if (visiting.has(id)) throw new DependencyError('dependency_cycle', `Dependency cycle includes ${id}`);
+      if (visited.has(id)) return;
+      visiting.add(id);
+      for (const dependency of graph.get(id) ?? []) visit(dependency);
+      visiting.delete(id);
+      visited.add(id);
+    };
+    for (const id of graph.keys()) visit(id);
+  }
+
+  async #createMany(specs, parent, expectedRevision) {
+    const list = Array.isArray(specs) ? specs : [specs];
+    if (list.length === 0) return [];
+    const existing = await this.#repository.listTasks();
+    const byId = new Map(existing.map((task) => [task.id, task]));
+    if (parent) {
+      this.#checkRevision(parent, expectedRevision);
+      if (TERMINAL.has(parent.status)) {
+        throw new InvalidStateError('parent_terminal', `Cannot expand ${parent.status} task ${parent.id}`);
+      }
+      if (parent.childIds.length + list.length > this.#limits.maxChildren) {
+        throw new LimitError('children_limit', `Task ${parent.id} exceeds maxChildren`);
+      }
+    }
+    const liveAgents = existing.filter((task) => task.status !== 'cancelled').length;
+    if (liveAgents + list.length > this.#limits.maxAgents) {
+      throw new LimitError('agent_limit', `Global agent limit ${this.#limits.maxAgents} would be exceeded`);
+    }
+    const tasks = list.map((spec) => this.#normalizeTask(spec, parent));
+    const ids = new Set();
+    for (const task of tasks) {
+      if (ids.has(task.id) || byId.has(task.id)) {
+        throw new ValidationError('task_exists', `Task ${task.id} already exists`);
+      }
+      if (!parent && task.parentId && task.parentId !== parent?.id) {
+        throw new ValidationError('invalid_parent', 'Use addSubtasks to create a child task');
+      }
+      ids.add(task.id);
+      byId.set(task.id, task);
+    }
+    for (const task of tasks) {
+      for (const dependency of task.dependsOn) {
+        const target = byId.get(dependency);
+        if (!target) throw new DependencyError('dependency_not_found', `Dependency ${dependency} does not exist`);
+        if (target.sessionId !== task.sessionId) {
+          throw new DependencyError('cross_session_dependency', 'Dependencies must share a Boss session');
+        }
+      }
+    }
+    this.#assertAcyclic([...byId.values()]);
+    for (const task of tasks) await this.#repository.createTask(task);
+    if (parent) {
+      const previous = parent.revision;
+      parent.childIds.push(...tasks.map((task) => task.id));
+      await this.#commit(parent, previous, 'children_added', { childIds: tasks.map((task) => task.id) });
+    }
+    for (const task of tasks) this.#emit(task, task.events[0]);
+    return copy(tasks);
+  }
+
+  createTask(spec, options = {}) {
+    return this.#enqueue(async () => {
+      const result = await this.#command(options.commandId, 'create_task', async () => {
+        const tasks = await this.#createMany(spec, null, options.expectedRevision);
+        return tasks[0];
+      });
+      if (this.#autoStart) await this.#pump();
+      return result;
+    });
+  }
+
+  addSubtasks(parentId, specs, options = {}) {
+    return this.#enqueue(async () => {
+      const result = await this.#command(options.commandId, 'add_subtasks', async () => {
+        const parent = await this.#requireTask(parentId);
+        return this.#createMany(specs, parent, options.expectedRevision);
+      });
+      if (this.#autoStart) await this.#pump();
+      return result;
+    });
+  }
+
+  getTask(taskId) {
+    return this.#enqueue(() => this.#requireTask(taskId));
+  }
+
+  listTasks(filter = {}) {
+    return this.#enqueue(() => this.#repository.listTasks(filter));
+  }
+
+  onEvent(listener) {
+    this.#listeners.add(listener);
+    return () => this.#listeners.delete(listener);
+  }
+
+  #budgetUsage(tasks) {
+    return tasks.reduce((total, task) => ({
+      used: total.used + task.budget.used,
+      reserved: total.reserved + task.budget.reserved,
+    }), { used: 0, reserved: 0 });
+  }
+
+  async stats() {
+    return this.#enqueue(async () => {
+      const tasks = await this.#repository.listTasks();
+      const counts = Object.fromEntries(TASK_STATUSES.map((status) => [status, 0]));
+      for (const task of tasks) counts[task.status] += 1;
+      const budget = this.#budgetUsage(tasks);
+      return {
+        counts,
+        active: this.#active.size,
+        agents: tasks.filter((task) => task.status !== 'cancelled').length,
+        budget: {
+          ...budget,
+          limit: this.#limits.budget.limit,
+          unit: this.#limits.budget.unit,
+        },
+      };
+    });
+  }
+
+  #dependencyState(task, byId) {
+    const failed = [];
+    const waiting = [];
+    for (const id of task.dependsOn) {
+      const dependency = byId.get(id);
+      if (!dependency || dependency.status === 'failed' || dependency.status === 'cancelled') failed.push(id);
+      else if (dependency.status !== 'succeeded') waiting.push(id);
+    }
+    return { failed, waiting };
+  }
+
+  async #refresh(tasks) {
+    const byId = new Map(tasks.map((task) => [task.id, task]));
+    let changed = false;
+    const now = this.#now();
+    for (const task of tasks) {
+      if (TERMINAL.has(task.status) || task.status === 'running') continue;
+      if (task.result?.ok && task.childIds.length > 0 && task.blockedReasons.some((r) => r.type === 'children')) {
+        continue;
+      }
+      const dependencies = this.#dependencyState(task, byId);
+      let status;
+      let reasons = [];
+      if (task.paused) {
+        status = 'pending';
+      } else if (dependencies.failed.length > 0) {
+        status = 'blocked';
+        reasons = [{ type: 'dependencies', taskIds: dependencies.failed, reason: 'dependency_failed' }];
+      } else if (dependencies.waiting.length > 0) {
+        status = 'pending';
+      } else if (task.availableAt !== null && task.availableAt > now) {
+        status = 'pending';
+      } else {
+        status = 'ready';
+      }
+      if (task.status !== status || JSON.stringify(task.blockedReasons) !== JSON.stringify(reasons)) {
+        const from = task.status;
+        task.status = status;
+        task.blockedReasons = reasons;
+        await this.#commit(task, task.revision, 'status_changed', { from, to: status, reasons });
+        changed = true;
+      }
+    }
+    return changed;
+  }
+
+  #clearWake() {
+    if (this.#wakeTimer !== null) this.#timers.clearTimeout(this.#wakeTimer);
+    this.#wakeTimer = null;
+    this.#wakeAt = null;
+  }
+
+  #scheduleWake(tasks) {
+    const now = this.#now();
+    const times = tasks
+      .filter((task) => task.status === 'pending' && !task.paused && task.availableAt !== null && task.availableAt > now)
+      .map((task) => task.availableAt);
+    const next = times.length ? Math.min(...times) : null;
+    if (next === this.#wakeAt && (next === null) === (this.#wakeTimer === null)) return;
+    this.#clearWake();
+    if (next === null) return;
+    this.#wakeAt = next;
+    this.#wakeTimer = this.#timers.setTimeout(() => {
+      this.#clearWake();
+      this.#background(() => this.#pump());
+    }, Math.max(0, next - now));
+  }
+
+  #retryDelay(task) {
+    const delay = task.retry.backoffMs * (task.retry.backoffMultiplier ** Math.max(0, task.attempt - 1));
+    return Math.min(task.retry.maxBackoffMs, delay);
+  }
+
+  #finishExecution(task, executionId, outcome, endedAt, error = null, usage = 0) {
+    const execution = task.executions.find((entry) => entry.executionId === executionId);
+    if (execution) {
+      execution.outcome = outcome;
+      execution.endedAt = endedAt;
+      execution.error = error ? copy(error) : null;
+      execution.usage = { amount: usage };
+    }
+  }
+
+  #releaseActive(task, active, outcome, usage = active.reserve, error = null) {
+    this.#timers.clearTimeout(active.timer);
+    this.#active.delete(task.id);
+    task.budget.reserved = Math.max(0, task.budget.reserved - active.reserve);
+    task.budget.used += usage;
+    this.#finishExecution(task, active.executionId, outcome, this.#now(), error, usage);
+    return usage;
+  }
+
+  async #startTask(task, allTasks) {
+    const reserve = task.budget.reserve;
+    const usage = this.#budgetUsage(allTasks);
+    const globalLimit = this.#limits.budget.limit;
+    const taskExceeded = task.budget.limit !== null && task.budget.used + reserve > task.budget.limit;
+    const globalExceeded = globalLimit !== null && usage.used + usage.reserved + reserve > globalLimit;
+    if (taskExceeded || globalExceeded) {
+      const from = task.status;
+      task.status = 'failed';
+      task.finishedAt = this.#now();
+      task.availableAt = null;
+      task.error = {
+        code: 'budget_exhausted',
+        message: taskExceeded ? 'Task budget is exhausted' : 'Global budget is exhausted',
+        retryable: false,
+        details: { reserve, taskBudget: task.budget, globalBudget: { ...usage, limit: globalLimit } },
+      };
+      await this.#commit(task, task.revision, 'budget_exhausted', { from, scope: taskExceeded ? 'task' : 'global' });
+      return { started: false, changed: true };
+    }
+    const from = task.status;
+    const executionId = this.#idGenerator('execution');
+    requireString(executionId, 'executionId');
+    const controller = new AbortController();
+    const attempt = task.attempt + 1;
+    const now = this.#now();
+    task.executionId = executionId;
+    task.attempt = attempt;
+    task.status = 'running';
+    task.availableAt = null;
+    task.error = null;
+    task.startedAt ??= now;
+    task.finishedAt = null;
+    task.budget.reserved += reserve;
+    task.executions.push({
+      executionId,
+      attempt,
+      assigneeId: task.assigneeId,
+      startedAt: now,
+      endedAt: null,
+      outcome: 'running',
+      error: null,
+      usage: { amount: 0 },
+    });
+    await this.#commit(task, task.revision, 'execution_started', { from, executionId, attempt, reserve });
+    const active = {
+      taskId: task.id,
+      executionId,
+      attempt,
+      reserve,
+      controller,
+      timer: null,
+    };
+    if (task.timeoutMs !== null) {
+      active.timer = this.#timers.setTimeout(() => {
+        this.#background(async () => {
+          const current = this.#active.get(task.id);
+          if (!current || current.executionId !== executionId) return;
+          const fresh = await this.#requireTask(task.id);
+          await this.#failLoaded(fresh, current, {
+            code: 'execution_timeout',
+            message: `Execution timed out after ${task.timeoutMs}ms`,
+            retryable: true,
+            details: { timeoutMs: task.timeoutMs },
+          });
+        });
+      }, task.timeoutMs);
+    }
+    this.#active.set(task.id, active);
+    let promise;
+    try {
+      promise = this.#executor.execute({
+        task: copy(task),
+        executionId,
+        attempt,
+        signal: controller.signal,
+      });
+    } catch (error) {
+      promise = Promise.reject(error);
+    }
+    Promise.resolve(promise).then(
+      (result) => this.#background(() => this.#completeFromExecutor(task.id, executionId, result)),
+      (error) => this.#background(() => this.#failFromExecutor(task.id, executionId, error)),
+    );
+    return { started: true, changed: true };
+  }
+
+  async #pump() {
+    let tasks = await this.#repository.listTasks();
+    for (let pass = 0; pass <= tasks.length; pass += 1) {
+      await this.#refresh(tasks);
+      const capacity = this.#limits.maxConcurrent - this.#active.size;
+      if (capacity <= 0) break;
+      const ready = tasks
+        .filter((task) => task.status === 'ready' && !this.#active.has(task.id))
+        .sort((a, b) => b.priority - a.priority || a.createdAt - b.createdAt || a.id.localeCompare(b.id));
+      if (ready.length === 0) break;
+      let progressed = false;
+      for (const task of ready.slice(0, capacity)) {
+        const result = await this.#startTask(task, tasks);
+        progressed ||= result.changed;
+        if (this.#active.size >= this.#limits.maxConcurrent) break;
+      }
+      if (!progressed) break;
+      tasks = await this.#repository.listTasks();
+      if (this.#active.size >= this.#limits.maxConcurrent) break;
+    }
+    this.#scheduleWake(tasks);
+    this.#notifyActivity();
+  }
+
+  start() {
+    return this.#enqueue(() => this.#pump());
+  }
+
+  pump() {
+    return this.start();
+  }
+
+  #activeFor(task, executionId, strict) {
+    const active = this.#active.get(task.id);
+    if (task.status !== 'running' || task.executionId !== executionId || !active || active.executionId !== executionId) {
+      if (strict) throw new StaleExecutionError(task.id, task.executionId, executionId);
+      return null;
+    }
+    return active;
+  }
+
+  async #completeFromExecutor(taskId, executionId, result) {
+    const task = await this.#requireTask(taskId);
+    const active = this.#activeFor(task, executionId, false);
+    if (!active) return null;
+    return this.#completeLoaded(task, active, result);
+  }
+
+  async #completeLoaded(task, active, rawResult) {
+    const failed = failureFromResult(rawResult);
+    if (failed) return this.#failLoaded(task, active, failed);
+    const result = normalizeResult(rawResult, this.#now());
+    const artifacts = normalizeArtifacts(isObject(rawResult) ? rawResult.artifacts : undefined);
+    const usage = isObject(rawResult)
+      && (rawResult.usage?.amount !== undefined || rawResult.cost !== undefined)
+      ? result.usage.amount
+      : active.reserve;
+    result.usage.amount = usage;
+    const allTasks = await this.#repository.listTasks();
+    const projected = allTasks.map((item) => item.id === task.id ? {
+      ...item,
+      budget: {
+        ...item.budget,
+        used: item.budget.used + usage,
+        reserved: Math.max(0, item.budget.reserved - active.reserve),
+      },
+    } : item);
+    const total = this.#budgetUsage(projected);
+    if ((task.budget.limit !== null && task.budget.used + usage > task.budget.limit)
+      || (this.#limits.budget.limit !== null && total.used + total.reserved > this.#limits.budget.limit)) {
+      return this.#failLoaded(task, active, {
+        code: 'budget_exhausted',
+        message: 'Execution exceeded its reserved budget',
+        retryable: false,
+        usage: { amount: usage },
+      });
+    }
+    this.#releaseActive(task, active, 'succeeded', usage);
+    task.executionId = null;
+    task.result = result;
+    task.artifacts.push(...artifacts);
+    task.error = null;
+    task.availableAt = null;
+    const byId = new Map(allTasks.map((item) => [item.id, item]));
+    const descendants = this.#descendants(task.id, byId).filter((item) => item.id !== task.id);
+    const failedChildren = descendants.filter((item) => item.status === 'failed' || item.status === 'cancelled');
+    const waitingChildren = descendants.filter((item) => item.status !== 'succeeded');
+    const from = task.status;
+    if (failedChildren.length > 0) {
+      task.status = 'failed';
+      task.finishedAt = this.#now();
+      task.error = {
+        code: 'descendant_failed',
+        message: 'A descendant failed; parent execution cannot be finalized as successful',
+        retryable: false,
+        details: { taskIds: failedChildren.map((item) => item.id) },
+      };
+    } else if (waitingChildren.length > 0) {
+      task.status = 'blocked';
+      task.blockedReasons = [{ type: 'children', taskIds: waitingChildren.map((item) => item.id) }];
+    } else {
+      task.status = 'succeeded';
+      task.blockedReasons = [];
+      task.finishedAt = this.#now();
+    }
+    await this.#commit(task, task.revision, 'execution_completed', {
+      from,
+      to: task.status,
+      executionId: active.executionId,
+      usage,
+      artifactIds: artifacts.map((artifact) => artifact.id),
+    });
+    await this.#pump();
+    return copy(task);
+  }
+
+  async #failFromExecutor(taskId, executionId, error) {
+    const task = await this.#requireTask(taskId);
+    const active = this.#activeFor(task, executionId, false);
+    if (!active) return null;
+    return this.#failLoaded(task, active, error);
+  }
+
+  async #failLoaded(task, active, rawError) {
+    const error = errorRecord(rawError);
+    error.at = this.#now();
+    error.attempt = active.attempt;
+    error.executionId = active.executionId;
+    const usage = nonNegative(rawError?.usage?.amount, 'error.usage.amount', active.reserve);
+    active.controller.abort(error);
+    this.#releaseActive(task, active, error.code === 'execution_timeout' ? 'timeout' : 'failed', usage, error);
+    task.executionId = null;
+    task.error = error;
+    const retryable = error.retryable !== false && error.code !== 'budget_exhausted';
+    const retry = retryable && task.attempt < task.retry.maxAttempts;
+    const from = task.status;
+    if (retry) {
+      task.status = 'pending';
+      task.availableAt = this.#now() + this.#retryDelay(task);
+      task.finishedAt = null;
+    } else {
+      task.status = 'failed';
+      task.availableAt = null;
+      task.finishedAt = this.#now();
+    }
+    await this.#commit(task, task.revision, 'execution_failed', {
+      from,
+      to: task.status,
+      executionId: active.executionId,
+      error,
+      usage,
+      retryAt: task.availableAt,
+    });
+    await this.#pump();
+    return copy(task);
+  }
+
+  submitResult(taskId, result, options = {}) {
+    return this.#enqueue(() => this.#command(options.commandId, 'submit_result', async () => {
+      const task = await this.#requireTask(taskId);
+      this.#checkRevision(task, options.expectedRevision);
+      const active = this.#activeFor(task, options.executionId ?? task.executionId, true);
+      return this.#completeLoaded(task, active, result);
+    }));
+  }
+
+  reportFailure(taskId, error, options = {}) {
+    return this.#enqueue(() => this.#command(options.commandId, 'report_failure', async () => {
+      const task = await this.#requireTask(taskId);
+      this.#checkRevision(task, options.expectedRevision);
+      const active = this.#activeFor(task, options.executionId ?? task.executionId, true);
+      return this.#failLoaded(task, active, error);
+    }));
+  }
+
+  #descendants(rootId, byId) {
+    const result = [];
+    const queue = [rootId];
+    const seen = new Set();
+    while (queue.length > 0) {
+      const id = queue.shift();
+      if (seen.has(id)) continue;
+      seen.add(id);
+      const task = byId.get(id);
+      if (!task) continue;
+      result.push(task);
+      queue.push(...task.childIds);
+    }
+    return result;
+  }
+
+  async #forTree(taskId, operation) {
+    const tasks = await this.#repository.listTasks();
+    const byId = new Map(tasks.map((task) => [task.id, task]));
+    const root = byId.get(taskId);
+    if (!root) throw new NotFoundError('task_not_found', `Task ${taskId} does not exist`);
+    for (const task of this.#descendants(taskId, byId)) await operation(task);
+  }
+
+  reassign(taskId, assigneeId, options = {}) {
+    requireString(assigneeId, 'assigneeId');
+    return this.#enqueue(() => this.#command(options.commandId, 'reassign', async () => {
+      const task = await this.#requireTask(taskId);
+      this.#checkRevision(task, options.expectedRevision);
+      if (task.status === 'running' || TERMINAL.has(task.status)) {
+        throw new InvalidStateError('invalid_reassign', 'Only non-running, non-terminal tasks can be reassigned');
+      }
+      if (task.assigneeId === assigneeId) return copy(task);
+      const previous = task.assigneeId;
+      task.assigneeId = assigneeId;
+      await this.#commit(task, task.revision, 'assignee_changed', { from: previous, to: assigneeId });
+      return copy(task);
+    }));
+  }
+
+  replace(taskId, assigneeId, options = {}) {
+    requireString(assigneeId, 'assigneeId');
+    return this.#enqueue(() => this.#command(options.commandId, 'replace', async () => {
+      const task = await this.#requireTask(taskId);
+      this.#checkRevision(task, options.expectedRevision);
+      const active = this.#activeFor(task, options.executionId ?? task.executionId, true);
+      const previous = task.assigneeId;
+      const oldExecutionId = active.executionId;
+      active.controller.abort({ code: 'execution_replaced', message: 'Execution replaced' });
+      this.#releaseActive(task, active, 'replaced');
+      task.assigneeId = assigneeId;
+      task.executionId = null;
+      task.status = task.paused ? 'pending' : 'ready';
+      task.availableAt = null;
+      task.error = null;
+      await this.#commit(task, task.revision, 'execution_replaced', {
+        previousAssigneeId: previous,
+        assigneeId,
+        previousExecutionId: oldExecutionId,
+      });
+      await this.#pump();
+      return copy(task);
+    }));
+  }
+
+  pause(taskId, options = {}) {
+    return this.#enqueue(() => this.#command(options.commandId, 'pause', async () => {
+      const apply = async (task) => {
+        if (TERMINAL.has(task.status) || task.paused) return;
+        const active = this.#active.get(task.id);
+        const from = task.status;
+        task.paused = true;
+        if (active) {
+          active.controller.abort({ code: 'execution_paused', message: 'Execution paused' });
+          this.#releaseActive(task, active, 'paused');
+          task.executionId = null;
+        }
+        task.status = 'pending';
+        await this.#commit(task, task.revision, 'task_paused', { from });
+      };
+      if (options.recursive === false) {
+        const task = await this.#requireTask(taskId);
+        this.#checkRevision(task, options.expectedRevision);
+        await apply(task);
+      } else {
+        const root = await this.#requireTask(taskId);
+        this.#checkRevision(root, options.expectedRevision);
+        await this.#forTree(taskId, apply);
+      }
+      await this.#pump();
+      return this.#requireTask(taskId);
+    }));
+  }
+
+  resume(taskId, options = {}) {
+    return this.#enqueue(() => this.#command(options.commandId, 'resume', async () => {
+      const apply = async (task) => {
+        if (TERMINAL.has(task.status) || !task.paused) return;
+        task.paused = false;
+        task.status = 'pending';
+        await this.#commit(task, task.revision, 'task_resumed', {});
+      };
+      if (options.recursive === false) {
+        const task = await this.#requireTask(taskId);
+        this.#checkRevision(task, options.expectedRevision);
+        await apply(task);
+      } else {
+        await this.#forTree(taskId, apply);
+      }
+      await this.#pump();
+      return this.#requireTask(taskId);
+    }));
+  }
+
+  cancel(taskId, options = {}) {
+    return this.#enqueue(() => this.#command(options.commandId, 'cancel', async () => {
+      const apply = async (task) => {
+        if (TERMINAL.has(task.status)) return;
+        const active = this.#active.get(task.id);
+        const from = task.status;
+        const reason = options.reason ?? 'Cancelled by command';
+        if (active) {
+          active.controller.abort({ code: 'task_cancelled', message: reason });
+          this.#releaseActive(task, active, 'cancelled');
+        }
+        task.status = 'cancelled';
+        task.paused = false;
+        task.executionId = null;
+        task.availableAt = null;
+        task.finishedAt = this.#now();
+        task.error = { code: 'task_cancelled', message: reason, retryable: false };
+        await this.#commit(task, task.revision, 'task_cancelled', { from, reason });
+      };
+      if (options.recursive === false) {
+        const task = await this.#requireTask(taskId);
+        this.#checkRevision(task, options.expectedRevision);
+        await apply(task);
+      } else {
+        const root = await this.#requireTask(taskId);
+        this.#checkRevision(root, options.expectedRevision);
+        await this.#forTree(taskId, apply);
+      }
+      await this.#pump();
+      return this.#requireTask(taskId);
+    }));
+  }
+
+  finalize(taskId, aggregateResult = undefined, options = {}) {
+    return this.#enqueue(() => this.#command(options.commandId, 'finalize', async () => {
+      const task = await this.#requireTask(taskId);
+      this.#checkRevision(task, options.expectedRevision);
+      if (task.childIds.length === 0) {
+        throw new InvalidStateError('not_parent', 'Leaf completion belongs to the ordinary Host/executor path');
+      }
+      if (task.status === 'cancelled') throw new InvalidStateError('task_cancelled', 'Cancelled tasks cannot be finalized');
+      if (task.status === 'running') throw new InvalidStateError('task_running', 'Running tasks cannot be finalized');
+      if (task.status === 'succeeded') return copy(task);
+      const tasks = await this.#repository.listTasks();
+      const byId = new Map(tasks.map((item) => [item.id, item]));
+      const descendants = this.#descendants(task.id, byId).filter((item) => item.id !== task.id);
+      const failed = descendants.filter((item) => item.status === 'failed' || item.status === 'cancelled'
+        || item.result?.ok === false);
+      if (failed.length > 0 || aggregateResult && failureFromResult(aggregateResult)) {
+        const ownFailure = aggregateResult ? failureFromResult(aggregateResult) : null;
+        task.status = 'failed';
+        task.executionId = null;
+        task.availableAt = null;
+        task.finishedAt = this.#now();
+        task.error = ownFailure ?? {
+          code: 'descendant_failed',
+          message: 'At least one descendant did not succeed',
+          retryable: false,
+          details: { taskIds: failed.map((item) => item.id) },
+        };
+        if (ownFailure && aggregateResult) task.result = {
+          ok: false,
+          summary: aggregateResult.summary ?? '',
+          data: copy(aggregateResult.data ?? null),
+          completedAt: this.#now(),
+        };
+        await this.#commit(task, task.revision, 'finalize_failed', { failedTaskIds: failed.map((item) => item.id) });
+        await this.#pump();
+        return copy(task);
+      }
+      if (task.status === 'failed') {
+        throw new InvalidStateError('task_failed', 'A failed task cannot be reopened by finalize');
+      }
+      const incomplete = descendants.filter((item) => item.status !== 'succeeded');
+      if (incomplete.length > 0) {
+        throw new InvalidStateError('descendants_incomplete', 'All descendants must finish before finalize', {
+          taskIds: incomplete.map((item) => item.id),
+        });
+      }
+      if (task.result?.ok === false) {
+        task.status = 'failed';
+        task.finishedAt = this.#now();
+        task.error = { code: 'execution_failed', message: 'Stored result is a failure', retryable: false };
+        await this.#commit(task, task.revision, 'finalize_failed', {});
+        return copy(task);
+      }
+      task.result = aggregateResult === undefined
+        ? task.result ?? normalizeResult({ summary: 'All descendants succeeded', data: { childIds: task.childIds } }, this.#now())
+        : normalizeResult(aggregateResult, this.#now());
+      if (aggregateResult && isObject(aggregateResult)) task.artifacts.push(...normalizeArtifacts(aggregateResult.artifacts));
+      task.status = 'succeeded';
+      task.blockedReasons = [];
+      task.error = null;
+      task.finishedAt = this.#now();
+      await this.#commit(task, task.revision, 'finalized', { descendantIds: descendants.map((item) => item.id) });
+      await this.#pump();
+      return copy(task);
+    }));
+  }
+
+  recover({ retryInterrupted = true, start = false, reason = 'Scheduler restarted' } = {}) {
+    return this.#enqueue(async () => {
+      const tasks = await this.#repository.listTasks();
+      const interrupted = [];
+      for (const task of tasks) {
+        if (task.status !== 'running') continue;
+        const active = this.#active.get(task.id);
+        if (active) {
+          active.controller.abort({ code: 'execution_interrupted', message: reason });
+          this.#timers.clearTimeout(active.timer);
+          this.#active.delete(task.id);
+        }
+        const reserved = task.budget.reserved;
+        task.budget.used += reserved;
+        task.budget.reserved = 0;
+        const error = {
+          code: 'execution_interrupted',
+          message: reason,
+          retryable: retryInterrupted,
+          at: this.#now(),
+          executionId: task.executionId,
+          attempt: task.attempt,
+        };
+        if (task.executionId) {
+          this.#finishExecution(task, task.executionId, 'interrupted', this.#now(), error, reserved);
+        }
+        task.executionId = null;
+        task.error = error;
+        const retry = retryInterrupted && task.attempt < task.retry.maxAttempts;
+        task.status = retry ? 'pending' : 'failed';
+        task.availableAt = retry ? this.#now() + this.#retryDelay(task) : null;
+        task.finishedAt = retry ? null : this.#now();
+        await this.#commit(task, task.revision, 'execution_interrupted', {
+          executionId: error.executionId,
+          retryAt: task.availableAt,
+        });
+        interrupted.push(task.id);
+      }
+      await this.#refresh(tasks);
+      if (start) await this.#pump();
+      else this.#clearWake();
+      return interrupted;
+    });
+  }
+
+  async whenIdle() {
+    for (;;) {
+      const state = await this.#enqueue(async () => {
+        await this.#pump();
+        const tasks = await this.#repository.listTasks();
+        const runnable = tasks.some((task) => task.status === 'ready' || task.status === 'running');
+        const idle = !(this.#active.size > 0 || this.#wakeTimer !== null || runnable);
+        if (idle) return { idle, changed: null };
+        let changed;
+        const notification = new Promise((resolve) => { changed = resolve; });
+        this.#activityWaiters.add(changed);
+        return { idle, changed: notification };
+      }, false);
+      if (state.idle) return;
+      await state.changed;
+    }
+  }
+
+  /** Execute the idempotent command envelope used by Host RPC/tool adapters. */
+  dispatch(command) {
+    if (!isObject(command)) throw new ValidationError('invalid_command', 'Command must be an object');
+    const { type, commandId } = command;
+    requireString(type, 'command.type');
+    requireString(commandId, 'command.commandId');
+    const options = command;
+    switch (type) {
+      case 'create_task': return this.createTask(command.task, options);
+      case 'add_subtasks': return this.addSubtasks(command.parentId, command.tasks, options);
+      case 'submit_result': return this.submitResult(command.taskId, command.result, options);
+      case 'report_failure': return this.reportFailure(command.taskId, command.error, options);
+      case 'reassign': return this.reassign(command.taskId, command.assigneeId, options);
+      case 'replace': return this.replace(command.taskId, command.assigneeId, options);
+      case 'pause': return this.pause(command.taskId, options);
+      case 'resume': return this.resume(command.taskId, options);
+      case 'cancel': return this.cancel(command.taskId, options);
+      case 'finalize': return this.finalize(command.taskId, command.result, options);
+      default: throw new ValidationError('unknown_command', `Unknown command type ${type}`);
+    }
+  }
+}

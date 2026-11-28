@@ -1,0 +1,3 @@
+# The platform-specific optional binary is sufficient; no dependency install scripts run.
+ignoredBuiltDependencies:
+  - esbuild
