@@ -1351,8 +1351,8 @@
             let i = 0;
             while (i < fullpath.length) {
               const el = fullpath[i];
-              const terminal = i === fullpath.length - 1;
-              if (!terminal) {
+              const terminal2 = i === fullpath.length - 1;
+              if (!terminal2) {
                 curr[el] = curr[el] || { _errors: [] };
               } else {
                 curr[el] = curr[el] || { _errors: [] };
@@ -1389,7 +1389,7 @@
           let i = 0;
           while (i < fullpath.length) {
             const el = fullpath[i];
-            const terminal = i === fullpath.length - 1;
+            const terminal2 = i === fullpath.length - 1;
             if (typeof el === "string") {
               curr.properties ?? (curr.properties = {});
               (_a3 = curr.properties)[el] ?? (_a3[el] = { errors: [] });
@@ -1399,7 +1399,7 @@
               (_b = curr.items)[el] ?? (_b[el] = { errors: [] });
               curr = curr.items[el];
             }
-            if (terminal) {
+            if (terminal2) {
               curr.errors.push(mapper(issue2));
             }
             i++;
@@ -14669,17 +14669,27 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
   // src/typert.js
   var snapshotSchema = external_exports.object({
     revision: external_exports.number().int().nonnegative(),
-    trees: external_exports.array(external_exports.unknown()),
-    capabilities: external_exports.object({
-      dynamicOrganization: external_exports.boolean(),
-      nativeSubagents: external_exports.boolean()
-    })
+    trees: external_exports.array(external_exports.record(external_exports.string(), external_exports.unknown())),
+    capabilities: external_exports.object({ dynamicOrganization: external_exports.boolean(), nativeSubagents: external_exports.boolean() }),
+    recovery: external_exports.object({ batches: external_exports.array(external_exports.string()), interrupted: external_exports.array(external_exports.string()) })
   });
-  var actionResultSchema = external_exports.object({ accepted: external_exports.boolean(), revision: external_exports.number().int().nonnegative() });
-  var actionSchema = external_exports.strictObject({ type: external_exports.literal("ping") });
-  var json2 = (schema) => ({
+  var actionResultSchema = external_exports.object({ accepted: external_exports.boolean(), value: external_exports.unknown().optional() });
+  var actionSchema = external_exports.strictObject({
+    type: external_exports.enum(["pause", "resume", "cancel", "retry", "replace", "reassign", "start", "add_task"]),
+    commandId: external_exports.string().min(1),
+    taskId: external_exports.string().optional(),
+    parentId: external_exports.string().optional(),
+    expectedRevision: external_exports.number().int().nonnegative().optional(),
+    reason: external_exports.string().optional(),
+    assigneeId: external_exports.string().optional(),
+    objective: external_exports.string().optional(),
+    input: external_exports.unknown().optional(),
+    completionCriteria: external_exports.array(external_exports.string()).optional(),
+    recursive: external_exports.boolean().optional()
+  });
+  var json2 = (name, schema) => ({
     mode: "strict",
-    typeSymbol: `@mega-dsh/mega#${schema.description ?? "value"}`,
+    typeSymbol: `@mega-dsh/mega#${name}`,
     create: () => schema
   });
   var methods = {
@@ -14689,7 +14699,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
       invocation: { kind: "direct" },
       parameters: [],
       cancellation: { parameter: "signal" },
-      result: json2(snapshotSchema)
+      result: json2("Snapshot", snapshotSchema)
     },
     "megaBoard/action": {
       service: "megaBoard",
@@ -14697,12 +14707,13 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
       invocation: { kind: "direct" },
       parameters: [{
         name: "request",
+        wire: "request",
         source: "json",
-        codec: { ...json2(actionSchema), jsonSchema: { type: "object", properties: { type: { type: "string", const: "ping" } }, required: ["type"], additionalProperties: false } },
-        strictCodec: { ...json2(actionSchema), jsonSchema: { type: "object", properties: { type: { type: "string", const: "ping" } }, required: ["type"], additionalProperties: false } }
+        codec: json2("BoardAction", actionSchema),
+        strictCodec: json2("BoardActionStrict", actionSchema)
       }],
       cancellation: { parameter: "signal" },
-      result: json2(actionResultSchema)
+      result: json2("ActionResult", actionResultSchema)
     },
     "megaBoard/watch": {
       service: "megaBoard",
@@ -14711,77 +14722,1940 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
       mode: "stream",
       parameters: [],
       cancellation: { parameter: "signal" },
-      result: json2(snapshotSchema)
+      result: json2("Snapshot", snapshotSchema)
     }
   };
   var remoteSpec = { package: "@mega-dsh/mega", methods };
   var TYPERT_REMOTE = createTypertRemoteInfo(remoteSpec, external_exports);
+
+  // src/ui/model.js
+  var TASK_STATUSES = Object.freeze([
+    "pending",
+    "ready",
+    "running",
+    "blocked",
+    "succeeded",
+    "failed",
+    "cancelled"
+  ]);
+  var TERMINAL_STATUSES = Object.freeze(["succeeded", "failed", "cancelled"]);
+  var terminal = new Set(TERMINAL_STATUSES);
+  var finite = (value) => typeof value === "number" && Number.isFinite(value);
+  var nonNegative = (value) => finite(value) && value >= 0 ? value : 0;
+  function rootTask(tree) {
+    return tree?.tasks?.find((task) => task.id === tree.rootTaskId) ?? tree?.tasks?.find((task) => task.parentId === null) ?? null;
+  }
+  function resolveTree(snapshot, preferredId) {
+    const trees = snapshot?.trees ?? [];
+    return trees.find((tree) => tree.id === preferredId) ?? trees[0] ?? null;
+  }
+  function resolveTask(tree, preferredId) {
+    return tree?.tasks?.find((task) => task.id === preferredId) ?? rootTask(tree);
+  }
+  function compareTasks(left, right) {
+    const priority = (right.priority ?? 0) - (left.priority ?? 0);
+    if (priority) return priority;
+    const leftOrder = finite(left.metadata?.order) ? left.metadata.order : 0;
+    const rightOrder = finite(right.metadata?.order) ? right.metadata.order : 0;
+    if (leftOrder !== rightOrder) return leftOrder - rightOrder;
+    const created = (left.createdAt ?? 0) - (right.createdAt ?? 0);
+    if (created) return created;
+    return String(left.id).localeCompare(String(right.id));
+  }
+  function organizationRows(tasks = []) {
+    const byId = new Map(tasks.map((task) => [task.id, task]));
+    const children = new Map(tasks.map((task) => [task.id, []]));
+    const roots = [];
+    for (const task of tasks) {
+      if (task.parentId && byId.has(task.parentId) && task.parentId !== task.id) {
+        children.get(task.parentId).push(task);
+      } else {
+        roots.push(task);
+      }
+    }
+    for (const list of children.values()) list.sort(compareTasks);
+    roots.sort(compareTasks);
+    const rows = [];
+    const visited = /* @__PURE__ */ new Set();
+    const visit = (task, depth, ancestry) => {
+      if (visited.has(task.id)) return;
+      visited.add(task.id);
+      const cyclic = ancestry.has(task.id) || task.parentId === task.id;
+      const nextAncestry = new Set(ancestry).add(task.id);
+      const directChildren = children.get(task.id) ?? [];
+      rows.push({
+        task,
+        depth,
+        cyclic,
+        hasChildren: directChildren.length > 0 || (task.childIds?.length ?? 0) > 0
+      });
+      if (cyclic) return;
+      for (const child of directChildren) {
+        if (nextAncestry.has(child.id)) {
+          const ancestor = rows.find((row) => row.task.id === child.id);
+          if (ancestor) ancestor.cyclic = true;
+        } else {
+          visit(child, depth + 1, nextAncestry);
+        }
+      }
+    };
+    for (const task of roots) visit(task, 0, /* @__PURE__ */ new Set());
+    for (const task of [...tasks].sort(compareTasks)) visit(task, 0, /* @__PURE__ */ new Set());
+    return rows;
+  }
+  function groupTasksByStatus(tasks = []) {
+    const groups = Object.fromEntries(TASK_STATUSES.map((status) => [status, []]));
+    for (const task of [...tasks].sort(compareTasks)) {
+      if (groups[task.status]) groups[task.status].push(task);
+    }
+    return groups;
+  }
+  function taskBudget(task) {
+    const used = nonNegative(task?.budget?.used);
+    const reserved = nonNegative(task?.budget?.reserved);
+    const limit = finite(task?.budget?.limit) && task.budget.limit >= 0 ? task.budget.limit : null;
+    const ratio = limit === null ? null : limit === 0 ? used > 0 ? Infinity : 0 : used / limit;
+    const state = limit === null ? "unbounded" : used > limit || limit === 0 && used > 0 ? "exceeded" : used === limit ? "exhausted" : ratio >= 0.8 ? "warning" : "normal";
+    return {
+      used,
+      reserved,
+      reserve: nonNegative(task?.budget?.reserve),
+      limit,
+      ratio,
+      state,
+      unit: task?.budget?.unit ?? "tokens"
+    };
+  }
+  function summarizeTree(tree) {
+    const tasks = tree?.tasks ?? [];
+    const counts = Object.fromEntries(TASK_STATUSES.map((status) => [status, 0]));
+    let calculatedUsed = 0;
+    let reserved = 0;
+    let limit = 0;
+    let hasLimit = false;
+    let budgetAlerts = 0;
+    for (const task of tasks) {
+      if (task.status in counts) counts[task.status] += 1;
+      const budget = taskBudget(task);
+      calculatedUsed += budget.used;
+      reserved += budget.reserved;
+      if (budget.limit !== null) {
+        limit += budget.limit;
+        hasLimit = true;
+      }
+      if (["warning", "exhausted", "exceeded"].includes(budget.state)) budgetAlerts += 1;
+    }
+    return {
+      counts,
+      total: tasks.length,
+      used: finite(tree?.budget) ? tree.budget : calculatedUsed,
+      reserved,
+      limit: hasLimit ? limit : null,
+      budgetAlerts,
+      failed: tree?.failed ?? counts.failed,
+      blocked: tree?.blocked ?? counts.blocked
+    };
+  }
+  function budgetAlertTasks(tasks = []) {
+    return tasks.filter((task) => {
+      const budget = taskBudget(task);
+      return ["warning", "exhausted", "exceeded"].includes(budget.state) || (task.blockedReasons ?? []).some((reason) => reason.type === "budget" || reason.reason === "budget_exhausted");
+    });
+  }
+  function dependencyViews(task, tasks = []) {
+    const byId = new Map(tasks.map((candidate) => [candidate.id, candidate]));
+    return (task?.dependsOn ?? []).map((id) => ({ id, task: byId.get(id) ?? null }));
+  }
+  function canAction(task, type) {
+    if (type === "start") return true;
+    if (!task) return false;
+    if (type === "pause") return !terminal.has(task.status) && !task.paused;
+    if (type === "resume") return !terminal.has(task.status) && Boolean(task.paused);
+    if (type === "cancel") return !terminal.has(task.status);
+    if (type === "reassign") return !terminal.has(task.status) && task.status !== "running";
+    if (type === "retry") {
+      const attemptsRemain = (task.attempt ?? 0) < (task.retry?.maxAttempts ?? 0);
+      const validStatus = ["failed", "pending", "ready"].includes(task.status) || task.status === "running" && task.nativeActivity === "running";
+      return !task.container && attemptsRemain && validStatus;
+    }
+    return false;
+  }
+  function taskActionRequest({
+    type,
+    commandId,
+    task,
+    recursive = false,
+    reason,
+    assigneeId
+  }) {
+    const request = { type, commandId };
+    if (type === "start") return request;
+    request.taskId = task.id;
+    request.expectedRevision = task.revision;
+    if (["pause", "resume", "cancel"].includes(type)) request.recursive = Boolean(recursive);
+    if (reason?.trim() && ["pause", "cancel", "retry"].includes(type)) request.reason = reason.trim();
+    if (assigneeId?.trim() && ["reassign", "retry"].includes(type)) request.assigneeId = assigneeId.trim();
+    return request;
+  }
+  function parseAdminForm({ objective, input, completionCriteria }) {
+    if (!objective?.trim()) return { ok: false, error: "objective_required" };
+    let parsedInput = null;
+    if (input?.trim()) {
+      try {
+        parsedInput = JSON.parse(input);
+      } catch {
+        return { ok: false, error: "invalid_input_json" };
+      }
+    }
+    return {
+      ok: true,
+      value: {
+        objective: objective.trim(),
+        input: parsedInput,
+        completionCriteria: (completionCriteria ?? "").split(/\r?\n/).map((line) => line.trim()).filter(Boolean)
+      }
+    };
+  }
+  function adminActionRequest({ commandId, tree, form }) {
+    const root = rootTask(tree);
+    return {
+      type: "add_task",
+      commandId,
+      parentId: tree.rootTaskId,
+      expectedRevision: root.revision,
+      objective: form.objective,
+      input: form.input,
+      completionCriteria: form.completionCriteria
+    };
+  }
+  function deliveryArtifacts(tree) {
+    const root = rootTask(tree);
+    const candidates = [
+      ...root?.artifacts ?? [],
+      ...tree?.finalResult?.artifacts ?? []
+    ];
+    const seen = /* @__PURE__ */ new Set();
+    return candidates.filter((artifact, index) => {
+      const key = `${artifact.id ?? index}\0${artifact.uri ?? ""}\0${artifact.name ?? ""}`;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+  }
+  function recentEvents(task, limit = 100) {
+    return [...task?.events ?? []].sort((left, right) => (right.sequence ?? 0) - (left.sequence ?? 0) || (right.at ?? 0) - (left.at ?? 0)).slice(0, limit);
+  }
+  function stringifyValue(value) {
+    if (typeof value === "string") return value;
+    if (value === void 0) return "\u2014";
+    try {
+      return JSON.stringify(value, null, 2) ?? String(value);
+    } catch {
+      return String(value);
+    }
+  }
+  function safeHttpUrl(value) {
+    return typeof value === "string" && /^https?:\/\//i.test(value) ? value : null;
+  }
+  function errorMessage(error51) {
+    if (error51 === null || error51 === void 0) return "";
+    if (typeof error51 === "string") return error51;
+    const message = error51.message ?? error51.error?.message;
+    const issues = error51.details?.issues;
+    if (issues?.length) return `${message ?? "Remote request failed"}: ${stringifyValue(issues)}`;
+    return message ?? stringifyValue(error51);
+  }
+
+  // src/ui/remote.js
+  function createBoardHooks(React) {
+    function useBoardSnapshot(remote) {
+      const [reloadKey, setReloadKey] = React.useState(0);
+      const [state, setState] = React.useState({
+        loading: true,
+        connected: false,
+        snapshot: null,
+        error: null
+      });
+      React.useEffect(() => {
+        let active = true;
+        const controller = new AbortController();
+        let generation = 0;
+        let stream = null;
+        let retryTimer = null;
+        let retryAttempt = 0;
+        const disposeStream = () => {
+          stream?.dispose();
+          stream = null;
+        };
+        const update = (updater) => {
+          if (active) setState(updater);
+        };
+        const scheduleReconnect = (ownsGeneration, error51) => {
+          if (!active || ownsGeneration !== generation) return;
+          disposeStream();
+          const message = errorMessage(error51) || "Mega board watch ended";
+          update((previous) => ({
+            ...previous,
+            loading: false,
+            connected: false,
+            error: message
+          }));
+          const delay = Math.min(1e4, 1e3 * 2 ** retryAttempt);
+          retryAttempt += 1;
+          retryTimer = globalThis.setTimeout(() => {
+            retryTimer = null;
+            void connect(true);
+          }, delay);
+        };
+        async function connect(reread) {
+          if (!active) return;
+          const ownsGeneration = ++generation;
+          if (retryTimer !== null) {
+            globalThis.clearTimeout(retryTimer);
+            retryTimer = null;
+          }
+          disposeStream();
+          update((previous) => ({
+            ...previous,
+            loading: !previous.snapshot,
+            connected: false,
+            error: reread ? previous.error : null
+          }));
+          if (reread) {
+            try {
+              const result = await remote.snapshot(controller.signal);
+              if (!active || ownsGeneration !== generation) return;
+              if (!result.ok) throw result.error;
+              update((previous) => ({
+                ...previous,
+                loading: false,
+                snapshot: result.value.revision >= (previous.snapshot?.revision ?? -1) ? result.value : previous.snapshot
+              }));
+            } catch (error51) {
+              scheduleReconnect(ownsGeneration, error51);
+              return;
+            }
+          }
+          try {
+            stream = remote.watch(controller.signal);
+            for await (const snapshot of stream) {
+              if (!active || ownsGeneration !== generation) break;
+              retryAttempt = 0;
+              update((previous) => ({
+                loading: false,
+                connected: true,
+                error: null,
+                snapshot: snapshot.revision >= (previous.snapshot?.revision ?? -1) ? snapshot : previous.snapshot
+              }));
+            }
+            if (active && ownsGeneration === generation) {
+              scheduleReconnect(ownsGeneration, new Error("Mega board watch ended before disposal"));
+            }
+          } catch (error51) {
+            scheduleReconnect(ownsGeneration, error51);
+          }
+        }
+        void connect(false);
+        return () => {
+          active = false;
+          controller.abort();
+          generation += 1;
+          if (retryTimer !== null) globalThis.clearTimeout(retryTimer);
+          retryTimer = null;
+          disposeStream();
+        };
+      }, [remote, reloadKey]);
+      const reload = React.useCallback(() => setReloadKey((value) => value + 1), []);
+      return { ...state, reload };
+    }
+    function useActionRunner(remote) {
+      const [state, setState] = React.useState({ pending: null, error: null, accepted: false });
+      const mounted = React.useRef(true);
+      React.useEffect(() => {
+        mounted.current = true;
+        return () => {
+          mounted.current = false;
+        };
+      }, []);
+      const run = React.useCallback(async (request) => {
+        setState({ pending: request.type, error: null, accepted: false });
+        try {
+          const result = await remote.action(request);
+          if (!mounted.current) return false;
+          if (!result.ok) {
+            setState({ pending: null, error: errorMessage(result.error), accepted: false });
+            return false;
+          }
+          if (result.value?.accepted !== true) {
+            setState({ pending: null, error: "Host did not accept the Mega board action", accepted: false });
+            return false;
+          }
+          setState({ pending: null, error: null, accepted: true });
+          return true;
+        } catch (error51) {
+          if (mounted.current) setState({ pending: null, error: errorMessage(error51), accepted: false });
+          return false;
+        }
+      }, [remote]);
+      const clear = React.useCallback(() => {
+        setState((previous) => ({ ...previous, error: null, accepted: false }));
+      }, []);
+      return { ...state, run, clear };
+    }
+    return { useBoardSnapshot, useActionRunner };
+  }
+
+  // src/ui/task-views.js
+  function createTaskViews(React) {
+    const h = React.createElement;
+    function formatDate(value, locale) {
+      if (value === null || value === void 0) return "\u2014";
+      const date5 = new Date(value);
+      if (Number.isNaN(date5.getTime())) return String(value);
+      try {
+        return new Intl.DateTimeFormat(locale, { dateStyle: "short", timeStyle: "medium" }).format(date5);
+      } catch {
+        return date5.toLocaleString();
+      }
+    }
+    function StatusBadge({ status, t }) {
+      return h("span", { className: "mega-status", "data-status": status }, t(`status.${status}`));
+    }
+    function ValuePre({ value }) {
+      return h("pre", null, stringifyValue(value));
+    }
+    function BudgetLine({ task, t, compact = false }) {
+      const budget = taskBudget(task);
+      const alert = ["warning", "exhausted", "exceeded"].includes(budget.state);
+      const amount = `${budget.used} / ${budget.limit === null ? t("unlimited") : budget.limit} ${budget.unit}`;
+      return h(
+        "div",
+        { className: compact ? "mega-task-meta" : null },
+        h("span", null, `${t("budget")}: ${amount}`),
+        !compact && budget.limit !== null ? h("progress", {
+          className: "mega-meter",
+          "data-alert": alert ? "true" : "false",
+          max: Math.max(1, budget.limit),
+          value: Math.min(budget.used, Math.max(1, budget.limit)),
+          "aria-label": `${t("budget")}: ${amount}`
+        }) : null,
+        !compact ? h(
+          "div",
+          { className: "mega-tree-meta" },
+          h("span", null, `${t("reserved")}: ${budget.reserved} ${budget.unit}`),
+          h("span", null, `${t("reserve")}: ${budget.reserve} ${budget.unit}`),
+          h("span", null, `${t("limit")}: ${budget.limit ?? t("unlimited")}`)
+        ) : null,
+        alert ? h(
+          "span",
+          { className: "mega-flag", "data-tone": budget.state === "exceeded" ? "error" : "warning" },
+          budget.state === "exceeded" ? t("budgetExceeded") : t("budgetWarning")
+        ) : null
+      );
+    }
+    function DependencyChips({ task, tasks, t }) {
+      const dependencies = dependencyViews(task, tasks);
+      if (!dependencies.length) return null;
+      return h(
+        "div",
+        { className: "mega-chip-list", "aria-label": t("dependsOn") },
+        dependencies.map(({ id, task: dependency }) => h("span", {
+          className: "mega-chip",
+          key: id,
+          title: dependency ? void 0 : t("missingDependency")
+        }, `${id}${dependency ? ` \xB7 ${t(`status.${dependency.status}`)}` : " \xB7 ?"}`))
+      );
+    }
+    function TaskCard({ task, tasks, selected, onSelect, t }) {
+      const budget = taskBudget(task);
+      const budgetAlert = ["warning", "exhausted", "exceeded"].includes(budget.state);
+      return h(
+        "article",
+        { className: "mega-task-card", "data-selected": selected ? "true" : "false" },
+        h(
+          "button",
+          {
+            type: "button",
+            className: "mega-task-select",
+            onClick: () => onSelect(task.id),
+            "aria-pressed": selected,
+            "aria-label": `${task.objective} \u2014 ${t(`status.${task.status}`)}`
+          },
+          h(
+            "span",
+            { className: "mega-task-topline" },
+            h("span", { className: "mega-role" }, t(`role.${task.role}`)),
+            h(StatusBadge, { status: task.status, t })
+          ),
+          h("span", { className: "mega-task-title" }, task.objective)
+        ),
+        h(
+          "div",
+          { className: "mega-task-meta" },
+          h("span", null, `${t("assignee")}: ${task.assigneeId ?? t("unassigned")}`),
+          h("span", null, `${t("attempts")}: ${task.attempt}/${task.retry?.maxAttempts ?? "\u2014"}`),
+          h(
+            "span",
+            { title: task.executionEntityId ?? void 0 },
+            `${t(`activity.${task.nativeActivity}`)}${task.executionEntityId ? ` \xB7 ${task.executionEntityId}` : ""}`
+          )
+        ),
+        h(BudgetLine, { task, t, compact: true }),
+        task.progress ? h("p", { className: "mega-task-progress" }, `${t("progress")}: ${task.progress}`) : null,
+        h(DependencyChips, { task, tasks, t }),
+        task.blockedReasons?.length || task.error || budgetAlert ? h(
+          "div",
+          { className: "mega-task-flags" },
+          task.blockedReasons?.length ? h("span", { className: "mega-flag" }, t("blockedReasons")) : null,
+          task.error ? h("span", { className: "mega-flag", "data-tone": "error" }, task.error.code ?? t("error")) : null,
+          budgetAlert ? h("span", { className: "mega-flag" }, t("budgetWarning")) : null
+        ) : null
+      );
+    }
+    function Kanban({ tree, selectedTaskId, onSelect, t }) {
+      const groups = groupTasksByStatus(tree.tasks);
+      return h(
+        "section",
+        { className: "mega-panel", "aria-labelledby": "mega-kanban-title" },
+        h(
+          "div",
+          { className: "mega-panel-heading" },
+          h("h2", { id: "mega-kanban-title" }, t("kanban"))
+        ),
+        h(
+          "div",
+          { className: "mega-kanban" },
+          TASK_STATUSES.map((status) => h(
+            "section",
+            {
+              className: "mega-column",
+              key: status,
+              "aria-labelledby": `mega-column-${status}`
+            },
+            h(
+              "div",
+              { className: "mega-column-heading" },
+              h("h3", { id: `mega-column-${status}` }, t(`status.${status}`)),
+              h("span", { className: "mega-column-count" }, groups[status].length)
+            ),
+            groups[status].length ? h("div", { className: "mega-card-list" }, groups[status].map((task) => h(TaskCard, {
+              key: task.id,
+              task,
+              tasks: tree.tasks,
+              selected: task.id === selectedTaskId,
+              onSelect,
+              t
+            }))) : h("p", { className: "mega-column-empty" }, t("emptyColumn"))
+          ))
+        )
+      );
+    }
+    function OrganizationTree({ tree, selectedTaskId, onSelect, t }) {
+      const rows = organizationRows(tree.tasks);
+      const ids = new Set(tree.tasks.map((task) => task.id));
+      return h(
+        "section",
+        { className: "mega-panel", "aria-labelledby": "mega-organization-title" },
+        h(
+          "div",
+          { className: "mega-panel-heading" },
+          h("h2", { id: "mega-organization-title" }, t("organization"))
+        ),
+        h("ul", { className: "mega-org-list" }, rows.map(({ task, depth, cyclic }) => {
+          const orphan = task.parentId && !ids.has(task.parentId);
+          return h(
+            "li",
+            {
+              className: "mega-org-item",
+              key: task.id,
+              style: { "--mega-depth": depth }
+            },
+            h(
+              "button",
+              {
+                type: "button",
+                className: "mega-org-button",
+                "data-active": task.id === selectedTaskId ? "true" : "false",
+                "aria-pressed": task.id === selectedTaskId,
+                onClick: () => onSelect(task.id)
+              },
+              h(
+                "span",
+                { className: "mega-task-topline" },
+                h("span", { className: "mega-role" }, t(`role.${task.role}`)),
+                h(StatusBadge, { status: task.status, t })
+              ),
+              h("span", { className: "mega-org-objective" }, task.objective),
+              cyclic || orphan ? h("span", { className: "mega-org-warning" }, cyclic ? t("cyclicReference") : t("orphanTask")) : null,
+              task.progress ? h("span", { className: "mega-org-warning" }, task.progress) : null
+            )
+          );
+        }))
+      );
+    }
+    function ArtifactList({ artifacts, t }) {
+      if (!artifacts?.length) return h("p", { className: "mega-value" }, t("noArtifacts"));
+      return h("div", null, artifacts.map((artifact, index) => {
+        const href = safeHttpUrl(artifact.uri);
+        return h(
+          "article",
+          { className: "mega-artifact", key: artifact.id ?? `${artifact.name}-${index}` },
+          h("div", { className: "mega-artifact-title" }, artifact.name ?? `${t("artifacts")} ${index + 1}`),
+          h(
+            "p",
+            { className: "mega-artifact-meta" },
+            [artifact.id, artifact.mimeType].filter(Boolean).join(" \xB7 ") || t("emptyValue")
+          ),
+          artifact.uri ? h(
+            "p",
+            { className: "mega-artifact-meta" },
+            href ? h("a", { href, target: "_blank", rel: "noreferrer" }, `${t("openArtifact")}: ${artifact.uri}`) : h("code", null, artifact.uri)
+          ) : null,
+          artifact.data !== null && artifact.data !== void 0 ? h(ValuePre, { value: artifact.data }) : null,
+          artifact.metadata && Object.keys(artifact.metadata).length ? h(ValuePre, { value: artifact.metadata }) : null
+        );
+      }));
+    }
+    function BudgetAlerts({ tree, t }) {
+      const tasks = budgetAlertTasks(tree.tasks);
+      if (!tasks.length) return null;
+      return h(
+        "div",
+        { className: "mega-alert", role: "alert" },
+        h("p", { className: "mega-alert-title" }, t("treeBudgetWarning")),
+        h("p", { className: "mega-alert-body" }, tasks.map((task) => `${task.id}: ${taskBudget(task).used}/${taskBudget(task).limit ?? t("unlimited")}`).join("\n"))
+      );
+    }
+    return {
+      ArtifactList,
+      BudgetAlerts,
+      BudgetLine,
+      DependencyChips,
+      Kanban,
+      OrganizationTree,
+      StatusBadge,
+      TaskCard,
+      ValuePre,
+      formatDate
+    };
+  }
+
+  // src/ui/details.js
+  function createDetailViews(React, views) {
+    const h = React.createElement;
+    const {
+      ArtifactList,
+      BudgetLine,
+      DependencyChips,
+      StatusBadge,
+      ValuePre,
+      formatDate
+    } = views;
+    function DetailSection({ title, wide = false, children }) {
+      return h(
+        "section",
+        { className: "mega-detail-section", "data-wide": wide ? "true" : "false" },
+        h("h3", null, title),
+        children
+      );
+    }
+    function DefinitionList({ items }) {
+      return h("dl", { className: "mega-definition-list" }, items.flatMap(([label, value], index) => [
+        h("dt", { key: `label-${index}` }, label),
+        h("dd", { key: `value-${index}` }, value === null || value === void 0 || value === "" ? "\u2014" : value)
+      ]));
+    }
+    function TaskActions({ task, t, run, pending }) {
+      const [reason, setReason] = React.useState("");
+      const [assigneeId, setAssigneeId] = React.useState("");
+      const reasonId = React.useId();
+      const assigneeInputId = React.useId();
+      React.useEffect(() => {
+        setReason("");
+        setAssigneeId("");
+      }, [task.id]);
+      const execute = (type) => {
+        if (type === "cancel" && !globalThis.confirm(t("confirmCancelTask"))) return;
+        void run(taskActionRequest({
+          type,
+          commandId: globalThis.crypto.randomUUID(),
+          task,
+          recursive: false,
+          reason
+        }));
+      };
+      const retryLeft = (task.retry?.maxAttempts ?? 0) - task.attempt;
+      return h(
+        DetailSection,
+        { title: t("actions"), wide: true },
+        h(
+          "div",
+          { className: "mega-form-row" },
+          h("label", { htmlFor: reasonId }, t("reason")),
+          h("input", {
+            id: reasonId,
+            className: "mega-input",
+            value: reason,
+            placeholder: t("reasonPlaceholder"),
+            onChange: (event) => setReason(event.target.value)
+          })
+        ),
+        h(
+          "div",
+          { className: "mega-action-bar" },
+          h("button", {
+            type: "button",
+            className: "mega-button",
+            disabled: Boolean(pending) || !canAction(task, "pause"),
+            onClick: () => execute("pause")
+          }, t("pause")),
+          h("button", {
+            type: "button",
+            className: "mega-button",
+            disabled: Boolean(pending) || !canAction(task, "resume"),
+            onClick: () => execute("resume")
+          }, t("resume")),
+          h("button", {
+            type: "button",
+            className: "mega-button",
+            title: retryLeft <= 0 ? t("retryLimitReached") : void 0,
+            disabled: Boolean(pending) || !canAction(task, "retry"),
+            onClick: () => execute("retry")
+          }, `${t("retry")} (${task.attempt}/${task.retry?.maxAttempts ?? "\u2014"})`),
+          h("button", {
+            type: "button",
+            className: "mega-button",
+            "data-variant": "danger",
+            disabled: Boolean(pending) || !canAction(task, "cancel"),
+            onClick: () => execute("cancel")
+          }, t("cancel"))
+        ),
+        h(
+          "div",
+          { className: "mega-form-row" },
+          h("label", { htmlFor: assigneeInputId }, t("reassign")),
+          h(
+            "div",
+            { className: "mega-reassign" },
+            h("input", {
+              id: assigneeInputId,
+              className: "mega-input",
+              value: assigneeId,
+              placeholder: t("assigneePlaceholder"),
+              onChange: (event) => setAssigneeId(event.target.value)
+            }),
+            h("button", {
+              type: "button",
+              className: "mega-button",
+              disabled: Boolean(pending) || !assigneeId.trim() || !canAction(task, "reassign"),
+              onClick: () => {
+                void run(taskActionRequest({
+                  type: "reassign",
+                  commandId: globalThis.crypto.randomUUID(),
+                  task,
+                  assigneeId
+                }));
+              }
+            }, t("reassign"))
+          )
+        )
+      );
+    }
+    function AdminForm({ tree, t, run, pending, onClose }) {
+      const [objective, setObjective] = React.useState("");
+      const [input, setInput] = React.useState("");
+      const [completionCriteria, setCompletionCriteria] = React.useState("");
+      const [formError, setFormError] = React.useState(null);
+      const objectiveId = React.useId();
+      const inputId = React.useId();
+      const criteriaId = React.useId();
+      const titleId = React.useId();
+      const submit = async (event) => {
+        event.preventDefault();
+        const parsed = parseAdminForm({ objective, input, completionCriteria });
+        if (!parsed.ok) {
+          setFormError(parsed.error);
+          return;
+        }
+        setFormError(null);
+        const accepted = await run(adminActionRequest({
+          commandId: globalThis.crypto.randomUUID(),
+          tree,
+          form: parsed.value
+        }));
+        if (accepted) {
+          setObjective("");
+          setInput("");
+          setCompletionCriteria("");
+          onClose();
+        }
+      };
+      return h(
+        "form",
+        { className: "mega-form", onSubmit: submit, noValidate: true, "aria-labelledby": titleId },
+        h("h3", { id: titleId }, t("adminTitle")),
+        h("p", { className: "mega-form-help" }, t("adminHelp")),
+        h("p", { className: "mega-form-help" }, `${t("rootTask")}: ${tree.rootTaskId} \xB7 ${t("revision")} ${rootTask(tree)?.revision ?? "\u2014"}`),
+        h(
+          "div",
+          { className: "mega-form-row" },
+          h("label", { htmlFor: objectiveId }, t("adminObjective")),
+          h("textarea", {
+            id: objectiveId,
+            className: "mega-input mega-textarea",
+            value: objective,
+            required: true,
+            onChange: (event) => setObjective(event.target.value)
+          })
+        ),
+        h(
+          "div",
+          { className: "mega-form-row" },
+          h("label", { htmlFor: inputId }, t("adminInput")),
+          h("textarea", {
+            id: inputId,
+            className: "mega-input mega-textarea",
+            value: input,
+            placeholder: '{"key":"value"}',
+            spellCheck: false,
+            onChange: (event) => setInput(event.target.value)
+          })
+        ),
+        h(
+          "div",
+          { className: "mega-form-row" },
+          h("label", { htmlFor: criteriaId }, t("adminCompletion")),
+          h("textarea", {
+            id: criteriaId,
+            className: "mega-input mega-textarea",
+            value: completionCriteria,
+            onChange: (event) => setCompletionCriteria(event.target.value)
+          })
+        ),
+        formError ? h("p", { className: "mega-alert", role: "alert" }, t(formError === "objective_required" ? "objectiveRequired" : "invalidInputJson")) : null,
+        h(
+          "div",
+          { className: "mega-form-actions" },
+          h(
+            "button",
+            { type: "submit", className: "mega-button", "data-variant": "primary", disabled: Boolean(pending) },
+            pending === "add_task" ? t("actionPending") : t("adminSubmit")
+          ),
+          h("button", { type: "button", className: "mega-button", disabled: Boolean(pending), onClick: onClose }, t("cancelEdit"))
+        )
+      );
+    }
+    function ProgressReports({ task, t, locale }) {
+      const reports = [...task.progressReports ?? []].reverse();
+      if (!reports.length) return h("p", { className: "mega-value" }, t("noProgress"));
+      return h("ol", { className: "mega-timeline" }, reports.map((report, index) => h(
+        "li",
+        {
+          className: "mega-timeline-item",
+          key: report.id ?? index
+        },
+        h(
+          "div",
+          { className: "mega-timeline-heading" },
+          h("strong", null, report.summary || t("progress")),
+          h("span", { className: "mega-timeline-time" }, formatDate(report.createdAt, locale))
+        ),
+        h("div", { className: "mega-timeline-data" }, `#${report.attempt ?? "\u2014"} \xB7 ${report.executionId ?? "\u2014"}`),
+        report.data !== null && report.data !== void 0 ? h(ValuePre, { value: report.data }) : null,
+        report.evidence?.length ? h("div", null, h("strong", null, t("evidence")), h(ValuePre, { value: report.evidence })) : null,
+        report.artifactPreviews?.length ? h(ArtifactList, { artifacts: report.artifactPreviews, t }) : null
+      )));
+    }
+    function Executions({ task, t, locale }) {
+      const executions = [...task.executions ?? []].reverse();
+      if (!executions.length) return h("p", { className: "mega-value" }, t("emptyValue"));
+      return h("ol", { className: "mega-timeline" }, executions.map((execution) => h(
+        "li",
+        {
+          className: "mega-timeline-item",
+          key: execution.executionId
+        },
+        h(
+          "div",
+          { className: "mega-timeline-heading" },
+          h("strong", null, `${execution.outcome} \xB7 #${execution.attempt}`),
+          h("span", { className: "mega-timeline-time" }, formatDate(execution.startedAt, locale))
+        ),
+        h(DefinitionList, {
+          items: [
+            [t("executionId"), h("code", null, execution.executionId)],
+            [t("assignee"), execution.assigneeId ?? t("unassigned")],
+            [t("finishedAt"), formatDate(execution.endedAt, locale)],
+            [t("used"), execution.usage?.amount ?? 0]
+          ]
+        }),
+        execution.error ? h(ValuePre, { value: execution.error }) : null
+      )));
+    }
+    function Events({ task, t, locale }) {
+      const events = recentEvents(task);
+      if (!events.length) return h("p", { className: "mega-value" }, t("emptyValue"));
+      return h(
+        React.Fragment,
+        null,
+        (task.events?.length ?? 0) > events.length ? h("p", { className: "mega-form-help" }, t("eventCount")) : null,
+        h("ol", { className: "mega-timeline" }, events.map((event) => h(
+          "li",
+          {
+            className: "mega-timeline-item",
+            key: `${event.sequence}-${event.type}`
+          },
+          h(
+            "div",
+            { className: "mega-timeline-heading" },
+            h("strong", null, `${event.sequence}. ${event.type}`),
+            h("span", { className: "mega-timeline-time" }, formatDate(event.at, locale))
+          ),
+          h("div", { className: "mega-timeline-data" }, `${t("revision")} ${event.revision}`),
+          event.data && Object.keys(event.data).length ? h(ValuePre, { value: event.data }) : null
+        )))
+      );
+    }
+    function TaskDetails({ task, tree, t, locale, run, pending }) {
+      const result = task.result;
+      return h(
+        React.Fragment,
+        null,
+        h(
+          "div",
+          { className: "mega-detail-header" },
+          h(
+            "div",
+            { className: "mega-detail-title" },
+            h("h2", null, task.objective),
+            h("p", { className: "mega-detail-id" }, `${t(`role.${task.role}`)} \xB7 ${task.id}`)
+          ),
+          h(StatusBadge, { status: task.status, t })
+        ),
+        h(
+          "div",
+          { className: "mega-detail-grid" },
+          h(
+            DetailSection,
+            { title: t("objective"), wide: true },
+            h("p", { className: "mega-value" }, task.objective)
+          ),
+          h(DetailSection, { title: t("input"), wide: true }, h(ValuePre, { value: task.input })),
+          h(
+            DetailSection,
+            { title: t("completionCriteria"), wide: true },
+            task.completionCriteria?.length ? h("ul", { className: "mega-list" }, task.completionCriteria.map((criterion, index) => h("li", { key: index }, criterion))) : h("p", { className: "mega-value" }, t("noCompletionCriteria"))
+          ),
+          h(TaskActions, { task, t, run, pending }),
+          h(
+            DetailSection,
+            { title: t("taskDetails") },
+            h(DefinitionList, {
+              items: [
+                [t("taskId"), h("code", null, task.id)],
+                [t("sessionId"), h("code", null, task.sessionId)],
+                [t("bossSession"), h("code", null, task.bossSessionId)],
+                [t("revision"), task.revision],
+                [t("depth"), task.depth],
+                [t("parentTask"), h("code", null, task.parentId)],
+                [t("childTasks"), task.childIds?.join(", ")],
+                [t("assignee"), task.assigneeId ?? t("unassigned")],
+                [t("priority"), task.priority],
+                [t("paused"), task.paused ? t("yes") : t("no")],
+                [t("attempts"), `${task.attempt} / ${task.retry?.maxAttempts ?? "\u2014"}`],
+                [t("retryBackoff"), task.retry ? `${task.retry.backoffMs} ${t("milliseconds")} \xD7 ${task.retry.backoffMultiplier} \xB7 max ${task.retry.maxBackoffMs} ${t("milliseconds")}` : "\u2014"],
+                [t("progress"), task.progress ?? t("noProgress")],
+                [t("nativeActivity"), t(`activity.${task.nativeActivity}`)],
+                [t("executionEntity"), h("code", null, task.executionEntityId)],
+                [t("executionId"), h("code", null, task.executionId)]
+              ]
+            })
+          ),
+          h(
+            DetailSection,
+            { title: t("executionTimeline") },
+            h(DefinitionList, {
+              items: [
+                [t("created"), formatDate(task.createdAt, locale)],
+                [t("updated"), formatDate(task.updatedAt, locale)],
+                [t("availableAt"), formatDate(task.availableAt, locale)],
+                [t("startedAt"), formatDate(task.startedAt, locale)],
+                [t("finishedAt"), formatDate(task.finishedAt, locale)],
+                [t("timeout"), task.timeoutMs === null ? t("unlimitedTimeout") : `${task.timeoutMs} ${t("milliseconds")}`]
+              ]
+            })
+          ),
+          h(
+            DetailSection,
+            { title: t("dependsOn"), wide: true },
+            h(DependencyChips, { task, tasks: tree.tasks, t })
+          ),
+          h(DetailSection, { title: t("budget"), wide: true }, h(BudgetLine, { task, t })),
+          task.blockedReasons?.length ? h(DetailSection, { title: t("blockedReasons"), wide: true }, h(ValuePre, { value: task.blockedReasons })) : null,
+          task.error ? h(DetailSection, { title: t("error"), wide: true }, h(ValuePre, { value: task.error })) : null,
+          h(
+            DetailSection,
+            { title: t("result"), wide: true },
+            result ? h(
+              React.Fragment,
+              null,
+              h(DefinitionList, {
+                items: [
+                  [t("summary"), result.summary],
+                  [t("completedAt"), formatDate(result.completedAt, locale)],
+                  [t("used"), result.usage?.amount]
+                ]
+              }),
+              h("h4", null, t("resultData")),
+              h(ValuePre, { value: result.data }),
+              result.metadata && Object.keys(result.metadata).length ? h(React.Fragment, null, h("h4", null, t("metadata")), h(ValuePre, { value: result.metadata })) : null
+            ) : h("p", { className: "mega-value" }, t("emptyValue"))
+          ),
+          h(DetailSection, { title: t("artifacts"), wide: true }, h(ArtifactList, { artifacts: task.artifacts, t })),
+          h(DetailSection, { title: t("progressReports"), wide: true }, h(ProgressReports, { task, t, locale })),
+          h(DetailSection, { title: t("executionTimeline"), wide: true }, h(Executions, { task, t, locale })),
+          h(DetailSection, { title: t("events"), wide: true }, h(Events, { task, t, locale })),
+          h(DetailSection, { title: t("metadata"), wide: true }, h(ValuePre, { value: task.metadata }))
+        )
+      );
+    }
+    function FinalDelivery({ tree, t, locale }) {
+      const root = rootTask(tree);
+      const result = tree.finalResult;
+      const artifacts = deliveryArtifacts(tree);
+      return h(
+        React.Fragment,
+        null,
+        h(
+          "div",
+          { className: "mega-detail-header" },
+          h(
+            "div",
+            { className: "mega-detail-title" },
+            h("h2", null, t("finalDelivery")),
+            h("p", { className: "mega-detail-id" }, tree.title)
+          ),
+          h(StatusBadge, { status: tree.status, t })
+        ),
+        h("p", { className: "mega-form-help" }, t("deliveryIntro")),
+        h(
+          "div",
+          { className: "mega-detail-grid" },
+          h(
+            DetailSection,
+            { title: t("result"), wide: true },
+            result ? h(
+              React.Fragment,
+              null,
+              h(DefinitionList, {
+                items: [
+                  [t("summary"), result.summary],
+                  [t("completedAt"), formatDate(result.completedAt, locale)],
+                  [t("used"), result.usage?.amount]
+                ]
+              }),
+              h("h4", null, t("rawData")),
+              h(ValuePre, { value: result.data })
+            ) : h("p", { className: "mega-value" }, t("emptyDelivery"))
+          ),
+          root?.error ? h(DetailSection, { title: t("error"), wide: true }, h(ValuePre, { value: root.error })) : null,
+          h(DetailSection, { title: t("artifacts"), wide: true }, h(ArtifactList, { artifacts, t }))
+        )
+      );
+    }
+    return { AdminForm, FinalDelivery, TaskDetails };
+  }
+
+  // src/ui/locale.js
+  var NS = "mega";
+  var dictionaries = {
+    zh: {
+      panel: "Mega \u770B\u677F",
+      title: "Mega \u52A8\u6001\u7EC4\u7EC7\u770B\u677F",
+      subtitle: "Boss\u3001Admin \u4E0E Worker \u7684\u771F\u5B9E\u4EFB\u52A1\u5FEB\u7167",
+      revision: "\u5FEB\u7167\u7248\u672C",
+      connected: "\u5B9E\u65F6\u8FDE\u63A5",
+      disconnected: "\u8FDE\u63A5\u5DF2\u65AD\u5F00",
+      connecting: "\u6B63\u5728\u8FDE\u63A5",
+      reconnect: "\u6B63\u5728\u91CD\u8FDE\u5E76\u91CD\u65B0\u8BFB\u53D6\u5FEB\u7167",
+      refresh: "\u5237\u65B0\u5FEB\u7167",
+      startScheduler: "\u542F\u52A8\u8C03\u5EA6",
+      capabilities: "\u8FD0\u884C\u80FD\u529B",
+      dynamicOrganization: "\u52A8\u6001\u7EC4\u7EC7",
+      nativeSubagents: "\u539F\u751F Subagent",
+      available: "\u53EF\u7528",
+      unavailable: "\u4E0D\u53EF\u7528",
+      recoveryTitle: "\u6062\u590D\u63D0\u9192",
+      recoveryBatches: "\u5DF2\u6062\u590D\u6279\u6B21",
+      recoveryInterrupted: "\u542F\u52A8\u65F6\u4E2D\u65AD\u7684\u6267\u884C",
+      bosses: "Boss \u5217\u8868",
+      noBossesTitle: "\u8FD8\u6CA1\u6709 Mega \u4EFB\u52A1\u6811",
+      noBossesBody: "\u4F7F\u7528 Mega Agent Preset \u5F00\u59CB\u5BF9\u8BDD\u540E\uFF0C\u771F\u5B9E Boss \u4E0E\u4EFB\u52A1\u4F1A\u663E\u793A\u5728\u8FD9\u91CC\u3002",
+      taskCount: "\u4EFB\u52A1",
+      failedCount: "\u5931\u8D25",
+      blockedCount: "\u963B\u585E",
+      bossSession: "Boss Session",
+      rootTask: "\u6839\u4EFB\u52A1",
+      created: "\u521B\u5EFA\u65F6\u95F4",
+      updated: "\u66F4\u65B0\u65F6\u95F4",
+      addAdmin: "\u8FFD\u52A0\u6839 Admin",
+      pauseTree: "\u6682\u505C\u6574\u68F5\u6811",
+      resumeTree: "\u6062\u590D\u6574\u68F5\u6811",
+      cancelTree: "\u53D6\u6D88\u6574\u68F5\u6811",
+      confirmCancelTree: "\u786E\u5B9A\u53D6\u6D88\u8FD9\u68F5\u4EFB\u52A1\u6811\u53CA\u5176\u5168\u90E8\u672A\u7ED3\u675F\u540E\u4EE3\u5417\uFF1F",
+      confirmCancelTask: "\u786E\u5B9A\u53D6\u6D88\u8FD9\u4E2A\u672A\u7ED3\u675F\u4EFB\u52A1\u5417\uFF1F",
+      finalDelivery: "\u6700\u7EC8\u4EA4\u4ED8",
+      organization: "\u7EC4\u7EC7\u6811",
+      kanban: "\u4E03\u72B6\u6001\u770B\u677F",
+      taskDetails: "\u4EFB\u52A1\u8BE6\u60C5",
+      noTask: "\u8BF7\u9009\u62E9\u4EFB\u52A1",
+      noTaskBody: "\u4ECE\u7EC4\u7EC7\u6811\u6216\u770B\u677F\u4E2D\u9009\u62E9\u4E00\u9879\uFF0C\u67E5\u770B\u771F\u5B9E\u76EE\u6807\u3001\u6267\u884C\u4E0E\u4E8B\u4EF6\u3002",
+      "status.pending": "\u7B49\u5F85\u4E2D",
+      "status.ready": "\u5C31\u7EEA",
+      "status.running": "\u8FD0\u884C\u4E2D",
+      "status.blocked": "\u5DF2\u963B\u585E",
+      "status.succeeded": "\u5DF2\u6210\u529F",
+      "status.failed": "\u5DF2\u5931\u8D25",
+      "status.cancelled": "\u5DF2\u53D6\u6D88",
+      "role.boss": "Boss",
+      "role.admin": "Admin",
+      "role.worker": "Worker",
+      "activity.running": "\u539F\u751F\u6267\u884C\u4E2D",
+      "activity.published": "\u6267\u884C\u5DF2\u53D1\u5E03",
+      "activity.inactive": "\u65E0\u6D3B\u52A8\u6267\u884C",
+      assignee: "\u8D1F\u8D23\u4EBA",
+      unassigned: "\u672A\u6307\u6D3E",
+      progress: "\u6700\u65B0\u8FDB\u5EA6",
+      noProgress: "\u5C1A\u65E0\u8FDB\u5EA6\u62A5\u544A",
+      attempts: "\u5C1D\u8BD5\u6B21\u6570",
+      retryBackoff: "\u91CD\u8BD5\u9000\u907F",
+      depth: "\u7EC4\u7EC7\u5C42\u7EA7",
+      budget: "\u9884\u7B97",
+      unlimited: "\u4E0D\u9650",
+      used: "\u5DF2\u7528",
+      reserved: "\u5DF2\u9884\u7559",
+      reserve: "\u6267\u884C\u9884\u7559",
+      limit: "\u4E0A\u9650",
+      budgetWarning: "\u9884\u7B97\u63A5\u8FD1\u6216\u5DF2\u8FBE\u5230\u4E0A\u9650",
+      budgetExceeded: "\u9884\u7B97\u5DF2\u8D85\u51FA\u4E0A\u9650",
+      dependsOn: "\u4F9D\u8D56",
+      missingDependency: "\u4F9D\u8D56\u4E0D\u5728\u5F53\u524D\u5FEB\u7167\u4E2D",
+      blockedReasons: "\u963B\u585E\u539F\u56E0",
+      error: "\u9519\u8BEF",
+      nativeActivity: "\u539F\u751F\u6267\u884C\u72B6\u6001",
+      executionEntity: "\u6267\u884C\u5B9E\u4F53",
+      executionId: "\u6267\u884C ID",
+      objective: "\u76EE\u6807",
+      input: "\u8F93\u5165",
+      completionCriteria: "\u5B8C\u6210\u6761\u4EF6",
+      noCompletionCriteria: "\u672A\u8BBE\u7F6E\u5B8C\u6210\u6761\u4EF6",
+      result: "\u7ED3\u679C",
+      resultData: "\u7ED3\u679C\u6570\u636E",
+      artifacts: "\u4EA7\u7269",
+      noArtifacts: "\u5C1A\u65E0\u4EA7\u7269",
+      openArtifact: "\u6253\u5F00\u4EA7\u7269",
+      executionTimeline: "\u6267\u884C\u8BB0\u5F55",
+      events: "\u4E8B\u4EF6",
+      eventData: "\u4E8B\u4EF6\u6570\u636E",
+      metadata: "\u5143\u6570\u636E",
+      priority: "\u4F18\u5148\u7EA7",
+      paused: "\u5DF2\u6682\u505C",
+      yes: "\u662F",
+      no: "\u5426",
+      timeout: "\u8D85\u65F6\u65F6\u95F4",
+      unlimitedTimeout: "\u4E0D\u9650\u65F6",
+      availableAt: "\u4E0B\u6B21\u53EF\u6267\u884C\u65F6\u95F4",
+      startedAt: "\u5F00\u59CB\u65F6\u95F4",
+      finishedAt: "\u7ED3\u675F\u65F6\u95F4",
+      parentTask: "\u7236\u4EFB\u52A1",
+      childTasks: "\u5B50\u4EFB\u52A1",
+      taskId: "\u4EFB\u52A1 ID",
+      sessionId: "Session ID",
+      progressReports: "\u8FDB\u5EA6\u62A5\u544A",
+      evidence: "\u8BC1\u636E",
+      unresolved: "\u672A\u89E3\u51B3\u4E8B\u9879",
+      actions: "\u4EFB\u52A1\u64CD\u4F5C",
+      reason: "\u64CD\u4F5C\u539F\u56E0",
+      reasonPlaceholder: "\u53EF\u9009\uFF0C\u8BB0\u5F55\u6682\u505C\u3001\u53D6\u6D88\u6216\u91CD\u8BD5\u539F\u56E0",
+      pause: "\u6682\u505C\u4EFB\u52A1",
+      resume: "\u6062\u590D\u4EFB\u52A1",
+      cancel: "\u53D6\u6D88\u4EFB\u52A1",
+      retry: "\u6709\u9650\u91CD\u8BD5",
+      reassign: "\u91CD\u65B0\u5206\u6D3E",
+      assigneePlaceholder: "\u8F93\u5165\u65B0\u7684 assigneeId",
+      retryLimitReached: "\u5DF2\u8FBE\u5230\u6700\u5927\u5C1D\u8BD5\u6B21\u6570",
+      actionPending: "\u6B63\u5728\u63D0\u4EA4\u64CD\u4F5C\u2026",
+      actionSucceeded: "\u64CD\u4F5C\u5DF2\u63A5\u53D7\uFF0C\u7B49\u5F85\u4E0B\u4E00\u5E27\u6743\u5A01\u5FEB\u7167\u3002",
+      actionFailed: "\u64CD\u4F5C\u5931\u8D25",
+      adminTitle: "\u5411\u6839 Boss \u8FFD\u52A0 Admin",
+      adminHelp: "\u4EFB\u52A1\u4F1A\u7531 Host \u6301\u4E45\u5316\uFF1B\u72EC\u7ACB\u4EFB\u52A1\u53EF\u5E76\u884C\u6267\u884C\u3002\u6B64\u8868\u5355\u53EA\u8FFD\u52A0\u5230\u5F53\u524D\u6839 Boss\u3002",
+      adminObjective: "Admin \u76EE\u6807",
+      adminInput: "\u8F93\u5165\uFF08JSON\uFF09",
+      adminCompletion: "\u5B8C\u6210\u6761\u4EF6\uFF08\u6BCF\u884C\u4E00\u9879\uFF09",
+      adminSubmit: "\u521B\u5EFA Admin \u4EFB\u52A1",
+      cancelEdit: "\u5173\u95ED\u8868\u5355",
+      objectiveRequired: "\u8BF7\u586B\u5199 Admin \u76EE\u6807\u3002",
+      invalidInputJson: "\u8F93\u5165\u4E0D\u662F\u6709\u6548 JSON\uFF0C\u8BF7\u4FEE\u6B63\u6216\u7559\u7A7A\u3002",
+      emptyDelivery: "\u5C1A\u672A\u751F\u6210\u6700\u7EC8\u4EA4\u4ED8\u3002",
+      deliveryIntro: "\u8FD9\u91CC\u53EA\u5C55\u793A\u6839 Boss \u7684 finalResult \u4E0E\u5DF2\u805A\u5408\u4EA7\u7269\uFF0C\u4E0D\u4ECE\u5B50\u4EFB\u52A1\u4F2A\u9020\u6700\u7EC8\u7ED3\u679C\u3002",
+      summary: "\u6458\u8981",
+      completedAt: "\u5B8C\u6210\u65F6\u95F4",
+      rawData: "\u7ED3\u6784\u5316\u6570\u636E",
+      emptyValue: "\u65E0",
+      treeFailures: "\u5931\u8D25\u6216\u963B\u585E\u4EFB\u52A1\u9700\u8981\u5904\u7406",
+      treeFailuresBody: "\u68C0\u67E5\u4E0B\u65B9\u4EFB\u52A1\u9519\u8BEF\u3001\u4F9D\u8D56\u4E0E\u6709\u9650\u91CD\u8BD5\u6B21\u6570\uFF1B\u6574\u4F53\u6210\u529F\u4E0D\u80FD\u8986\u76D6\u5931\u8D25\u540E\u4EE3\u3002",
+      treeBudgetWarning: "\u4EFB\u52A1\u9884\u7B97\u8B66\u793A",
+      connectionError: "\u5B9E\u65F6\u5FEB\u7167\u8FDE\u63A5\u9519\u8BEF",
+      actionError: "\u770B\u677F\u64CD\u4F5C\u9519\u8BEF",
+      milliseconds: "\u6BEB\u79D2",
+      selected: "\u5F53\u524D\u9009\u4E2D",
+      cyclicReference: "\u68C0\u6D4B\u5230\u5FAA\u73AF\u5F15\u7528",
+      orphanTask: "\u7236\u4EFB\u52A1\u4E0D\u5728\u5F53\u524D\u5FEB\u7167\u4E2D",
+      eventCount: "\u4EC5\u663E\u793A\u6700\u8FD1 100 \u6761\u4E8B\u4EF6",
+      emptyColumn: "\u65E0\u4EFB\u52A1"
+    },
+    en: {
+      panel: "Mega board",
+      title: "Mega dynamic organization",
+      subtitle: "Authoritative Boss, Admin, and Worker task snapshots",
+      revision: "Snapshot revision",
+      connected: "Live",
+      disconnected: "Disconnected",
+      connecting: "Connecting",
+      reconnect: "Reconnecting and rereading the snapshot",
+      refresh: "Refresh snapshot",
+      startScheduler: "Start scheduler",
+      capabilities: "Runtime capabilities",
+      dynamicOrganization: "Dynamic organization",
+      nativeSubagents: "Native Subagents",
+      available: "Available",
+      unavailable: "Unavailable",
+      recoveryTitle: "Recovery notice",
+      recoveryBatches: "Recovered batches",
+      recoveryInterrupted: "Executions interrupted at startup",
+      bosses: "Boss trees",
+      noBossesTitle: "No Mega task trees yet",
+      noBossesBody: "Start a conversation with the Mega Agent Preset and its real Boss and tasks will appear here.",
+      taskCount: "Tasks",
+      failedCount: "Failed",
+      blockedCount: "Blocked",
+      bossSession: "Boss Session",
+      rootTask: "Root task",
+      created: "Created",
+      updated: "Updated",
+      addAdmin: "Add root Admin",
+      pauseTree: "Pause tree",
+      resumeTree: "Resume tree",
+      cancelTree: "Cancel tree",
+      confirmCancelTree: "Cancel this tree and all of its unfinished descendants?",
+      confirmCancelTask: "Cancel this unfinished task?",
+      finalDelivery: "Final delivery",
+      organization: "Organization tree",
+      kanban: "Seven-status board",
+      taskDetails: "Task details",
+      noTask: "Select a task",
+      noTaskBody: "Choose an item in the organization tree or board to inspect its real objective, execution, and events.",
+      "status.pending": "Pending",
+      "status.ready": "Ready",
+      "status.running": "Running",
+      "status.blocked": "Blocked",
+      "status.succeeded": "Succeeded",
+      "status.failed": "Failed",
+      "status.cancelled": "Cancelled",
+      "role.boss": "Boss",
+      "role.admin": "Admin",
+      "role.worker": "Worker",
+      "activity.running": "Native execution running",
+      "activity.published": "Execution published",
+      "activity.inactive": "No active execution",
+      assignee: "Assignee",
+      unassigned: "Unassigned",
+      progress: "Latest progress",
+      noProgress: "No progress reports yet",
+      attempts: "Attempts",
+      retryBackoff: "Retry backoff",
+      depth: "Organization depth",
+      budget: "Budget",
+      unlimited: "Unlimited",
+      used: "Used",
+      reserved: "Reserved",
+      reserve: "Execution reserve",
+      limit: "Limit",
+      budgetWarning: "Budget is near or at its limit",
+      budgetExceeded: "Budget exceeded",
+      dependsOn: "Dependencies",
+      missingDependency: "Dependency is absent from this snapshot",
+      blockedReasons: "Blocked reasons",
+      error: "Error",
+      nativeActivity: "Native activity",
+      executionEntity: "Execution entity",
+      executionId: "Execution ID",
+      objective: "Objective",
+      input: "Input",
+      completionCriteria: "Completion criteria",
+      noCompletionCriteria: "No completion criteria",
+      result: "Result",
+      resultData: "Result data",
+      artifacts: "Artifacts",
+      noArtifacts: "No artifacts yet",
+      openArtifact: "Open artifact",
+      executionTimeline: "Executions",
+      events: "Events",
+      eventData: "Event data",
+      metadata: "Metadata",
+      priority: "Priority",
+      paused: "Paused",
+      yes: "Yes",
+      no: "No",
+      timeout: "Timeout",
+      unlimitedTimeout: "No timeout",
+      availableAt: "Next available",
+      startedAt: "Started",
+      finishedAt: "Finished",
+      parentTask: "Parent task",
+      childTasks: "Child tasks",
+      taskId: "Task ID",
+      sessionId: "Session ID",
+      progressReports: "Progress reports",
+      evidence: "Evidence",
+      unresolved: "Unresolved",
+      actions: "Task actions",
+      reason: "Action reason",
+      reasonPlaceholder: "Optional pause, cancellation, or retry reason",
+      pause: "Pause task",
+      resume: "Resume task",
+      cancel: "Cancel task",
+      retry: "Bounded retry",
+      reassign: "Reassign",
+      assigneePlaceholder: "Enter a new assigneeId",
+      retryLimitReached: "Maximum attempts reached",
+      actionPending: "Submitting action\u2026",
+      actionSucceeded: "Action accepted; waiting for the next authoritative snapshot.",
+      actionFailed: "Action failed",
+      adminTitle: "Add an Admin to the root Boss",
+      adminHelp: "The Host persists the task and independent tasks can run in parallel. This form only appends to the current root Boss.",
+      adminObjective: "Admin objective",
+      adminInput: "Input (JSON)",
+      adminCompletion: "Completion criteria (one per line)",
+      adminSubmit: "Create Admin task",
+      cancelEdit: "Close form",
+      objectiveRequired: "Enter an Admin objective.",
+      invalidInputJson: "Input is not valid JSON. Fix it or leave it empty.",
+      emptyDelivery: "No final delivery has been produced yet.",
+      deliveryIntro: "Only the root Boss finalResult and aggregated artifacts appear here; no final result is fabricated from child tasks.",
+      summary: "Summary",
+      completedAt: "Completed",
+      rawData: "Structured data",
+      emptyValue: "None",
+      treeFailures: "Failed or blocked tasks need attention",
+      treeFailuresBody: "Inspect task errors, dependencies, and bounded retries below. Overall success cannot conceal failed descendants.",
+      treeBudgetWarning: "Task budget warning",
+      connectionError: "Live snapshot connection error",
+      actionError: "Board action error",
+      milliseconds: "ms",
+      selected: "Selected",
+      cyclicReference: "Cycle detected",
+      orphanTask: "Parent task is absent from this snapshot",
+      eventCount: "Showing the most recent 100 events",
+      emptyColumn: "No tasks"
+    }
+  };
+
+  // src/ui/styles.js
+  var styles = String.raw`
+.mega-board {
+  box-sizing: border-box;
+  height: 100%;
+  min-height: 0;
+  overflow: auto;
+  padding: 24px clamp(16px, 3vw, 36px) 48px;
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-bg-base);
+  font-family: var(--dsw-font-family);
+  font-size: 14px;
+  line-height: 1.5;
+}
+.mega-board *, .mega-board *::before, .mega-board *::after { box-sizing: border-box; }
+.mega-board button, .mega-board input, .mega-board textarea { font: inherit; }
+.mega-board button, .mega-board a, .mega-board input, .mega-board textarea { -webkit-tap-highlight-color: transparent; }
+.mega-board button:focus-visible, .mega-board a:focus-visible, .mega-board input:focus-visible, .mega-board textarea:focus-visible {
+  outline: 2px solid var(--dsw-alias-brand-primary);
+  outline-offset: 2px;
+}
+.mega-board h1, .mega-board h2, .mega-board h3, .mega-board h4, .mega-board p { margin: 0; }
+.mega-board h1 { font-size: clamp(22px, 3vw, 30px); line-height: 1.25; letter-spacing: -.02em; }
+.mega-board h2 { font-size: 17px; line-height: 1.4; }
+.mega-board h3 { font-size: 14px; line-height: 1.45; }
+.mega-board code, .mega-board pre {
+  font-family: var(--ds-font-family-code);
+  font-size: 12px;
+}
+.mega-board pre {
+  max-width: 100%;
+  margin: 8px 0 0;
+  padding: 12px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: var(--dsw-radius-sm);
+  color: var(--dsw-alias-label-secondary);
+  background: var(--dsw-alias-bg-base);
+}
+.mega-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 20px; margin-bottom: 20px; }
+.mega-header-copy { min-width: 0; }
+.mega-subtitle { margin-top: 6px !important; color: var(--dsw-alias-label-secondary); }
+.mega-header-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+.mega-connection { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin-bottom: 20px; color: var(--dsw-alias-label-secondary); font-size: 12px; }
+.mega-connection-group { display: inline-flex; align-items: center; gap: 6px; }
+.mega-live-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--dsw-alias-state-idle-primary); }
+.mega-live-dot[data-connected="true"] { background: var(--dsw-alias-state-success-primary); }
+.mega-capabilities { display: inline-flex; flex-wrap: wrap; gap: 6px; }
+.mega-button {
+  min-height: 34px;
+  padding: 6px 12px;
+  border: 1px solid var(--dsw-alias-border-l3);
+  border-radius: var(--dsw-radius-sm);
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-bg-layer-1);
+  cursor: pointer;
+  transition: background .15s ease, border-color .15s ease;
+}
+.mega-button:hover:not(:disabled) { background: var(--dsw-alias-interactive-bg-hover); border-color: var(--dsw-alias-border-l4); }
+.mega-button:disabled { opacity: .5; cursor: not-allowed; }
+.mega-button[data-variant="primary"] { border-color: var(--dsw-alias-brand-primary); background: var(--dsw-alias-brand-primary); color: var(--dsw-alias-bg-base); }
+.mega-button[data-variant="danger"] { border-color: var(--dsw-alias-state-error-primary); color: var(--dsw-alias-state-error-primary); }
+.mega-button[data-active="true"] { border-color: var(--dsw-alias-brand-primary); background: var(--dsw-alias-bg-module-platform); }
+.mega-button[data-small="true"] { min-height: 28px; padding: 3px 8px; font-size: 12px; }
+.mega-icon-button { display: inline-flex; align-items: center; justify-content: center; padding: 6px; }
+.mega-alert {
+  margin-bottom: 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--dsw-alias-state-warn-primary);
+  border-radius: var(--dsw-radius-md);
+  color: var(--dsw-alias-label-primary);
+  background: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 8%, var(--dsw-alias-bg-layer-1));
+}
+.mega-alert[data-tone="error"] { border-color: var(--dsw-alias-state-error-primary); background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 8%, var(--dsw-alias-bg-layer-1)); }
+.mega-alert[data-tone="info"] { border-color: var(--dsw-alias-border-l3); background: var(--dsw-alias-bg-layer-1); }
+.mega-alert-title { font-weight: 600; }
+.mega-alert-body { margin-top: 4px !important; color: var(--dsw-alias-label-secondary); white-space: pre-wrap; overflow-wrap: anywhere; }
+.mega-panel {
+  min-width: 0;
+  margin-bottom: 18px;
+  padding: 16px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: var(--dsw-radius-lg);
+  background: var(--dsw-alias-bg-layer-1);
+}
+.mega-panel-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 12px; }
+.mega-panel-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.mega-tree-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr)); gap: 8px; }
+.mega-tree-choice {
+  min-width: 0;
+  padding: 12px;
+  text-align: left;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: var(--dsw-radius-md);
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-bg-base);
+  cursor: pointer;
+}
+.mega-tree-choice[data-active="true"] { border-color: var(--dsw-alias-brand-primary); background: var(--dsw-alias-bg-module-platform); }
+.mega-tree-choice-title { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.mega-tree-choice-meta { display: flex; flex-wrap: wrap; gap: 4px 10px; margin-top: 7px; color: var(--dsw-alias-label-secondary); font-size: 12px; }
+.mega-status {
+  display: inline-flex;
+  align-items: center;
+  width: fit-content;
+  padding: 2px 7px;
+  border-radius: 999px;
+  color: var(--dsw-alias-label-secondary);
+  background: var(--dsw-alias-bg-module-platform);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+.mega-status[data-status="ready"], .mega-status[data-status="running"] { color: var(--dsw-alias-brand-primary); background: color-mix(in srgb, var(--dsw-alias-brand-primary) 10%, transparent); }
+.mega-status[data-status="blocked"] { color: var(--dsw-alias-state-warn-primary); background: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 10%, transparent); }
+.mega-status[data-status="succeeded"] { color: var(--dsw-alias-state-success-primary); background: color-mix(in srgb, var(--dsw-alias-state-success-primary) 10%, transparent); }
+.mega-status[data-status="failed"] { color: var(--dsw-alias-state-error-primary); background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 10%, transparent); }
+.mega-summary-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 8px; }
+.mega-summary-item { padding: 10px 12px; border-radius: var(--dsw-radius-sm); background: var(--dsw-alias-bg-base); }
+.mega-summary-label { color: var(--dsw-alias-label-secondary); font-size: 12px; }
+.mega-summary-value { margin-top: 3px; overflow-wrap: anywhere; font-weight: 600; }
+.mega-tree-meta { display: flex; flex-wrap: wrap; gap: 6px 16px; margin-top: 12px; color: var(--dsw-alias-label-secondary); font-size: 12px; overflow-wrap: anywhere; }
+.mega-kanban { display: grid; grid-template-columns: repeat(7, minmax(210px, 1fr)); gap: 10px; min-width: 0; padding-bottom: 6px; overflow-x: auto; }
+.mega-column { min-width: 0; padding: 10px; border: 1px solid var(--dsw-alias-border-l2); border-radius: var(--dsw-radius-md); background: var(--dsw-alias-bg-base); }
+.mega-column-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; }
+.mega-column-count { color: var(--dsw-alias-label-secondary); font-size: 12px; }
+.mega-column-empty { padding: 18px 4px; text-align: center; color: var(--dsw-alias-label-tertiary); font-size: 12px; }
+.mega-card-list { display: grid; gap: 8px; }
+.mega-task-card { min-width: 0; padding: 10px; border: 1px solid var(--dsw-alias-border-l2); border-radius: var(--dsw-radius-sm); background: var(--dsw-alias-bg-layer-1); }
+.mega-task-card[data-selected="true"] { border-color: var(--dsw-alias-brand-primary); }
+.mega-task-select { display: block; width: 100%; padding: 0; text-align: left; border: 0; color: inherit; background: transparent; cursor: pointer; }
+.mega-task-select:hover .mega-task-title { color: var(--dsw-alias-brand-primary); }
+.mega-task-topline { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; }
+.mega-role { color: var(--dsw-alias-label-secondary); font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; }
+.mega-task-title { display: -webkit-box; margin-top: 7px; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 4; font-weight: 600; overflow-wrap: anywhere; }
+.mega-task-meta { display: grid; gap: 5px; margin-top: 9px; color: var(--dsw-alias-label-secondary); font-size: 11px; overflow-wrap: anywhere; }
+.mega-task-progress { margin-top: 8px; color: var(--dsw-alias-label-secondary); font-size: 12px; overflow-wrap: anywhere; }
+.mega-task-flags { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 8px; }
+.mega-flag { padding: 2px 6px; border-radius: var(--dsw-radius-xs); color: var(--dsw-alias-state-warn-primary); background: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 9%, transparent); font-size: 11px; }
+.mega-flag[data-tone="error"] { color: var(--dsw-alias-state-error-primary); background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 9%, transparent); }
+.mega-lower-grid { display: grid; grid-template-columns: minmax(240px, 320px) minmax(0, 1fr); gap: 18px; align-items: start; }
+.mega-lower-grid .mega-panel { margin-bottom: 0; }
+.mega-org-list { margin: 0; padding: 0; list-style: none; }
+.mega-org-item { position: relative; margin-left: calc(var(--mega-depth) * 13px); padding-left: 10px; border-left: 1px solid var(--dsw-alias-border-l2); }
+.mega-org-item + .mega-org-item { margin-top: 5px; }
+.mega-org-button { width: 100%; padding: 8px; text-align: left; border: 1px solid transparent; border-radius: var(--dsw-radius-sm); color: var(--dsw-alias-label-primary); background: transparent; cursor: pointer; }
+.mega-org-button:hover { background: var(--dsw-alias-interactive-bg-hover); }
+.mega-org-button[data-active="true"] { border-color: var(--dsw-alias-brand-primary); background: var(--dsw-alias-bg-module-platform); }
+.mega-org-objective { display: block; margin-top: 4px; overflow-wrap: anywhere; font-size: 12px; }
+.mega-org-warning { display: block; margin-top: 3px; color: var(--dsw-alias-state-warn-primary); font-size: 11px; }
+.mega-detail-header { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 10px; margin-bottom: 14px; }
+.mega-detail-title { min-width: 0; overflow-wrap: anywhere; }
+.mega-detail-id { margin-top: 4px !important; color: var(--dsw-alias-label-secondary); font-size: 12px; }
+.mega-detail-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.mega-detail-section { min-width: 0; padding-top: 12px; border-top: 1px solid var(--dsw-alias-border-l2); }
+.mega-detail-section[data-wide="true"] { grid-column: 1 / -1; }
+.mega-detail-section > h3 { margin-bottom: 8px; }
+.mega-definition-list { display: grid; grid-template-columns: minmax(110px, .45fr) minmax(0, 1fr); gap: 7px 12px; margin: 0; }
+.mega-definition-list dt { color: var(--dsw-alias-label-secondary); }
+.mega-definition-list dd { min-width: 0; margin: 0; overflow-wrap: anywhere; }
+.mega-list { margin: 6px 0 0; padding-left: 20px; }
+.mega-list li + li { margin-top: 5px; }
+.mega-chip-list { display: flex; flex-wrap: wrap; gap: 6px; }
+.mega-chip { padding: 3px 7px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 999px; color: var(--dsw-alias-label-secondary); background: var(--dsw-alias-bg-base); font-size: 11px; overflow-wrap: anywhere; }
+.mega-value { color: var(--dsw-alias-label-secondary); white-space: pre-wrap; overflow-wrap: anywhere; }
+.mega-meter { display: block; width: 100%; height: 10px; margin-top: 8px; accent-color: var(--dsw-alias-brand-primary); }
+.mega-meter[data-alert="true"] { accent-color: var(--dsw-alias-state-warn-primary); }
+.mega-form { display: grid; gap: 12px; margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--dsw-alias-border-l2); }
+.mega-form-row { display: grid; gap: 6px; }
+.mega-form-row label, .mega-form-label { color: var(--dsw-alias-label-secondary); font-size: 12px; font-weight: 600; }
+.mega-input {
+  width: 100%;
+  min-height: 36px;
+  padding: 8px 10px;
+  border: 1px solid var(--dsw-alias-border-l3);
+  border-radius: var(--dsw-radius-sm);
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-bg-base);
+}
+.mega-textarea { min-height: 84px; resize: vertical; }
+.mega-form-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.mega-form-help { color: var(--dsw-alias-label-secondary); font-size: 12px; }
+.mega-action-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-end; }
+.mega-action-reason { flex: 1 1 220px; min-width: 0; }
+.mega-reassign { display: flex; flex: 1 1 260px; gap: 8px; }
+.mega-reassign .mega-input { min-width: 0; }
+.mega-artifact { padding: 10px; border: 1px solid var(--dsw-alias-border-l2); border-radius: var(--dsw-radius-sm); background: var(--dsw-alias-bg-base); }
+.mega-artifact + .mega-artifact { margin-top: 8px; }
+.mega-artifact-title { font-weight: 600; overflow-wrap: anywhere; }
+.mega-artifact-meta { margin-top: 4px !important; color: var(--dsw-alias-label-secondary); font-size: 12px; overflow-wrap: anywhere; }
+.mega-board a { color: var(--dsw-alias-brand-primary); }
+.mega-timeline { margin: 0; padding: 0; list-style: none; }
+.mega-timeline-item { padding: 10px 0; border-top: 1px solid var(--dsw-alias-border-l2); }
+.mega-timeline-item:first-child { border-top: 0; padding-top: 0; }
+.mega-timeline-heading { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px 12px; }
+.mega-timeline-time { color: var(--dsw-alias-label-tertiary); font-size: 11px; }
+.mega-timeline-data { margin-top: 5px; color: var(--dsw-alias-label-secondary); overflow-wrap: anywhere; font-size: 12px; }
+.mega-empty { padding: 36px 20px; text-align: center; border: 1px dashed var(--dsw-alias-border-l3); border-radius: var(--dsw-radius-lg); background: var(--dsw-alias-bg-layer-1); }
+.mega-empty p { margin-top: 8px !important; color: var(--dsw-alias-label-secondary); }
+.mega-visually-hidden { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+@media (max-width: 1100px) {
+  .mega-lower-grid { grid-template-columns: 1fr; }
+  .mega-lower-grid .mega-panel { margin-bottom: 0; }
+}
+@media (max-width: 760px) {
+  .mega-board { padding-top: 18px; }
+  .mega-header { flex-direction: column; }
+  .mega-header-actions { justify-content: flex-start; }
+  .mega-kanban { grid-template-columns: 1fr; overflow: visible; }
+  .mega-detail-grid { grid-template-columns: 1fr; }
+  .mega-detail-section[data-wide="true"] { grid-column: auto; }
+  .mega-definition-list { grid-template-columns: 1fr; gap: 2px; }
+  .mega-definition-list dd + dt { margin-top: 8px; }
+  .mega-action-bar, .mega-reassign { align-items: stretch; flex-direction: column; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .mega-board * { scroll-behavior: auto !important; transition: none !important; }
+}
+`;
+
+  // src/ui/board.js
+  function createMegaBoard(React, remote, locale) {
+    const h = React.createElement;
+    const { useBoardSnapshot, useActionRunner } = createBoardHooks(React);
+    const views = createTaskViews(React);
+    const { AdminForm, FinalDelivery, TaskDetails } = createDetailViews(React, views);
+    const { BudgetAlerts, Kanban, OrganizationTree, StatusBadge, formatDate } = views;
+    function PanelIcon({ size = 20 }) {
+      return h(
+        "svg",
+        {
+          width: size,
+          height: size,
+          viewBox: "0 0 24 24",
+          fill: "none",
+          xmlns: "http://www.w3.org/2000/svg",
+          "aria-hidden": true
+        },
+        h("path", { d: "M12 7v4m0 0-5 4m5-4 5 4", stroke: "currentColor", strokeWidth: 1.8, strokeLinecap: "round" }),
+        h("circle", { cx: 12, cy: 5, r: 3, stroke: "currentColor", strokeWidth: 1.8 }),
+        h("circle", { cx: 6, cy: 18, r: 3, stroke: "currentColor", strokeWidth: 1.8 }),
+        h("circle", { cx: 18, cy: 18, r: 3, stroke: "currentColor", strokeWidth: 1.8 })
+      );
+    }
+    function Header({ t, board, action }) {
+      const capabilities = board.snapshot?.capabilities;
+      return h(
+        React.Fragment,
+        null,
+        h(
+          "header",
+          { className: "mega-header" },
+          h(
+            "div",
+            { className: "mega-header-copy" },
+            h("h1", null, t("title")),
+            h("p", { className: "mega-subtitle" }, t("subtitle"))
+          ),
+          h(
+            "div",
+            { className: "mega-header-actions" },
+            h("button", { type: "button", className: "mega-button", onClick: board.reload }, t("refresh")),
+            h("button", {
+              type: "button",
+              className: "mega-button",
+              "data-variant": "primary",
+              disabled: Boolean(action.pending),
+              onClick: () => void action.run(taskActionRequest({
+                type: "start",
+                commandId: globalThis.crypto.randomUUID()
+              }))
+            }, action.pending === "start" ? t("actionPending") : t("startScheduler"))
+          )
+        ),
+        h(
+          "div",
+          { className: "mega-connection" },
+          h(
+            "span",
+            { className: "mega-connection-group" },
+            h("span", { className: "mega-live-dot", "data-connected": board.connected ? "true" : "false", "aria-hidden": true }),
+            h("span", { role: "status" }, board.connected ? t("connected") : board.loading ? t("connecting") : t("disconnected"))
+          ),
+          h("span", null, `${t("revision")}: ${board.snapshot?.revision ?? "\u2014"}`),
+          capabilities ? h(
+            "span",
+            { className: "mega-capabilities", "aria-label": t("capabilities") },
+            h("span", null, `${t("dynamicOrganization")}: ${capabilities.dynamicOrganization ? t("available") : t("unavailable")}`),
+            h("span", null, `${t("nativeSubagents")}: ${capabilities.nativeSubagents ? t("available") : t("unavailable")}`)
+          ) : null
+        )
+      );
+    }
+    function TreeList({ snapshot, tree, onSelect, t }) {
+      return h(
+        "nav",
+        { className: "mega-panel", "aria-labelledby": "mega-bosses-title" },
+        h(
+          "div",
+          { className: "mega-panel-heading" },
+          h("h2", { id: "mega-bosses-title" }, t("bosses")),
+          h("span", { className: "mega-column-count" }, snapshot.trees.length)
+        ),
+        h("div", { className: "mega-tree-list" }, snapshot.trees.map((candidate) => h(
+          "button",
+          {
+            type: "button",
+            className: "mega-tree-choice",
+            "data-active": candidate.id === tree?.id ? "true" : "false",
+            "aria-pressed": candidate.id === tree?.id,
+            key: candidate.id,
+            onClick: () => onSelect(candidate.id)
+          },
+          h("span", { className: "mega-tree-choice-title", title: candidate.title }, candidate.title),
+          h(
+            "span",
+            { className: "mega-tree-choice-meta" },
+            h(StatusBadge, { status: candidate.status, t }),
+            h("span", null, `${t("taskCount")} ${candidate.tasks.length}`),
+            h("span", null, `${t("failedCount")} ${candidate.failed}`),
+            h("span", null, `${t("blockedCount")} ${candidate.blocked}`)
+          )
+        )))
+      );
+    }
+    function MegaBoard() {
+      const subscribeLocale = React.useCallback((callback) => locale.subscribe(callback), [locale]);
+      const getLocale = React.useCallback(() => locale.getSnapshot(), [locale]);
+      const localeSnapshot = React.useSyncExternalStore(subscribeLocale, getLocale, getLocale);
+      const t = React.useMemo(() => locale.bind(NS), [locale]);
+      const board = useBoardSnapshot(remote);
+      const action = useActionRunner(remote);
+      const [selectedTreeId, setSelectedTreeId] = React.useState(null);
+      const [selectedTaskId, setSelectedTaskId] = React.useState(null);
+      const [detailTab, setDetailTab] = React.useState("task");
+      const [adminOpen, setAdminOpen] = React.useState(false);
+      const detailRef = React.useRef(null);
+      const tree = resolveTree(board.snapshot, selectedTreeId);
+      const task = resolveTask(tree, selectedTaskId);
+      const root = rootTask(tree);
+      const summary = summarizeTree(tree);
+      const recovery = board.snapshot?.recovery;
+      const selectTree = (id) => {
+        const nextTree = resolveTree(board.snapshot, id);
+        setSelectedTreeId(nextTree?.id ?? null);
+        setSelectedTaskId(rootTask(nextTree)?.id ?? null);
+        setDetailTab("task");
+        setAdminOpen(false);
+        action.clear();
+      };
+      const selectTask = (id) => {
+        setSelectedTaskId(id);
+        setDetailTab("task");
+        setAdminOpen(false);
+      };
+      const showDelivery = () => {
+        setDetailTab("delivery");
+        setAdminOpen(false);
+        globalThis.requestAnimationFrame(() => detailRef.current?.scrollIntoView({ block: "start" }));
+      };
+      const executeTree = (type) => {
+        if (!root) return;
+        if (type === "cancel" && !globalThis.confirm(t("confirmCancelTree"))) return;
+        void action.run(taskActionRequest({
+          type,
+          commandId: globalThis.crypto.randomUUID(),
+          task: root,
+          recursive: true
+        }));
+      };
+      return h(
+        "main",
+        { className: "mega-board", "data-mega-revision": board.snapshot?.revision },
+        h("style", null, styles),
+        h(Header, { t, board, action }),
+        board.error ? h(
+          "div",
+          { className: "mega-alert", "data-tone": "error", role: "alert" },
+          h("p", { className: "mega-alert-title" }, t("connectionError")),
+          h("p", { className: "mega-alert-body" }, `${board.error}
+${t("reconnect")}`)
+        ) : null,
+        action.error ? h(
+          "div",
+          { className: "mega-alert", "data-tone": "error", role: "alert" },
+          h("p", { className: "mega-alert-title" }, t("actionFailed")),
+          h("p", { className: "mega-alert-body" }, action.error)
+        ) : null,
+        action.accepted ? h("div", { className: "mega-alert", "data-tone": "info", role: "status" }, t("actionSucceeded")) : null,
+        action.pending ? h("p", { className: "mega-connection", role: "status" }, t("actionPending")) : null,
+        recovery && (recovery.batches.length || recovery.interrupted.length) ? h(
+          "div",
+          { className: "mega-alert", "data-tone": "info", role: "status" },
+          h("p", { className: "mega-alert-title" }, t("recoveryTitle")),
+          recovery.batches.length ? h("p", { className: "mega-alert-body" }, `${t("recoveryBatches")}: ${recovery.batches.join(", ")}`) : null,
+          recovery.interrupted.length ? h("p", { className: "mega-alert-body" }, `${t("recoveryInterrupted")}: ${recovery.interrupted.join(", ")}`) : null
+        ) : null,
+        !tree ? h(
+          "section",
+          { className: "mega-empty" },
+          h("h2", null, board.loading ? t("connecting") : t("noBossesTitle")),
+          board.loading ? null : h("p", null, t("noBossesBody"))
+        ) : h(
+          React.Fragment,
+          null,
+          h(TreeList, { snapshot: board.snapshot, tree, onSelect: selectTree, t }),
+          h(
+            "section",
+            { className: "mega-panel", "aria-labelledby": "mega-selected-tree-title" },
+            h(
+              "div",
+              { className: "mega-panel-heading" },
+              h(
+                "div",
+                null,
+                h("h2", { id: "mega-selected-tree-title" }, tree.title),
+                h(
+                  "div",
+                  { className: "mega-tree-meta" },
+                  h("span", null, `${t("rootTask")}: ${tree.rootTaskId}`),
+                  h("span", null, `${t("bossSession")}: ${tree.bossSessionId}`)
+                )
+              ),
+              h(
+                "div",
+                { className: "mega-panel-tools" },
+                h(StatusBadge, { status: tree.status, t }),
+                h("button", { type: "button", className: "mega-button", onClick: showDelivery }, t("finalDelivery")),
+                h("button", {
+                  type: "button",
+                  className: "mega-button",
+                  "data-active": adminOpen ? "true" : "false",
+                  disabled: !board.snapshot.capabilities.dynamicOrganization || Boolean(action.pending),
+                  onClick: () => {
+                    setAdminOpen((value) => !value);
+                    setDetailTab("task");
+                  }
+                }, t("addAdmin"))
+              )
+            ),
+            h(
+              "div",
+              { className: "mega-summary-grid" },
+              [
+                [t("taskCount"), summary.total],
+                [t("failedCount"), summary.failed],
+                [t("blockedCount"), summary.blocked],
+                [t("used"), `${summary.used} ${root?.budget?.unit ?? "tokens"}`],
+                [t("reserved"), summary.reserved],
+                [t("limit"), summary.limit ?? t("unlimited")]
+              ].map(([label, value]) => h(
+                "div",
+                { className: "mega-summary-item", key: label },
+                h("div", { className: "mega-summary-label" }, label),
+                h("div", { className: "mega-summary-value" }, value)
+              ))
+            ),
+            h(
+              "div",
+              { className: "mega-tree-meta" },
+              h("span", null, `${t("created")}: ${formatDate(tree.createdAt, localeSnapshot.active)}`),
+              h("span", null, `${t("updated")}: ${formatDate(tree.updatedAt, localeSnapshot.active)}`)
+            ),
+            h(
+              "div",
+              { className: "mega-panel-tools", style: { marginTop: 12 } },
+              h("button", {
+                type: "button",
+                className: "mega-button",
+                disabled: Boolean(action.pending) || !canAction(root, "pause"),
+                onClick: () => executeTree("pause")
+              }, t("pauseTree")),
+              h("button", {
+                type: "button",
+                className: "mega-button",
+                disabled: Boolean(action.pending) || !canAction(root, "resume"),
+                onClick: () => executeTree("resume")
+              }, t("resumeTree")),
+              h("button", {
+                type: "button",
+                className: "mega-button",
+                "data-variant": "danger",
+                disabled: Boolean(action.pending) || !canAction(root, "cancel"),
+                onClick: () => executeTree("cancel")
+              }, t("cancelTree"))
+            ),
+            adminOpen ? h(AdminForm, { key: tree.id, tree, t, run: action.run, pending: action.pending, onClose: () => setAdminOpen(false) }) : null
+          ),
+          summary.failed > 0 || summary.blocked > 0 ? h(
+            "div",
+            { className: "mega-alert", "data-tone": summary.failed > 0 ? "error" : "warning", role: "alert" },
+            h("p", { className: "mega-alert-title" }, t("treeFailures")),
+            h("p", { className: "mega-alert-body" }, t("treeFailuresBody"))
+          ) : null,
+          h(BudgetAlerts, { tree, t }),
+          h(Kanban, { tree, selectedTaskId: task?.id, onSelect: selectTask, t }),
+          h(
+            "div",
+            { className: "mega-lower-grid" },
+            h(OrganizationTree, { tree, selectedTaskId: task?.id, onSelect: selectTask, t }),
+            h(
+              "section",
+              { className: "mega-panel", ref: detailRef, "aria-label": t("taskDetails") },
+              h(
+                "div",
+                { className: "mega-panel-heading" },
+                h(
+                  "div",
+                  { className: "mega-panel-tools", role: "tablist", "aria-label": t("taskDetails") },
+                  h("button", {
+                    id: "mega-task-tab",
+                    type: "button",
+                    className: "mega-button",
+                    role: "tab",
+                    "aria-controls": "mega-detail-content",
+                    "aria-selected": detailTab === "task",
+                    "data-active": detailTab === "task" ? "true" : "false",
+                    onClick: () => {
+                      setDetailTab("task");
+                      setAdminOpen(false);
+                    }
+                  }, t("taskDetails")),
+                  h("button", {
+                    id: "mega-delivery-tab",
+                    type: "button",
+                    className: "mega-button",
+                    role: "tab",
+                    "aria-controls": "mega-detail-content",
+                    "aria-selected": detailTab === "delivery",
+                    "data-active": detailTab === "delivery" ? "true" : "false",
+                    onClick: () => {
+                      setDetailTab("delivery");
+                      setAdminOpen(false);
+                    }
+                  }, t("finalDelivery"))
+                )
+              ),
+              h("div", {
+                id: "mega-detail-content",
+                role: "tabpanel",
+                "aria-labelledby": detailTab === "delivery" ? "mega-delivery-tab" : "mega-task-tab"
+              }, detailTab === "delivery" ? h(FinalDelivery, { tree, t, locale: localeSnapshot.active }) : task ? h(TaskDetails, { task, tree, t, locale: localeSnapshot.active, run: action.run, pending: action.pending }) : h("div", { className: "mega-empty" }, h("h2", null, t("noTask")), h("p", null, t("noTaskBody"))))
+            )
+          )
+        )
+      );
+    }
+    return { MegaBoard, PanelIcon };
+  }
 
   // src/client.js
   window.__ModuleLoader__.load({
     id: "@mega-dsh/mega",
     factory(require2) {
       const React = require2("react");
-      const h = React.createElement;
-      function MegaPanel() {
-        const [state, setState] = React.useState({ loading: true, snapshot: null, error: null });
-        React.useEffect(() => {
-          let disposed = false;
-          let stream;
-          try {
-            stream = MegaPanel.remote.watch();
-            setState({ loading: false, snapshot: null, error: null });
-            void (async () => {
-              try {
-                for await (const snapshot2 of stream) if (!disposed) setState({ loading: false, snapshot: snapshot2, error: null });
-              } catch (error51) {
-                if (!disposed) setState((previous) => ({ ...previous, error: String(error51) }));
-              }
-            })();
-          } catch (error51) {
-            setState({ loading: false, snapshot: null, error: String(error51) });
-          }
-          return () => {
-            disposed = true;
-            stream?.dispose();
-          };
-        }, []);
-        const snapshot = state.snapshot;
-        return h(
-          "main",
-          { style: { padding: 24, fontFamily: "var(--dsw-alias-font-family)", color: "var(--dsw-alias-color-text)" } },
-          h("h1", null, "Mega tasks"),
-          state.error ? h("p", { role: "alert" }, state.error) : null,
-          h("p", null, state.loading ? "Connecting\u2026" : `Authoritative revision: ${snapshot?.revision ?? "\u2014"}`),
-          h("p", null, `Native Subagent service: ${snapshot?.capabilities?.nativeSubagents ? "available" : "unavailable"}`),
-          h("button", {
-            type: "button",
-            onClick: async () => {
-              const result = await MegaPanel.remote.action({ type: "ping" });
-              if (!result.ok) setState((previous) => ({ ...previous, error: result.error.message }));
-            }
-          }, "Verify transport"),
-          h("pre", null, JSON.stringify(snapshot, null, 2))
-        );
-      }
       return {
-        inject: ["slots", "remote", "layout"],
+        inject: ["slots", "remote", "layout", "locale"],
         async apply(ctx) {
           const contribution = createTypertRemoteInfo(remoteSpec, external_exports);
           const unmount = await ctx.remote.$mount(contribution);
-          MegaPanel.remote = ctx.remote.megaBoard;
-          const disposePanel = ctx.slots.register({ name: "main", key: "mega" }, MegaPanel);
-          const disposeEntry = ctx.slots.register({
-            name: "sidebar.panellist",
-            id: "mega",
-            order: 20,
-            label: "Mega tasks"
-          }, () => h("span", { "aria-hidden": true }, "M"));
-          ctx.effect(() => async () => {
-            disposeEntry();
-            disposePanel();
-            await unmount();
+          const board = ctx.inject(["remote.megaBoard"], (inner) => {
+            inner.effect(() => ctx.locale.register(NS, dictionaries), "mega: dictionaries");
+            const { MegaBoard, PanelIcon } = createMegaBoard(React, inner.remote.megaBoard, inner.locale);
+            const t = inner.locale.bind(NS);
+            const disposePanel = inner.slots.inject("main", () => inner.slots.register({
+              name: "main",
+              key: "mega",
+              locale: NS
+            }, MegaBoard));
+            const disposeEntry = inner.slots.inject("sidebar.panellist", () => inner.slots.register({
+              name: "sidebar.panellist",
+              id: "mega",
+              order: 20,
+              label: () => t("panel"),
+              locale: NS
+            }, PanelIcon));
+            inner.effect(() => () => {
+              disposeEntry();
+              disposePanel();
+            }, "mega: board slots");
           });
+          try {
+            await board;
+          } catch (error51) {
+            await board.dispose();
+            await unmount();
+            throw error51;
+          }
+          ctx.effect(() => async () => {
+            await board.dispose();
+            await unmount();
+          }, "mega: board resources");
         }
       };
     }

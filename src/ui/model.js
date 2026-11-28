@@ -1,0 +1,280 @@
+export const TASK_STATUSES = Object.freeze([
+  'pending',
+  'ready',
+  'running',
+  'blocked',
+  'succeeded',
+  'failed',
+  'cancelled',
+])
+
+export const TERMINAL_STATUSES = Object.freeze(['succeeded', 'failed', 'cancelled'])
+
+const terminal = new Set(TERMINAL_STATUSES)
+const finite = value => typeof value === 'number' && Number.isFinite(value)
+const nonNegative = value => finite(value) && value >= 0 ? value : 0
+
+export function rootTask(tree) {
+  return tree?.tasks?.find(task => task.id === tree.rootTaskId)
+    ?? tree?.tasks?.find(task => task.parentId === null)
+    ?? null
+}
+
+export function resolveTree(snapshot, preferredId) {
+  const trees = snapshot?.trees ?? []
+  return trees.find(tree => tree.id === preferredId) ?? trees[0] ?? null
+}
+
+export function resolveTask(tree, preferredId) {
+  return tree?.tasks?.find(task => task.id === preferredId) ?? rootTask(tree)
+}
+
+export function compareTasks(left, right) {
+  const priority = (right.priority ?? 0) - (left.priority ?? 0)
+  if (priority) return priority
+  const leftOrder = finite(left.metadata?.order) ? left.metadata.order : 0
+  const rightOrder = finite(right.metadata?.order) ? right.metadata.order : 0
+  if (leftOrder !== rightOrder) return leftOrder - rightOrder
+  const created = (left.createdAt ?? 0) - (right.createdAt ?? 0)
+  if (created) return created
+  return String(left.id).localeCompare(String(right.id))
+}
+
+/**
+ * Flatten the authoritative parent/child graph for a robust, cycle-safe tree
+ * view. Orphans and malformed cycles remain visible instead of disappearing.
+ */
+export function organizationRows(tasks = []) {
+  const byId = new Map(tasks.map(task => [task.id, task]))
+  const children = new Map(tasks.map(task => [task.id, []]))
+  const roots = []
+  for (const task of tasks) {
+    if (task.parentId && byId.has(task.parentId) && task.parentId !== task.id) {
+      children.get(task.parentId).push(task)
+    } else {
+      roots.push(task)
+    }
+  }
+  for (const list of children.values()) list.sort(compareTasks)
+  roots.sort(compareTasks)
+
+  const rows = []
+  const visited = new Set()
+  const visit = (task, depth, ancestry) => {
+    if (visited.has(task.id)) return
+    visited.add(task.id)
+    const cyclic = ancestry.has(task.id) || task.parentId === task.id
+    const nextAncestry = new Set(ancestry).add(task.id)
+    const directChildren = children.get(task.id) ?? []
+    rows.push({
+      task,
+      depth,
+      cyclic,
+      hasChildren: directChildren.length > 0 || (task.childIds?.length ?? 0) > 0,
+    })
+    if (cyclic) return
+    for (const child of directChildren) {
+      if (nextAncestry.has(child.id)) {
+        const ancestor = rows.find(row => row.task.id === child.id)
+        if (ancestor) ancestor.cyclic = true
+      } else {
+        visit(child, depth + 1, nextAncestry)
+      }
+    }
+  }
+  for (const task of roots) visit(task, 0, new Set())
+  // A cycle has no root, so explicitly retain every otherwise unreachable task.
+  for (const task of [...tasks].sort(compareTasks)) visit(task, 0, new Set())
+  return rows
+}
+
+export function groupTasksByStatus(tasks = []) {
+  const groups = Object.fromEntries(TASK_STATUSES.map(status => [status, []]))
+  for (const task of [...tasks].sort(compareTasks)) {
+    if (groups[task.status]) groups[task.status].push(task)
+  }
+  return groups
+}
+
+export function taskBudget(task) {
+  const used = nonNegative(task?.budget?.used)
+  const reserved = nonNegative(task?.budget?.reserved)
+  const limit = finite(task?.budget?.limit) && task.budget.limit >= 0 ? task.budget.limit : null
+  const ratio = limit === null ? null : limit === 0 ? (used > 0 ? Infinity : 0) : used / limit
+  const state = limit === null
+    ? 'unbounded'
+    : used > limit || limit === 0 && used > 0
+      ? 'exceeded'
+      : used === limit
+        ? 'exhausted'
+        : ratio >= 0.8
+          ? 'warning'
+          : 'normal'
+  return {
+    used,
+    reserved,
+    reserve: nonNegative(task?.budget?.reserve),
+    limit,
+    ratio,
+    state,
+    unit: task?.budget?.unit ?? 'tokens',
+  }
+}
+
+export function summarizeTree(tree) {
+  const tasks = tree?.tasks ?? []
+  const counts = Object.fromEntries(TASK_STATUSES.map(status => [status, 0]))
+  let calculatedUsed = 0
+  let reserved = 0
+  let limit = 0
+  let hasLimit = false
+  let budgetAlerts = 0
+  for (const task of tasks) {
+    if (task.status in counts) counts[task.status] += 1
+    const budget = taskBudget(task)
+    calculatedUsed += budget.used
+    reserved += budget.reserved
+    if (budget.limit !== null) {
+      limit += budget.limit
+      hasLimit = true
+    }
+    if (['warning', 'exhausted', 'exceeded'].includes(budget.state)) budgetAlerts += 1
+  }
+  return {
+    counts,
+    total: tasks.length,
+    used: finite(tree?.budget) ? tree.budget : calculatedUsed,
+    reserved,
+    limit: hasLimit ? limit : null,
+    budgetAlerts,
+    failed: tree?.failed ?? counts.failed,
+    blocked: tree?.blocked ?? counts.blocked,
+  }
+}
+
+export function budgetAlertTasks(tasks = []) {
+  return tasks.filter(task => {
+    const budget = taskBudget(task)
+    return ['warning', 'exhausted', 'exceeded'].includes(budget.state)
+      || (task.blockedReasons ?? []).some(reason => reason.type === 'budget' || reason.reason === 'budget_exhausted')
+  })
+}
+
+export function dependencyViews(task, tasks = []) {
+  const byId = new Map(tasks.map(candidate => [candidate.id, candidate]))
+  return (task?.dependsOn ?? []).map(id => ({ id, task: byId.get(id) ?? null }))
+}
+
+export function canAction(task, type) {
+  if (type === 'start') return true
+  if (!task) return false
+  if (type === 'pause') return !terminal.has(task.status) && !task.paused
+  if (type === 'resume') return !terminal.has(task.status) && Boolean(task.paused)
+  if (type === 'cancel') return !terminal.has(task.status)
+  if (type === 'reassign') return !terminal.has(task.status) && task.status !== 'running'
+  if (type === 'retry') {
+    const attemptsRemain = (task.attempt ?? 0) < (task.retry?.maxAttempts ?? 0)
+    const validStatus = ['failed', 'pending', 'ready'].includes(task.status)
+      || task.status === 'running' && task.nativeActivity === 'running'
+    return !task.container && attemptsRemain && validStatus
+  }
+  return false
+}
+
+export function taskActionRequest({
+  type,
+  commandId,
+  task,
+  recursive = false,
+  reason,
+  assigneeId,
+}) {
+  const request = { type, commandId }
+  if (type === 'start') return request
+  request.taskId = task.id
+  request.expectedRevision = task.revision
+  if (['pause', 'resume', 'cancel'].includes(type)) request.recursive = Boolean(recursive)
+  if (reason?.trim() && ['pause', 'cancel', 'retry'].includes(type)) request.reason = reason.trim()
+  if (assigneeId?.trim() && ['reassign', 'retry'].includes(type)) request.assigneeId = assigneeId.trim()
+  return request
+}
+
+export function parseAdminForm({ objective, input, completionCriteria }) {
+  if (!objective?.trim()) return { ok: false, error: 'objective_required' }
+  let parsedInput = null
+  if (input?.trim()) {
+    try {
+      parsedInput = JSON.parse(input)
+    } catch {
+      return { ok: false, error: 'invalid_input_json' }
+    }
+  }
+  return {
+    ok: true,
+    value: {
+      objective: objective.trim(),
+      input: parsedInput,
+      completionCriteria: (completionCriteria ?? '')
+        .split(/\r?\n/)
+        .map(line => line.trim())
+        .filter(Boolean),
+    },
+  }
+}
+
+export function adminActionRequest({ commandId, tree, form }) {
+  const root = rootTask(tree)
+  return {
+    type: 'add_task',
+    commandId,
+    parentId: tree.rootTaskId,
+    expectedRevision: root.revision,
+    objective: form.objective,
+    input: form.input,
+    completionCriteria: form.completionCriteria,
+  }
+}
+
+export function deliveryArtifacts(tree) {
+  const root = rootTask(tree)
+  const candidates = [
+    ...(root?.artifacts ?? []),
+    ...(tree?.finalResult?.artifacts ?? []),
+  ]
+  const seen = new Set()
+  return candidates.filter((artifact, index) => {
+    const key = `${artifact.id ?? index}\0${artifact.uri ?? ''}\0${artifact.name ?? ''}`
+    if (seen.has(key)) return false
+    seen.add(key)
+    return true
+  })
+}
+
+export function recentEvents(task, limit = 100) {
+  return [...(task?.events ?? [])]
+    .sort((left, right) => (right.sequence ?? 0) - (left.sequence ?? 0) || (right.at ?? 0) - (left.at ?? 0))
+    .slice(0, limit)
+}
+
+export function stringifyValue(value) {
+  if (typeof value === 'string') return value
+  if (value === undefined) return '—'
+  try {
+    return JSON.stringify(value, null, 2) ?? String(value)
+  } catch {
+    return String(value)
+  }
+}
+
+export function safeHttpUrl(value) {
+  return typeof value === 'string' && /^https?:\/\//i.test(value) ? value : null
+}
+
+export function errorMessage(error) {
+  if (error === null || error === undefined) return ''
+  if (typeof error === 'string') return error
+  const message = error.message ?? error.error?.message
+  const issues = error.details?.issues
+  if (issues?.length) return `${message ?? 'Remote request failed'}: ${stringifyValue(issues)}`
+  return message ?? stringifyValue(error)
+}

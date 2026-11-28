@@ -1,5 +1,3 @@
-import { randomUUID } from 'node:crypto';
-
 function deferred() {
   let resolve;
   let reject;
@@ -123,7 +121,7 @@ export function controlledExecutor() {
     starts,
     release: (value = { summary: 'released', data: null }) => gate.resolve(value),
     execute(context) {
-      starts.push({ taskId: context.task.id, executionId: context.executionId ?? randomUUID() });
+      starts.push({ taskId: context.task.id, executionId: context.executionId });
       return gate.promise;
     },
   };

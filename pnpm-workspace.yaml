@@ -1,3 +1,9 @@
-# The platform-specific optional binary is sufficient; no dependency install scripts run.
+# Explicitly disallow dependency lifecycle scripts; native optional packages suffice here.
+allowBuilds:
+  esbuild: false
+  koffi: false
+# Keep dependency resolution local to this project, independent of global pnpm state.
+storeDir: ./.pnpm-store
 ignoredBuiltDependencies:
   - esbuild
+  - koffi

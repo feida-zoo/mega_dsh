@@ -12,6 +12,15 @@ No DSH source or core file is modified by this project.
 | First-turn selection | `@deepseek-ai/dsh-agent-preset` declaration and native Agent Preset selector | `dsh-agent-preset/README.md`; `dsh-client-ui-agent-preset/lib/types/client/AgentPresetSeat.d.ts` |
 | Selection lock | `agentPresets.select()`, durable `agent-preset/selected`; rejects an open or completed turn | `dsh-agent-preset-registry/lib/index.js:759-786` |
 | Dynamic child execution | `ctx.subagents.startActivation({ provider: 'spawn', ... })` | `dsh-subagent/README.md:59-73`; Inspect Host Service `subagents` |
+| Pre-publication correlation | Local overload `startActivation({ childId, ... })` reserves a stable child identity | Inspect Host Service `subagents`; `dsh-subagent/lib/types/index.d.ts:131-146` |
+| Absolute depth | `request.maxDepth` 2 permits Boss 0 → Admin 1 → Worker 2; direct service calls pass it explicitly | `dsh-subagent/lib/types/child-agent.js:21-39`; `README.md:47-57` |
+| Exact tool caller | `ToolDefinition.execute(args, exec)` and `exec.agent`, with `exec.signal` | `dsh-tools/lib/types/contracts.d.ts:23-36,163-190,208-247` |
+| Conditional tool visibility | `ctx.tools.register(tool, { when: ({ agent }) => ... })` | `dsh-tools/lib/types/contracts.d.ts:100-119` |
+| Structured child result | `outputSchema`, native `structured_output`, and `SubagentResult` | `dsh-subagent/README.md:111-123`; `dsh-subagent/lib/types/structured.js` |
+| Awaited first-turn hook | `agent/pre-step` waterfall can await binding and then call unchanged `next()` | Inspect Host Event `agent/pre-step`; plugin practices |
+| Turn-close correction | `agent/turn-stopping` permits `agent.steer()` before close | Inspect Host Event; `dsh-agent/lib/types/runtime-types.d.ts:203-236` |
+| Explicit custom Remote | `TypertRemoteService`, standard `Remote` marking, `./typert`, Client `ctx.remote.$mount()` | `dsh-api-gateway/README.md:27-41,53-74`; `dsh-typert-loader/README.md:39-53,113-118` |
+| Path-safe durable keys | per-record JSON keys match `^[a-zA-Z0-9_-]+$`; Mega uses reversible Base64URL encoding | `dsh-storage-json/lib/index.js:606-612` |
 | Child result and lifecycle | `SubagentActivation.result/dispose`, `subagent/start/end`, `sendMessage`, `interrupt` | Inspect Host Service/Event; `dsh-subagent/lib/types/types.d.ts` |
 | Fresh task context | spawn starts an empty child conversation and accepts a self-contained prompt | `dsh-subagent-spawn-in-process/README.md:52-56,103-113` |
 | Native sidebar exclusion | child creation writes `origin: 'subagent'`; Workspace browser rejects that origin | `dsh-subagent/lib/index.js:347-357`; `dsh-client-ui-workspace/lib/client.js:958-966` |

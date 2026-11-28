@@ -1,35 +1,49 @@
+import { randomUUID } from 'node:crypto'
 import { Service } from '@deepseek-ai/cordis'
 import { TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
 import { z } from 'zod'
+import { Scheduler } from '../core/scheduler.js'
+import { DshTaskRepository, storageKey } from './repository.js'
+import { SubagentExecutor } from './subagent-executor.js'
 import { markRemote } from './remote.js'
 
 const record = z.record(z.string(), z.unknown())
 const domainSpec = {
-  name: 'mega_dsh',
-  version: 1,
-  layout: 'per-record',
-  global: {
-    schema: z.object({ revision: z.number().int().nonnegative() }),
-    initial: { revision: 0 },
-  },
+  name: 'mega_dsh', version: 1, layout: 'per-record',
+  global: { schema: z.object({ revision: z.number().int().nonnegative() }), initial: { revision: 0 } },
   tables: {
-    trees: { valueSchema: record },
-    tasks: { valueSchema: record },
-    agents: { valueSchema: record },
-    events: { valueSchema: record },
-    idempotency: { valueSchema: record },
+    trees: { valueSchema: record }, tasks: { valueSchema: record }, agents: { valueSchema: record },
+    events: { valueSchema: record }, idempotency: { valueSchema: record },
   },
 }
+const clone = value => value === undefined ? undefined : structuredClone(value)
+const textContent = content => typeof content === 'string'
+  ? content
+  : (content ?? []).filter(block => block?.type === 'text').map(block => block.text).join('\n')
+const terminal = new Set(['succeeded', 'failed', 'cancelled'])
 
-/** Host-owned application service. The UI and model tools share this service. */
+/** One authoritative Host service shared by model tools and the board. */
 export class MegaService extends TypertRemoteService {
-  static inject = ['storageDomain']
+  static inject = ['storageDomain', 'agents', 'agentPresets', 'subagents']
 
   constructor(ctx, config = {}) {
     super(ctx, 'megaBoard')
-    this.config = config
-    this.domain = undefined
+    this.config = {
+      maxDepth: config.maxDepth ?? 2,
+      maxChildren: config.maxChildren ?? 16,
+      maxAgents: config.maxAgents ?? 64,
+      maxConcurrent: config.maxConcurrent ?? 4,
+      maxAttempts: config.maxAttempts ?? 3,
+      taskTimeoutMs: config.taskTimeoutMs ?? 120000,
+      tokenBudget: config.tokenBudget ?? 500000,
+      allowNestedAdmins: config.allowNestedAdmins ?? false,
+    }
     this.listeners = new Set()
+    this.taskByAgent = new Map()
+    this.executionById = new Map()
+    this.turnNudges = new Map()
+    this.revision = 0
+    this.closed = false
     markRemote(this, 'snapshot')
     markRemote(this, 'action')
     markRemote(this, 'watch', { name: 'watch', mode: 'stream' })
@@ -37,17 +51,344 @@ export class MegaService extends TypertRemoteService {
 
   async [Service.init]() {
     this.domain = await this.ctx.storageDomain.open(domainSpec)
-    this.ctx.effect(() => () => this.domain?.close())
+    this.repository = new DshTaskRepository(this.domain)
+    this.recoveredBatches = await this.repository.recoverBatches()
+    this.executor = new SubagentExecutor(this.ctx, this)
+    this.scheduler = new Scheduler({
+      repository: this.repository,
+      executor: this.executor,
+      autoStart: true,
+      limits: {
+        maxDepth: this.config.maxDepth,
+        maxChildren: this.config.maxChildren,
+        maxAgents: this.config.maxAgents,
+        maxConcurrent: this.config.maxConcurrent,
+        maxAttempts: this.config.maxAttempts,
+        budget: { limit: this.config.tokenBudget, unit: 'tokens' },
+      },
+      onError: error => this.logError('scheduler', error),
+    })
+    this.unsubscribeScheduler = this.scheduler.onEvent(() => this.stateChanged())
+    const tasks = await this.scheduler.listTasks()
+    this.revision = Math.max(this.domain.global.get().revision, tasks.reduce((sum, task) => sum + task.revision, 0))
+    this.interruptedOnStart = await this.scheduler.recover({
+      retryInterrupted: true, start: false,
+      reason: 'DSH or the Mega plugin restarted; the previous Activation is not assumed to be running',
+    })
+    this.ctx.on('session/event', (session, event) => this.onSessionEvent(session, event))
+    this.ctx.on('agent/pre-step', async ({ agent, messages }, next) => {
+      // Preserve the original request; only await the binding before its first model call.
+      if (agent.session.header.origin !== 'subagent'
+        && this.ctx.agentPresets.presetForSession(agent.session) === 'mega') {
+        const objective = messages.filter(message => message.source.kind === 'user')
+          .map(message => textContent(message.content)).join('\n').trim()
+        if (objective) await this.ensureBoss(agent, objective)
+      }
+      return next()
+    })
+    this.ctx.on('agent/turn-stopping', payload => this.onTurnStopping(payload))
+    this.ctx.effect(() => () => this.close())
+  }
+
+  async close() {
+    if (this.closed) return
+    this.closed = true
+    this.unsubscribeScheduler?.()
+    const tasks = await this.scheduler.listTasks()
+    for (const task of tasks.filter(task => task.parentId === null && !terminal.has(task.status))) {
+      await this.scheduler.pause(task.id, { recursive: true, reason: 'Mega plugin unloading' }).catch(error => this.logError('unload', error))
+    }
+    for (const listener of this.listeners) listener(undefined)
+    this.listeners.clear()
+    await this.domain.close()
+  }
+
+  logError(scope, error) {
+    this.ctx.logger.warn(`mega:${scope}: ${String(error?.message ?? error).replace(/(?:sk|api|key|token)[-_][A-Za-z0-9_-]+/gi, '[redacted]')}`)
+  }
+
+  async onSessionEvent(session, event) {
+    this.executor.observeSessionEvent(session, event)
+    if (event.type !== 'user/message' || event.data.source.kind !== 'user') return
+    if (session.header.origin === 'subagent') return
+    if (this.ctx.agentPresets.presetForSession(session) !== 'mega') return
+    const agent = this.ctx.agents.get(session.id)
+    if (!agent) return
+    const objective = textContent(event.data.content).trim()
+    if (!objective) return
+    try {
+      await this.ensureBoss(agent, objective)
+    } catch (error) {
+      this.logError('boss_binding', error)
+    }
+  }
+
+  async ensureBoss(agent, objective) {
+    const rootId = `boss:${agent.id}`
+    const existing = await this.scheduler.getTask(rootId).catch(() => null)
+    if (existing) return existing
+    const root = await this.scheduler.adoptRootBoss({
+      id: rootId,
+      sessionId: agent.id,
+      objective,
+      input: { initialUserMessage: objective },
+      completionCriteria: ['The Boss has verified the requested outcome and preserved all evidence and artifacts'],
+      timeoutMs: null,
+      budget: { limit: null, reserve: 0 },
+      metadata: { title: objective.slice(0, 160), boundBy: 'agent-preset/selected' },
+    }, { commandId: `activate:${agent.id}` })
+    await this.domain.table('trees').put(storageKey(agent.id), {
+      bossSessionId: agent.id, rootTaskId: root.id, mode: 'mega', createdAt: root.createdAt,
+    })
+    this.stateChanged()
+    return root
+  }
+
+  async rootForAgent(agent) {
+    if (agent.session.header.origin !== 'subagent') {
+      return this.scheduler.getTask(`boss:${agent.id}`).catch(() => null)
+    }
+    const task = await this.taskForAgent(agent)
+    return task ? this.scheduler.getTask(`boss:${task.sessionId}`).catch(() => null) : null
+  }
+
+  async taskForAgent(agent) {
+    const mapped = this.taskByAgent.get(agent.id)
+    if (mapped) return this.scheduler.getTask(mapped).catch(() => null)
+    const tasks = await this.scheduler.listTasks()
+    const found = tasks.find(task => [...task.progressReports ?? []].reverse().some(report => report.data?.childId === agent.id))
+    if (found) this.taskByAgent.set(agent.id, found.id)
+    return found ?? null
+  }
+
+  async canDelegate(agent, signal) {
+    signal?.throwIfAborted()
+    if (this.ctx.agents.get(agent.id) !== agent) return false
+    const depth = agent.session.header.delegationDepth ?? 0
+    if (depth >= this.config.maxDepth) return false
+    if (agent.session.header.origin !== 'subagent') {
+      return this.ctx.agentPresets.presetForSession(agent.session) === 'mega'
+    }
+    // Native depth is available before the child starts; never gate the first
+    // tool schema on an asynchronously persisted task mapping.
+    return depth === 1 || this.config.allowNestedAdmins
+  }
+
+  async delegate(agent, args, signal) {
+    signal.throwIfAborted()
+    if (!await this.canDelegate(agent, signal)) throw new Error('Delegation is denied at this role/depth')
+    const root = await this.rootForAgent(agent)
+    if (!root) throw new Error('No Mega Boss binding exists for this Agent')
+    const parent = agent.session.header.origin === 'subagent'
+      ? await this.taskForAgent(agent)
+      : root
+    if (!parent) throw new Error('The calling Agent has no current task assignment')
+    const parentDepth = parent.depth
+    const ids = new Map()
+    const specs = args.tasks.map((spec, index) => {
+      const id = `task-${randomUUID()}`
+      if (spec.key) ids.set(spec.key, id)
+      return { spec, id, index }
+    })
+    const tasks = specs.map(({ spec, id, index }) => ({
+      id,
+      objective: spec.objective,
+      input: spec.input ?? null,
+      completionCriteria: spec.completionCriteria,
+      dependsOn: (spec.dependsOn ?? []).map(dependency => ids.get(dependency) ?? dependency),
+      priority: spec.priority ?? 0,
+      timeoutMs: spec.timeoutMs ?? this.config.taskTimeoutMs,
+      budget: { reserve: spec.budget?.reserve ?? 4000, limit: spec.budget?.limit ?? null, unit: 'tokens' },
+      metadata: {
+        key: spec.key ?? null,
+        requestedBy: agent.id,
+        parentAgentId: agent.id,
+        order: index,
+      },
+    }))
+    const created = await this.scheduler.addSubtasks(parent.id, tasks, {
+      commandId: `delegate:${parent.id}:${args.idempotencyKey}`,
+      expectedRevision: args.expectedRevision,
+    })
+    return {
+      ok: true,
+      parentTaskId: parent.id,
+      tasks: created.map(task => ({
+        id: task.id, key: task.metadata.key, role: task.role, objective: task.objective,
+        status: task.status, dependsOn: task.dependsOn,
+      })),
+      message: 'Tasks persisted. Independent tasks execute in parallel; parent completion notices arrive through native Subagent delivery.',
+    }
+  }
+
+  async report(agent, args, signal) {
+    signal.throwIfAborted()
+    if (agent.session.header.origin !== 'subagent') throw new Error('Only a native child Agent can report through mega_report')
+    const task = await this.taskForAgent(agent)
+    if (!task) throw new Error('The current Agent is not associated with a running Mega task')
+    const updated = await this.scheduler.recordProgress(task.id, {
+      id: `report:${task.executionId}`,
+      summary: args.summary,
+      data: {
+        ...(args.data && typeof args.data === 'object' ? args.data : {}),
+        unresolved: args.unresolved,
+        error: args.error,
+      },
+      evidence: args.evidence,
+      artifacts: args.artifacts,
+      unresolved: args.unresolved,
+      error: args.error,
+    }, {
+      commandId: `report:${task.id}:${task.executionId}`,
+      executionId: task.executionId,
+    })
+    return {
+      ok: true, taskId: task.id, executionId: task.executionId, revision: updated.revision,
+      message: 'Report durably recorded. Call structured_output with the same summary, evidence, artifacts, unresolved issues, and error to settle this Activation.',
+    }
+  }
+
+  async status(agent) {
+    const root = await this.rootForAgent(agent)
+    if (!root) return { bound: false, tasks: [] }
+    const all = await this.scheduler.listTasks({ sessionId: root.sessionId })
+    let tasks = all
+    if (agent.session.header.origin === 'subagent') {
+      const current = await this.taskForAgent(agent)
+      if (current?.role === 'worker') tasks = all.filter(task => task.id === current.id)
+      else if (current) {
+        const allowed = new Set([current.id])
+        let changed = true
+        while (changed) {
+          changed = false
+          for (const task of all) if (task.parentId && allowed.has(task.parentId) && !allowed.has(task.id)) {
+            allowed.add(task.id); changed = true
+          }
+        }
+        tasks = all.filter(task => allowed.has(task.id))
+      }
+    }
+    return { bound: true, rootTaskId: root.id, tasks: tasks.map(task => this.taskView(task)) }
+  }
+
+  async finalize(agent, args, signal) {
+    signal.throwIfAborted()
+    if (agent.session.header.origin === 'subagent') throw new Error('Only the root Boss can finalize a Mega tree')
+    if (this.ctx.agentPresets.presetForSession(agent.session) !== 'mega') throw new Error('The current Session is not Mega')
+    if (args.verified !== true) throw new Error('Finalization requires verified=true after checking all completion criteria')
+    const root = await this.rootForAgent(agent)
+    if (!root) throw new Error('No Mega root task exists')
+    const tasks = await this.scheduler.listTasks({ sessionId: root.sessionId })
+    const descendants = tasks.filter(task => task.id !== root.id)
+    const artifacts = [...(args.artifacts ?? [])]
+    for (const task of descendants) for (const artifact of task.artifacts) {
+      if (!artifacts.some(existing => existing.uri === artifact.uri && existing.name === artifact.name)) artifacts.push(artifact)
+    }
+    const result = await this.scheduler.finalize(root.id, {
+      summary: args.summary,
+      data: {
+        ...(args.data && typeof args.data === 'object' ? args.data : {}),
+        tasks: descendants.map(task => ({
+          id: task.id, parentId: task.parentId, role: task.role, status: task.status,
+          result: task.result, artifacts: task.artifacts, error: task.error,
+          unresolved: task.progressReports.at(-1)?.data?.unresolved ?? [],
+        })),
+        failures: descendants.filter(task => task.status === 'failed' || task.status === 'cancelled')
+          .map(task => ({ taskId: task.id, error: task.error })),
+      },
+      artifacts,
+      metadata: { verified: true, verifiedBy: agent.id },
+      usage: { amount: 0 },
+    }, { commandId: `finalize:${root.id}:${args.idempotencyKey}` })
+    return { ok: result.status === 'succeeded', task: this.taskView(result) }
+  }
+
+  async retry(agent, args, signal) {
+    signal.throwIfAborted()
+    if (!await this.canDelegate(agent, signal)) throw new Error('Retry/replacement is denied at this role/depth')
+    const root = await this.rootForAgent(agent)
+    const target = await this.scheduler.getTask(args.taskId)
+    if (!root || target.sessionId !== root.sessionId) throw new Error('Cannot control a task from another Mega tree')
+    if (agent.session.header.origin === 'subagent') {
+      const parent = await this.taskForAgent(agent)
+      if (target.parentId !== parent?.id) throw new Error('Admin can retry only a direct child task')
+    }
+    const task = await this.scheduler.retry(target.id, {
+      commandId: `retry:${agent.id}:${args.idempotencyKey}`,
+      reason: args.reason,
+    })
+    return { ok: true, task: this.taskView(task) }
+  }
+
+  async action(request, signal) {
+    signal.throwIfAborted()
+    if (!request.commandId) throw new Error('Every board operation requires a stable commandId')
+    const command = { ...request, commandId: `board:${request.commandId}` }
+    let value
+    switch (request.type) {
+      case 'pause': case 'resume': case 'cancel': case 'retry':
+        value = await this.scheduler.dispatch(command)
+        break
+      case 'replace':
+        value = await this.scheduler.replace(request.taskId, request.assigneeId, command)
+        break
+      case 'reassign':
+        value = await this.scheduler.reassign(request.taskId, request.assigneeId, command)
+        break
+      case 'start':
+        value = await this.scheduler.start()
+        break
+      case 'add_task': {
+        const parent = await this.scheduler.getTask(request.parentId)
+        if (!parent.container) throw new Error('Board task append currently targets a root Boss; Admin expansion uses mega_delegate')
+        value = await this.scheduler.addSubtasks(parent.id, [{
+          objective: request.objective,
+          input: request.input ?? null,
+          completionCriteria: request.completionCriteria ?? [],
+          timeoutMs: this.config.taskTimeoutMs,
+          budget: { reserve: 4000, unit: 'tokens' },
+          metadata: { parentAgentId: parent.sessionId, requestedBy: 'board' },
+        }], command)
+        break
+      }
+      default: throw new Error(`Unsupported Mega action: ${request.type}`)
+    }
+    if (request.type === 'cancel' || request.type === 'pause') await this.executor.whenSettled()
+    this.stateChanged()
+    return { accepted: true, value: clone(value) }
+  }
+
+  taskView(task) {
+    const active = task.executionId ? this.executionById.has(task.executionId) : false
+    const native = [...task.progressReports ?? []].reverse().find(report => report.data?.kind === 'native_execution')
+    return {
+      ...clone(task),
+      bossSessionId: task.sessionId,
+      executionEntityId: native?.data?.childId ?? null,
+      nativeActivity: active ? 'running' : task.executionId ? 'published' : 'inactive',
+      progress: task.progressReports?.at(-1)?.summary ?? null,
+    }
   }
 
   currentSnapshot() {
+    const tasks = this.repository.snapshot().tasks.map(task => this.taskView(task))
+    const roots = tasks.filter(task => task.parentId === null)
+    const trees = roots.map(root => {
+      const members = tasks.filter(task => task.sessionId === root.sessionId)
+      return {
+        id: root.id, bossSessionId: root.sessionId, title: root.metadata?.title ?? root.objective,
+        rootTaskId: root.id, status: root.status, createdAt: root.createdAt, updatedAt: root.updatedAt,
+        finalResult: root.result, tasks: members,
+        budget: members.reduce((sum, task) => sum + task.budget.used, 0),
+        failed: members.filter(task => task.status === 'failed').length,
+        blocked: members.filter(task => task.status === 'blocked').length,
+      }
+    })
     return {
-      revision: this.domain?.global.get().revision ?? 0,
-      trees: this.domain ? [...this.domain.table('trees').entries()].map(([, value]) => value) : [],
-      capabilities: {
-        dynamicOrganization: false,
-        nativeSubagents: Boolean(this.ctx.get('subagents')),
-      },
+      revision: this.revision,
+      trees,
+      capabilities: { dynamicOrganization: true, nativeSubagents: true },
+      recovery: { batches: this.recoveredBatches ?? [], interrupted: this.interruptedOnStart ?? [] },
     }
   }
 
@@ -56,29 +397,111 @@ export class MegaService extends TypertRemoteService {
     return this.currentSnapshot()
   }
 
-  async action(request, signal) {
-    signal?.throwIfAborted()
-    if (request.type !== 'ping') throw new Error(`Unsupported Mega action: ${request.type}`)
-    const next = { revision: this.domain.global.get().revision + 1 }
-    await this.domain.global.set(next)
-    const snapshot = this.currentSnapshot()
-    this.publish(snapshot)
-    return { accepted: true, revision: next.revision }
-  }
-
   async *watch(signal) {
     const queue = new SnapshotQueue(this, signal)
     try {
       yield this.currentSnapshot()
       yield *queue
-    } finally {
-      queue.close()
-    }
+    } finally { queue.close() }
   }
 
-  publish(snapshot) {
-    for (const listener of this.listeners) listener(snapshot)
+  stateChanged() {
+    if (this.closed) return
+    this.revision += 1
+    const revision = this.revision
+    void this.domain.global.set({ revision }).catch(error => this.logError('revision', error))
+    this.publish(this.currentSnapshot())
   }
+
+  publish(snapshot) { for (const listener of this.listeners) listener(snapshot) }
+
+  bindExecution(record) {
+    this.executionById.set(record.executionId, record)
+    this.taskByAgent.set(record.childId, record.taskId)
+    void this.scheduler.recordProgress(record.taskId, {
+      id: `native:${record.executionId}`,
+      summary: 'Native Subagent execution published',
+      data: { kind: 'native_execution', childId: record.childId },
+      evidence: [], artifacts: [],
+    }, {
+      commandId: `native:${record.executionId}:published`, executionId: record.executionId,
+    }).then(() => this.stateChanged()).catch(error => this.logError('bind_execution', error))
+  }
+
+  unbindExecution(executionId) {
+    const record = this.executionById.get(executionId)
+    this.executionById.delete(executionId)
+    if (record && !record.activation) this.taskByAgent.delete(record.childId)
+    this.stateChanged()
+  }
+
+  async onTurnStopping({ agent, signal }) {
+    if (this.closed) return
+    if (agent.session.header.origin === 'subagent') {
+      await this.onAdminTurnStopping(agent, signal)
+      return
+    }
+    if (this.ctx.agentPresets.presetForSession(agent.session) !== 'mega') return
+    const root = await this.rootForAgent(agent)
+    if (!root || terminal.has(root.status)) return
+    const tasks = await this.scheduler.listTasks({ sessionId: root.sessionId })
+    const children = tasks.filter(task => task.id !== root.id)
+    if (children.some(task => task.status === 'running' || task.status === 'ready')) return
+    if (children.some(task => !terminal.has(task.status))) return
+    const count = this.turnNudges.get(agent.id) ?? 0
+    if (count >= 2) return
+    this.turnNudges.set(agent.id, count + 1)
+    const failed = children.filter(task => task.status === 'failed' || task.status === 'cancelled')
+    const instruction = failed.length
+      ? `Mega has failed/cancelled descendants: ${failed.map(task => task.id).join(', ')}. Inspect mega_status, retry/replan where allowed, and do not report overall success.`
+      : 'The Mega objective is not finalized. Verify the actual outcome and call mega_finalize with verified=true only if every completion criterion is met; otherwise state the unresolved work.'
+    agent.steer({
+      id: `mega-${randomUUID()}`, role: 'user', source: { kind: 'user' },
+      content: [{ type: 'text', text: instruction }],
+    })
+  }
+
+  async onAdminTurnStopping(agent, signal) {
+    if (signal?.aborted) return
+    const current = await this.taskForAgent(agent)
+    if (!current || current.role !== 'admin' || current.paused) return
+    const all = await this.scheduler.listTasks({ sessionId: current.sessionId })
+    const children = all.filter(task => task.parentId === current.id)
+    if (children.length === 0 || children.some(task => task.status === 'running' || task.status === 'ready')) return
+    const failed = children.filter(task => task.status === 'failed' || task.status === 'cancelled')
+    const waiting = children.filter(task => task.status === 'pending' && !task.paused)
+    if (failed.length === 0 && waiting.length === 0 && children.every(task => task.status === 'succeeded')) return
+    const count = this.turnNudges.get(agent.id) ?? 0
+    if (count >= 3) return
+    if (failed.length === 0 && waiting.length > 0) {
+      // Native Activation settlement observes no owned child between an old
+      // failure and its replacement. Hold this exact turn until the persisted
+      // retry deadline, then steer once; this is not a polling/sleep loop.
+      const nextAt = Math.min(...waiting.map(task => task.availableAt ?? Date.now()))
+      await waitForNativeRetry(Math.max(0, nextAt - Date.now()), signal)
+      if (signal?.aborted) return
+    }
+    this.turnNudges.set(agent.id, count + 1)
+    agent.steer({
+      id: `mega-${randomUUID()}`, role: 'user', source: { kind: 'user' },
+      content: [{ type: 'text', text: failed.length
+        ? `Mega child failures: ${failed.map(task => task.id).join(', ')}. Use mega_status and bounded mega_retry when allowed; otherwise report the failure explicitly. Do not finish as if all Workers succeeded.`
+        : 'A Worker replacement is being admitted. Use mega_status and continue supervision; do not submit a final result before every necessary Worker succeeds.' }],
+    })
+  }
+}
+
+function waitForNativeRetry(delayMs, signal) {
+  if (delayMs <= 0 || signal?.aborted) return Promise.resolve()
+  return new Promise(resolve => {
+    const timer = setTimeout(done, delayMs)
+    function done() {
+      clearTimeout(timer)
+      signal?.removeEventListener('abort', done)
+      resolve()
+    }
+    signal?.addEventListener('abort', done, { once: true })
+  })
 }
 
 class SnapshotQueue {
@@ -89,6 +512,7 @@ class SnapshotQueue {
     this.closed = false
     this.listener = value => {
       if (this.closed) return
+      if (value === undefined) return this.close()
       this.values.push(value)
       this.waiter?.()
     }
@@ -97,7 +521,6 @@ class SnapshotQueue {
     signal?.addEventListener('abort', this.abort, { once: true })
     this.signal = signal
   }
-
   close() {
     if (this.closed) return
     this.closed = true
@@ -105,7 +528,6 @@ class SnapshotQueue {
     this.signal?.removeEventListener('abort', this.abort)
     this.waiter?.()
   }
-
   async next() {
     while (!this.closed) {
       if (this.values.length > 0) return { done: false, value: this.values.shift() }
@@ -114,6 +536,5 @@ class SnapshotQueue {
     }
     return { done: true, value: undefined }
   }
-
   [Symbol.asyncIterator]() { return this }
 }

@@ -1,0 +1,156 @@
+import { errorMessage } from './model.js'
+
+/** React is supplied by the ModuleLoader factory; no second React is bundled. */
+export function createBoardHooks(React) {
+  function useBoardSnapshot(remote) {
+    const [reloadKey, setReloadKey] = React.useState(0)
+    const [state, setState] = React.useState({
+      loading: true,
+      connected: false,
+      snapshot: null,
+      error: null,
+    })
+
+    React.useEffect(() => {
+      let active = true
+      const controller = new AbortController()
+      let generation = 0
+      let stream = null
+      let retryTimer = null
+      let retryAttempt = 0
+
+      const disposeStream = () => {
+        stream?.dispose()
+        stream = null
+      }
+      const update = updater => {
+        if (active) setState(updater)
+      }
+      const scheduleReconnect = (ownsGeneration, error) => {
+        if (!active || ownsGeneration !== generation) return
+        disposeStream()
+        const message = errorMessage(error) || 'Mega board watch ended'
+        update(previous => ({
+          ...previous,
+          loading: false,
+          connected: false,
+          error: message,
+        }))
+        const delay = Math.min(10_000, 1_000 * (2 ** retryAttempt))
+        retryAttempt += 1
+        retryTimer = globalThis.setTimeout(() => {
+          retryTimer = null
+          void connect(true)
+        }, delay)
+      }
+
+      async function connect(reread) {
+        if (!active) return
+        const ownsGeneration = ++generation
+        if (retryTimer !== null) {
+          globalThis.clearTimeout(retryTimer)
+          retryTimer = null
+        }
+        disposeStream()
+        update(previous => ({
+          ...previous,
+          loading: !previous.snapshot,
+          connected: false,
+          error: reread ? previous.error : null,
+        }))
+
+        // A direct authoritative reread closes the carrier-loss gap. The new
+        // watch still sends its own first frame, so changes after that read
+        // cannot be missed.
+        if (reread) {
+          try {
+            const result = await remote.snapshot(controller.signal)
+            if (!active || ownsGeneration !== generation) return
+            if (!result.ok) throw result.error
+            update(previous => ({
+              ...previous,
+              loading: false,
+              snapshot: result.value.revision >= (previous.snapshot?.revision ?? -1)
+                ? result.value
+                : previous.snapshot,
+            }))
+          } catch (error) {
+            scheduleReconnect(ownsGeneration, error)
+            return
+          }
+        }
+
+        try {
+          stream = remote.watch(controller.signal)
+          for await (const snapshot of stream) {
+            if (!active || ownsGeneration !== generation) break
+            retryAttempt = 0
+            update(previous => ({
+              loading: false,
+              connected: true,
+              error: null,
+              snapshot: snapshot.revision >= (previous.snapshot?.revision ?? -1)
+                ? snapshot
+                : previous.snapshot,
+            }))
+          }
+          if (active && ownsGeneration === generation) {
+            scheduleReconnect(ownsGeneration, new Error('Mega board watch ended before disposal'))
+          }
+        } catch (error) {
+          scheduleReconnect(ownsGeneration, error)
+        }
+      }
+
+      void connect(false)
+      return () => {
+        active = false
+        controller.abort()
+        generation += 1
+        if (retryTimer !== null) globalThis.clearTimeout(retryTimer)
+        retryTimer = null
+        disposeStream()
+      }
+    }, [remote, reloadKey])
+
+    const reload = React.useCallback(() => setReloadKey(value => value + 1), [])
+    return { ...state, reload }
+  }
+
+  function useActionRunner(remote) {
+    const [state, setState] = React.useState({ pending: null, error: null, accepted: false })
+    const mounted = React.useRef(true)
+    React.useEffect(() => {
+      mounted.current = true
+      return () => { mounted.current = false }
+    }, [])
+
+    const run = React.useCallback(async request => {
+      setState({ pending: request.type, error: null, accepted: false })
+      try {
+        const result = await remote.action(request)
+        if (!mounted.current) return false
+        if (!result.ok) {
+          setState({ pending: null, error: errorMessage(result.error), accepted: false })
+          return false
+        }
+        if (result.value?.accepted !== true) {
+          setState({ pending: null, error: 'Host did not accept the Mega board action', accepted: false })
+          return false
+        }
+        setState({ pending: null, error: null, accepted: true })
+        return true
+      } catch (error) {
+        if (mounted.current) setState({ pending: null, error: errorMessage(error), accepted: false })
+        return false
+      }
+    }, [remote])
+
+    const clear = React.useCallback(() => {
+      setState(previous => ({ ...previous, error: null, accepted: false }))
+    }, [])
+    return { ...state, run, clear }
+  }
+
+  return { useBoardSnapshot, useActionRunner }
+}

@@ -1,6 +1,5 @@
 import { randomUUID } from 'node:crypto';
 import {
-  BudgetError,
   DependencyError,
   InvalidStateError,
   LimitError,
@@ -165,7 +164,7 @@ export class Scheduler {
     const globalBudget = limits.budget ?? {};
     this.#limits = {
       maxConcurrent: integer(limits.maxConcurrent, 'limits.maxConcurrent', 4, 1),
-      maxDepth: integer(limits.maxDepth, 'limits.maxDepth', 8, 0),
+      maxDepth: integer(limits.maxDepth, 'limits.maxDepth', 2, 0),
       maxChildren: integer(limits.maxChildren ?? limits.maxSubtasks, 'limits.maxChildren', 16, 0),
       maxAgents: integer(limits.maxAgents ?? limits.maxTotalAgents, 'limits.maxAgents', 64, 1),
       maxAttempts: integer(limits.maxAttempts, 'limits.maxAttempts', 8, 1),
@@ -276,7 +275,7 @@ export class Scheduler {
     const sessionId = parent?.sessionId ?? spec.sessionId;
     requireString(sessionId, 'task.sessionId');
     requireString(spec.objective, 'task.objective');
-    const role = spec.role ?? (parent ? 'worker' : 'worker');
+    const role = spec.role ?? (parent?.depth === 0 ? 'admin' : 'worker');
     if (!['boss', 'admin', 'worker'].includes(role)) {
       throw new ValidationError('invalid_role', 'role must be boss, admin, or worker');
     }
@@ -300,8 +299,11 @@ export class Scheduler {
       parentId: parent?.id ?? spec.parentId ?? null,
       childIds: [],
       dependsOn: [...new Set(spec.dependsOn ?? [])],
-      depth: parent ? parent.depth + 1 : integer(spec.depth, 'task.depth', 0, 0),
+      depth: parent ? parent.depth + 1 : integer(spec.depth, 'task.depth', role === 'boss' ? 0 : role === 'admin' ? 1 : 2, 0),
       role,
+      // Boss containers represent the user's existing root Agent. They never
+      // acquire an executionId and are never sent to executor.execute().
+      container: role === 'boss' || spec.container === true,
       assigneeId: spec.assigneeId ?? null,
       executionId: null,
       objective: spec.objective,
@@ -326,6 +328,7 @@ export class Scheduler {
       },
       result: null,
       artifacts: [],
+      progressReports: [],
       error: null,
       blockedReasons: [],
       executions: [],
@@ -375,9 +378,9 @@ export class Scheduler {
     for (const id of graph.keys()) visit(id);
   }
 
-  async #createMany(specs, parent, expectedRevision) {
+  async #createMany(specs, parent, expectedRevision, atomicCommand = null) {
     const list = Array.isArray(specs) ? specs : [specs];
-    if (list.length === 0) return [];
+    if (list.length === 0) throw new ValidationError('empty_batch', 'At least one task is required');
     const existing = await this.#repository.listTasks();
     const byId = new Map(existing.map((task) => [task.id, task]));
     if (parent) {
@@ -415,11 +418,27 @@ export class Scheduler {
       }
     }
     this.#assertAcyclic([...byId.values()]);
-    for (const task of tasks) await this.#repository.createTask(task);
     if (parent) {
       const previous = parent.revision;
       parent.childIds.push(...tasks.map((task) => task.id));
-      await this.#commit(parent, previous, 'children_added', { childIds: tasks.map((task) => task.id) });
+      parent.revision = previous + 1;
+      parent.updatedAt = this.#now();
+      const parentEvent = this.#event(parent, 'children_added', { childIds: tasks.map((task) => task.id) });
+      parent.events.push(parentEvent);
+      await this.#repository.createTaskBatch({
+        parent,
+        tasks,
+        expectedRevision: previous,
+        command: atomicCommand ? {
+          commandId: atomicCommand,
+          type: 'add_subtasks',
+          response: copy(tasks),
+          createdAt: this.#now(),
+        } : null,
+      });
+      this.#emit(parent, parentEvent);
+    } else {
+      for (const task of tasks) await this.#repository.createTask(task);
     }
     for (const task of tasks) this.#emit(task, task.events[0]);
     return copy(tasks);
@@ -436,12 +455,20 @@ export class Scheduler {
     });
   }
 
+  adoptRootBoss(spec, options = {}) {
+    return this.createTask({ ...spec, role: 'boss', container: true, depth: 0 }, options);
+  }
+
   addSubtasks(parentId, specs, options = {}) {
     return this.#enqueue(async () => {
-      const result = await this.#command(options.commandId, 'add_subtasks', async () => {
-        const parent = await this.#requireTask(parentId);
-        return this.#createMany(specs, parent, options.expectedRevision);
-      });
+      const commandId = options.commandId ?? null;
+      if (commandId !== null) {
+        requireString(commandId, 'commandId');
+        const previousCommand = await this.#repository.getCommand(commandId);
+        if (previousCommand) return copy(previousCommand.response);
+      }
+      const parent = await this.#requireTask(parentId);
+      const result = await this.#createMany(specs, parent, options.expectedRevision, commandId);
       if (this.#autoStart) await this.#pump();
       return result;
     });
@@ -503,10 +530,40 @@ export class Scheduler {
     const now = this.#now();
     for (const task of tasks) {
       if (TERMINAL.has(task.status) || task.status === 'running') continue;
-      if (task.result?.ok && task.childIds.length > 0 && task.blockedReasons.some((r) => r.type === 'children')) {
+      const dependencies = this.#dependencyState(task, byId);
+
+      // A parent whose own execution has completed waits for descendants. Each
+      // child settlement re-enters this path: all success releases the block;
+      // any failure makes the parent strictly failed, never falsely succeeded.
+      if (!task.paused && task.status === 'blocked' && task.result?.ok && task.childIds.length > 0
+        && task.blockedReasons.some((reason) => reason.type === 'children')) {
+        const descendants = this.#descendants(task.id, byId).filter((item) => item.id !== task.id);
+        const failed = descendants.filter((item) => item.status === 'failed' || item.status === 'cancelled');
+        if (failed.length > 0) {
+          task.status = 'failed';
+          task.error = {
+            code: 'descendant_failed',
+            message: 'At least one descendant did not succeed',
+            retryable: false,
+            details: { taskIds: failed.map((item) => item.id) },
+          };
+          task.finishedAt = this.#now();
+          await this.#commit(task, task.revision, 'finalize_failed', {
+            failedTaskIds: failed.map((item) => item.id),
+          });
+          changed = true;
+        } else if (descendants.every((item) => item.status === 'succeeded')) {
+          task.status = 'succeeded';
+          task.blockedReasons = [];
+          task.finishedAt = this.#now();
+          await this.#commit(task, task.revision, 'finalized', {
+            descendantIds: descendants.map((item) => item.id),
+          });
+          changed = true;
+        }
         continue;
       }
-      const dependencies = this.#dependencyState(task, byId);
+
       let status;
       let reasons = [];
       if (task.paused) {
@@ -516,6 +573,19 @@ export class Scheduler {
         reasons = [{ type: 'dependencies', taskIds: dependencies.failed, reason: 'dependency_failed' }];
       } else if (dependencies.waiting.length > 0) {
         status = 'pending';
+      } else if (task.container) {
+        // Containers are aggregation-only nodes, especially the adopted root
+        // Boss. They may become blocked/finalized but never executor-ready.
+        status = task.childIds.length > 0 ? 'blocked' : 'pending';
+        if (task.childIds.length > 0) {
+          const descendants = this.#descendants(task.id, byId).filter((item) => item.id !== task.id);
+          const waiting = descendants.filter((item) => item.status !== 'succeeded');
+          reasons = [{
+            type: 'children',
+            taskIds: waiting.map((item) => item.id),
+            reason: waiting.length > 0 ? 'children_incomplete' : 'awaiting_finalize',
+          }];
+        }
       } else if (task.availableAt !== null && task.availableAt > now) {
         status = 'pending';
       } else {
@@ -579,6 +649,7 @@ export class Scheduler {
   }
 
   async #startTask(task, allTasks) {
+    if (task.container) return { started: false, changed: false };
     const reserve = task.budget.reserve;
     const usage = this.#budgetUsage(allTasks);
     const globalLimit = this.#limits.budget.limit;
@@ -668,13 +739,19 @@ export class Scheduler {
   async #pump() {
     let tasks = await this.#repository.listTasks();
     for (let pass = 0; pass <= tasks.length; pass += 1) {
-      await this.#refresh(tasks);
+      const refreshed = await this.#refresh(tasks);
       const capacity = this.#limits.maxConcurrent - this.#active.size;
       if (capacity <= 0) break;
       const ready = tasks
-        .filter((task) => task.status === 'ready' && !this.#active.has(task.id))
+        .filter((task) => task.status === 'ready' && !task.container && !this.#active.has(task.id))
         .sort((a, b) => b.priority - a.priority || a.createdAt - b.createdAt || a.id.localeCompare(b.id));
-      if (ready.length === 0) break;
+      if (ready.length === 0) {
+        if (refreshed && pass < tasks.length) {
+          tasks = await this.#repository.listTasks();
+          continue;
+        }
+        break;
+      }
       let progressed = false;
       for (const task of ready.slice(0, capacity)) {
         const result = await this.#startTask(task, tasks);
@@ -822,6 +899,37 @@ export class Scheduler {
     return copy(task);
   }
 
+  recordProgress(taskId, report, options = {}) {
+    return this.#enqueue(() => this.#command(options.commandId, 'progress', async () => {
+      if (!isObject(report)) throw new ValidationError('invalid_progress', 'Progress report must be an object');
+      const task = await this.#requireTask(taskId);
+      this.#checkRevision(task, options.expectedRevision);
+      const active = this.#activeFor(task, options.executionId ?? task.executionId, true);
+      const id = report.id ?? this.#idGenerator('progress');
+      requireString(id, 'progress.id');
+      const entry = {
+        id,
+        executionId: active.executionId,
+        attempt: active.attempt,
+        summary: typeof report.summary === 'string' ? report.summary : '',
+        data: copy(report.data ?? null),
+        evidence: copy(report.evidence ?? []),
+        artifactPreviews: normalizeArtifacts(report.artifactPreviews ?? report.artifacts),
+        createdAt: this.#now(),
+      };
+      task.progressReports.push(entry);
+      // Deliberately do not touch status, result, finishedAt, or artifacts:
+      // mega_report is progress, never an Activation result callback.
+      await this.#commit(task, task.revision, 'progress_reported', {
+        reportId: id,
+        executionId: active.executionId,
+        evidenceCount: Array.isArray(entry.evidence) ? entry.evidence.length : 1,
+        artifactPreviewIds: entry.artifactPreviews.map((artifact) => artifact.id),
+      });
+      return copy(task);
+    }));
+  }
+
   submitResult(taskId, result, options = {}) {
     return this.#enqueue(() => this.#command(options.commandId, 'submit_result', async () => {
       const task = await this.#requireTask(taskId);
@@ -901,7 +1009,53 @@ export class Scheduler {
         previousExecutionId: oldExecutionId,
       });
       await this.#pump();
-      return copy(task);
+      return this.#requireTask(task.id);
+    }));
+  }
+
+  retry(taskId, options = {}) {
+    return this.#enqueue(() => this.#command(options.commandId, 'retry', async () => {
+      const task = await this.#requireTask(taskId);
+      this.#checkRevision(task, options.expectedRevision);
+      if (task.container) throw new InvalidStateError('invalid_retry', 'The root Boss container cannot be retried as an execution');
+      if (task.attempt >= task.retry.maxAttempts) {
+        throw new LimitError('retry_limit', `Task ${task.id} has reached maxAttempts=${task.retry.maxAttempts}`);
+      }
+      const active = this.#active.get(task.id);
+      if (task.status === 'running' && !active) throw new StaleExecutionError(task.id, task.executionId, null);
+      if (!active && !['failed', 'pending', 'ready'].includes(task.status)) {
+        throw new InvalidStateError('invalid_retry', `Cannot retry a ${task.status} task`);
+      }
+      if (!active && task.dependsOn.length > 0) {
+        const tasks = await this.#repository.listTasks();
+        const byId = new Map(tasks.map(item => [item.id, item]));
+        if (this.#dependencyState(task, byId).failed.length > 0) {
+          throw new DependencyError('dependency_failed', 'Retry failed dependencies before retrying this task');
+        }
+      }
+      let previousExecutionId = task.executionId;
+      if (active) {
+        active.controller.abort({ code: 'execution_replaced', message: options.reason ?? 'Retry requested' });
+        previousExecutionId = active.executionId;
+        this.#releaseActive(task, active, 'replaced');
+      }
+      if (options.assigneeId !== undefined) {
+        requireString(options.assigneeId, 'assigneeId');
+        task.assigneeId = options.assigneeId;
+      }
+      task.executionId = null;
+      task.status = task.paused ? 'pending' : 'ready';
+      task.availableAt = null;
+      task.finishedAt = null;
+      task.result = null;
+      task.error = null;
+      await this.#commit(task, task.revision, 'retry_requested', {
+        previousExecutionId,
+        attempt: task.attempt,
+        reason: options.reason ?? 'Retry requested',
+      });
+      await this.#pump();
+      return this.#requireTask(task.id);
     }));
   }
 
@@ -991,12 +1145,12 @@ export class Scheduler {
     return this.#enqueue(() => this.#command(options.commandId, 'finalize', async () => {
       const task = await this.#requireTask(taskId);
       this.#checkRevision(task, options.expectedRevision);
-      if (task.childIds.length === 0) {
+      if (task.childIds.length === 0 && !task.container) {
         throw new InvalidStateError('not_parent', 'Leaf completion belongs to the ordinary Host/executor path');
       }
       if (task.status === 'cancelled') throw new InvalidStateError('task_cancelled', 'Cancelled tasks cannot be finalized');
       if (task.status === 'running') throw new InvalidStateError('task_running', 'Running tasks cannot be finalized');
-      if (task.status === 'succeeded') return copy(task);
+      if (task.status === 'succeeded' && aggregateResult === undefined) return copy(task);
       const tasks = await this.#repository.listTasks();
       const byId = new Map(tasks.map((item) => [item.id, item]));
       const descendants = this.#descendants(task.id, byId).filter((item) => item.id !== task.id);
@@ -1127,10 +1281,13 @@ export class Scheduler {
     switch (type) {
       case 'create_task': return this.createTask(command.task, options);
       case 'add_subtasks': return this.addSubtasks(command.parentId, command.tasks, options);
+      case 'progress': return this.recordProgress(command.taskId, command.report, options);
+      case 'record_progress': return this.recordProgress(command.taskId, command.report, options);
       case 'submit_result': return this.submitResult(command.taskId, command.result, options);
       case 'report_failure': return this.reportFailure(command.taskId, command.error, options);
       case 'reassign': return this.reassign(command.taskId, command.assigneeId, options);
       case 'replace': return this.replace(command.taskId, command.assigneeId, options);
+      case 'retry': return this.retry(command.taskId, options);
       case 'pause': return this.pause(command.taskId, options);
       case 'resume': return this.resume(command.taskId, options);
       case 'cancel': return this.cancel(command.taskId, options);

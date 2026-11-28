@@ -1,0 +1,77 @@
+# Verification record
+
+## Final local results
+
+The final local commands are run without installing or triggering Mega in the user's current Web Profile.
+
+| Command | Result | Meaning |
+| --- | --- | --- |
+| `pnpm test` | **39 passed, 0 failed** | Deterministic scheduler and UI pure-function unit tests |
+| `pnpm run test:integration` | **9 passed, 0 failed** | Real Cordis/AgentLoop/Session/Subagent/Remote runtime with scripted models |
+| `pnpm run build` | Browser bundle generated successfully | `client.js` is rebuilt from `src/client.js` and UI modules |
+| `pnpm run check` | Syntax and target-version checks passed | Host, Client source, scripts and tests |
+| `npm pack --dry-run --json` | Package dry run succeeded | Host/Client/core/UI/docs included; nothing published |
+
+Integration coverage:
+
+1. Ordinary Preset: one ordinary model turn, zero Mega tasks, zero child Agents.
+2. Mega activation: real tool calls dynamically create Boss container → Admin → two Workers.
+3. Real parallel execution: both Worker model calls reach an explicit barrier before either proceeds.
+4. Multi-tree isolation: two user-created Boss Sessions produce independent durable trees and board roots.
+5. Native identity: Admin and Worker headers have `origin: subagent`, expected parent Session and absolute depths 1/2.
+6. Results: structured output, evidence, artifacts and actual Session usage reach the same board snapshot.
+7. Invalid Worker output: bounded replacement with a new native execution ID; no false overall success.
+8. Worker timeout: deadline fires, a replacement completes, and execution history preserves the timeout.
+9. Recursive cancellation: all descendants become cancelled and the board converges to native inactivity.
+10. Restart: a second DSH Context restores the same persisted tree with no fake running Activation.
+11. Host Remote: strict unary input, idempotent action replay and initial/incremental snapshots.
+12. Client Remote: official `$mount` creates a callable `megaBoard` namespace through an explicitly labelled in-process test carrier.
+
+The integration model is **scripted**, not an actual model provider. It verifies native DSH runtime behavior, not model planning quality. The test carrier is not presented as browser proof.
+
+## Installation history and current state
+
+An early development spike was installed in the `web` Profile. The first activation failed on the storage unit name; after correction the Host row became active. A later Bundle reinstall exposed missing Loader/Client injection defects in the development code. The Bundle was then removed through official `remove_bundle`, with the removal applied.
+
+**Mega remains uninstalled from the current Profile.** No further installation or user-session trigger is performed during final verification. The defects were addressed in source and the isolated integration harness now mounts the same exported Host dependency list and the official Client child-injection pattern.
+
+This history is not claimed as successful final GUI acceptance.
+
+## Not executed
+
+- No real-model E2E was run and no provider cost was incurred for final acceptance.
+- No final browser visual/interaction pass was completed. The direct unauthenticated GUI URL returned HTTP 401, and no browser automation dependency was available.
+- No genuine board screenshot or recording is supplied.
+- The final source was not reinstalled into the user's current Profile after the decision to stop disruptive experiments.
+
+## Reproducible native example
+
+Run the actual DSH runtime scenario with a scripted model:
+
+```bash
+pnpm install
+node --test --test-name-pattern="real DSH spawn" test/integration/organization.test.js
+```
+
+It verifies a real Boss→Admin→two-Worker native tree, genuine parallel model calls, structured results, artifacts, token usage and the board snapshot. The script chooses the test organization; production model output is intentionally not hardcoded.
+
+For a real-model manual E2E after an operator explicitly chooses an isolated Profile:
+
+1. Install and enable the bundle there.
+2. Create a new root Session and select Mega before the first message.
+3. Ask: “分析这个仓库的测试与文档是否一致。按实际需要拆分，收集可核验证据，交付结论和产物。”
+4. Inspect the board and native parent/depth metadata. Do not assert a fixed number of Agents.
+5. Verify that every necessary result has evidence, failed work remains visible, and the ordinary sidebar contains only the user-created Boss Session.
+
+That manual scenario is an instruction for reproducibility, not a claim that it already passed.
+
+## Current limitations and risks
+
+- Only DSH `0.2.2-rc.1` is supported by this implementation and evidence.
+- Pause/resume starts a bounded new execution using durable state; it does not snapshot model memory.
+- A native parent must be live to create a child. An unavailable parent fails explicitly and requires replanning rather than blind repeated spawning.
+- Native activation ownership and capacity are process-local. Multiple Host processes must not concurrently drive the same durable tree.
+- Exactly-once external tool side effects cannot be guaranteed across an arbitrary crash. Progress and intent are durable, but uncertain effects require review.
+- A root Session currently owns one active root objective. Append work before finalization; start a new user-created Boss Session for a new finalized objective.
+- Model prose is not proof of success. The authoritative overall result is the scheduler-validated `finalResult`; LLM hallucination remains possible.
+- The native sidebar rule excludes children from ordinary rendering, but their durable metadata still exists in Host/Client administrative catalogs.

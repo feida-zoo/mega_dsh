@@ -1,0 +1,233 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {
+  TASK_STATUSES,
+  adminActionRequest,
+  budgetAlertTasks,
+  canAction,
+  deliveryArtifacts,
+  dependencyViews,
+  errorMessage,
+  groupTasksByStatus,
+  organizationRows,
+  parseAdminForm,
+  recentEvents,
+  resolveTask,
+  resolveTree,
+  rootTask,
+  safeHttpUrl,
+  stringifyValue,
+  summarizeTree,
+  taskActionRequest,
+  taskBudget,
+} from '../../src/ui/model.js'
+
+function makeTask(id, extra = {}) {
+  return {
+    id,
+    sessionId: 'boss-session',
+    bossSessionId: 'boss-session',
+    parentId: null,
+    childIds: [],
+    dependsOn: [],
+    role: 'worker',
+    container: false,
+    objective: `Objective ${id}`,
+    status: 'pending',
+    priority: 0,
+    attempt: 0,
+    retry: { maxAttempts: 3 },
+    budget: { used: 0, reserved: 0, reserve: 0, limit: null, unit: 'tokens' },
+    progressReports: [],
+    artifacts: [],
+    events: [],
+    metadata: {},
+    revision: 1,
+    createdAt: 1,
+    updatedAt: 1,
+    nativeActivity: 'inactive',
+    paused: false,
+    ...extra,
+  }
+}
+
+function makeTree(tasks, extra = {}) {
+  return {
+    id: 'root',
+    rootTaskId: 'root',
+    bossSessionId: 'boss-session',
+    title: 'Root',
+    status: 'running',
+    tasks,
+    budget: tasks.reduce((sum, task) => sum + task.budget.used, 0),
+    failed: tasks.filter(task => task.status === 'failed').length,
+    blocked: tasks.filter(task => task.status === 'blocked').length,
+    finalResult: null,
+    ...extra,
+  }
+}
+
+test('tree and task selection preserves a valid multi-tree selection and falls back safely', () => {
+  const first = makeTree([makeTask('root', { role: 'boss', container: true })])
+  const second = makeTree([makeTask('second-root', { role: 'boss', container: true })], {
+    id: 'second', rootTaskId: 'second-root', title: 'Second',
+  })
+  const snapshot = { trees: [first, second] }
+  assert.equal(resolveTree(snapshot, 'second'), second)
+  assert.equal(resolveTree(snapshot, 'missing'), first)
+  assert.equal(resolveTree(snapshot, null), first)
+  assert.equal(resolveTree({ trees: [] }, null), null)
+  assert.equal(rootTask(second).id, 'second-root')
+  assert.equal(resolveTask(second, 'missing').id, 'second-root')
+})
+
+test('organization rows are ordered, retain orphans, and expose cycles without recursion failure', () => {
+  const root = makeTask('root', { role: 'boss', childIds: ['b', 'a'], metadata: { order: 0 } })
+  const a = makeTask('a', { parentId: 'root', metadata: { order: 2 } })
+  const b = makeTask('b', { parentId: 'root', metadata: { order: 1 } })
+  const child = makeTask('child', { parentId: 'a', metadata: { order: 0 } })
+  const orphan = makeTask('orphan', { parentId: 'absent', metadata: { order: 3 } })
+  const rows = organizationRows([root, a, b, child, orphan])
+  assert.deepEqual(rows.map(row => row.task.id), ['root', 'b', 'a', 'child', 'orphan'])
+  assert.deepEqual(rows.map(row => row.depth), [0, 1, 1, 2, 0])
+
+  const cycleA = makeTask('cycle-a', { parentId: 'cycle-b' })
+  const cycleB = makeTask('cycle-b', { parentId: 'cycle-a' })
+  const cycleRows = organizationRows([cycleA, cycleB])
+  assert.equal(cycleRows.length, 2)
+  assert.ok(cycleRows.some(row => row.cyclic))
+})
+
+test('seven-status grouping includes every column and sorts by priority then metadata order', () => {
+  const low = makeTask('low', { status: 'ready', priority: 0 })
+  const high = makeTask('high', { status: 'ready', priority: 10 })
+  const blocked = makeTask('blocked', { status: 'blocked' })
+  const groups = groupTasksByStatus([low, blocked, high])
+  assert.deepEqual(Object.keys(groups), TASK_STATUSES)
+  assert.deepEqual(groups.ready.map(task => task.id), ['high', 'low'])
+  assert.deepEqual(groups.blocked.map(task => task.id), ['blocked'])
+  for (const status of TASK_STATUSES.filter(status => !['ready', 'blocked'].includes(status))) {
+    assert.deepEqual(groups[status], [])
+  }
+})
+
+test('budget projections distinguish warning, exhausted, exceeded, and unbounded states', () => {
+  assert.equal(taskBudget(makeTask('a')).state, 'unbounded')
+  assert.equal(taskBudget(makeTask('a', { budget: { used: 80, limit: 100 } })).state, 'warning')
+  assert.equal(taskBudget(makeTask('a', { budget: { used: 100, limit: 100 } })).state, 'exhausted')
+  assert.equal(taskBudget(makeTask('a', { budget: { used: 101, limit: 100 } })).state, 'exceeded')
+  assert.equal(taskBudget(makeTask('a', { budget: { used: 1, limit: 0 } })).ratio, Infinity)
+
+  const warning = makeTask('warning', { budget: { used: 90, reserved: 5, limit: 100, unit: 'tokens' } })
+  const reason = makeTask('reason', { blockedReasons: [{ type: 'budget' }] })
+  const tree = makeTree([warning, reason])
+  const summary = summarizeTree(tree)
+  assert.equal(summary.used, 90)
+  assert.equal(summary.reserved, 5)
+  assert.equal(summary.limit, 100)
+  assert.equal(summary.budgetAlerts, 1)
+  assert.deepEqual(budgetAlertTasks(tree.tasks).map(task => task.id), ['warning', 'reason'])
+})
+
+test('dependency views retain authoritative statuses and missing dependencies', () => {
+  const dependency = makeTask('dependency', { status: 'succeeded' })
+  const task = makeTask('task', { dependsOn: ['dependency', 'missing'] })
+  assert.deepEqual(dependencyViews(task, [dependency, task]), [
+    { id: 'dependency', task: dependency },
+    { id: 'missing', task: null },
+  ])
+})
+
+test('action guards enforce terminal states, pause state, native activity, and finite retries', () => {
+  const running = makeTask('running', { status: 'running', attempt: 1, nativeActivity: 'running' })
+  assert.equal(canAction(running, 'pause'), true)
+  assert.equal(canAction(running, 'resume'), false)
+  assert.equal(canAction(running, 'cancel'), true)
+  assert.equal(canAction(running, 'reassign'), false)
+  assert.equal(canAction(running, 'retry'), true)
+  assert.equal(canAction({ ...running, nativeActivity: 'published' }, 'retry'), false)
+
+  const paused = makeTask('paused', { paused: true })
+  assert.equal(canAction(paused, 'pause'), false)
+  assert.equal(canAction(paused, 'resume'), true)
+  assert.equal(canAction(paused, 'reassign'), true)
+
+  const exhausted = makeTask('failed', { status: 'failed', attempt: 3 })
+  assert.equal(canAction(exhausted, 'retry'), false)
+  assert.equal(canAction({ ...exhausted, container: true, attempt: 1 }, 'retry'), false)
+  for (const status of ['succeeded', 'failed', 'cancelled']) {
+    const terminal = makeTask(status, { status })
+    assert.equal(canAction(terminal, 'pause'), false)
+    assert.equal(canAction(terminal, 'resume'), false)
+    assert.equal(canAction(terminal, 'cancel'), false)
+    assert.equal(canAction(terminal, 'reassign'), false)
+  }
+  assert.equal(canAction(null, 'start'), true)
+})
+
+test('task actions carry command IDs, optimistic revisions, recursion, and trimmed optional fields', () => {
+  const task = makeTask('task', { revision: 17 })
+  assert.deepEqual(taskActionRequest({ type: 'start', commandId: 'start-id' }), {
+    type: 'start', commandId: 'start-id',
+  })
+  assert.deepEqual(taskActionRequest({ type: 'pause', commandId: 'pause-id', task, recursive: true, reason: '  why  ' }), {
+    type: 'pause', commandId: 'pause-id', taskId: 'task', expectedRevision: 17, recursive: true, reason: 'why',
+  })
+  assert.deepEqual(taskActionRequest({ type: 'reassign', commandId: 'assign-id', task, assigneeId: ' agent-b ' }), {
+    type: 'reassign', commandId: 'assign-id', taskId: 'task', expectedRevision: 17, assigneeId: 'agent-b',
+  })
+})
+
+test('Admin form parsing validates JSON and emits only the real add_task contract', () => {
+  assert.deepEqual(parseAdminForm({ objective: ' ', input: '', completionCriteria: '' }), {
+    ok: false, error: 'objective_required',
+  })
+  assert.deepEqual(parseAdminForm({ objective: 'Goal', input: '{bad', completionCriteria: '' }), {
+    ok: false, error: 'invalid_input_json',
+  })
+  const parsed = parseAdminForm({
+    objective: '  Goal  ',
+    input: '{"source":"user"}',
+    completionCriteria: ' first \n\n second\r\n',
+  })
+  assert.deepEqual(parsed, {
+    ok: true,
+    value: { objective: 'Goal', input: { source: 'user' }, completionCriteria: ['first', 'second'] },
+  })
+  const root = makeTask('root', { role: 'boss', container: true, revision: 9 })
+  const tree = makeTree([root])
+  assert.deepEqual(adminActionRequest({ commandId: 'add-id', tree, form: parsed.value }), {
+    type: 'add_task',
+    commandId: 'add-id',
+    parentId: 'root',
+    expectedRevision: 9,
+    objective: 'Goal',
+    input: { source: 'user' },
+    completionCriteria: ['first', 'second'],
+  })
+})
+
+test('delivery and event projections do not fabricate or mutate authoritative data', () => {
+  const artifact = { id: 'artifact-1', name: 'Report', uri: 'https://example.test/report' }
+  const root = makeTask('root', {
+    role: 'boss',
+    artifacts: [artifact],
+    events: [{ sequence: 1, type: 'created' }, { sequence: 3, type: 'completed' }, { sequence: 2, type: 'progress' }],
+  })
+  const tree = makeTree([root], { finalResult: { artifacts: [artifact] } })
+  assert.deepEqual(deliveryArtifacts(tree), [artifact])
+  assert.deepEqual(recentEvents(root, 2).map(event => event.sequence), [3, 2])
+  assert.deepEqual(root.events.map(event => event.sequence), [1, 3, 2])
+  assert.equal(deliveryArtifacts(makeTree([makeTask('root')])).length, 0)
+})
+
+test('value and error formatting preserve structured evidence and reject unsafe artifact links', () => {
+  assert.equal(stringifyValue('plain'), 'plain')
+  assert.equal(stringifyValue(undefined), '—')
+  assert.equal(stringifyValue({ a: 1 }), '{\n  "a": 1\n}')
+  assert.equal(safeHttpUrl('https://example.test/a'), 'https://example.test/a')
+  assert.equal(safeHttpUrl('http://example.test/a'), 'http://example.test/a')
+  assert.equal(safeHttpUrl('javascript:alert(1)'), null)
+  assert.equal(safeHttpUrl('file:///tmp/result'), null)
+  assert.equal(errorMessage({ message: 'denied', details: { issues: [{ path: ['taskId'] }] } }), 'denied: [\n  {\n    "path": [\n      "taskId"\n    ]\n  }\n]')
+})
