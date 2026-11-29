@@ -25,4 +25,4 @@ pnpm test
 pnpm run test:integration
 ```
 
-The final local test result is **39 unit tests + 9 isolated native integration tests passing**. Integration uses scripted models and is not represented as real-model or browser E2E. Mega is currently uninstalled from the user's working Profile; see the verification record for that boundary.
+The final local test result is **39 unit tests + 9 isolated native integration tests passing**. Integration uses scripted models and is not represented as real-model or browser E2E. A subsequent user-requested installation applied successfully, with active Host/Preset rows and live Mega Slots; no real-model task has been triggered. See the verification record for the exact boundary.

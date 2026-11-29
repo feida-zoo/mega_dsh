@@ -33,16 +33,20 @@ The integration model is **scripted**, not an actual model provider. It verifies
 
 An early development spike was installed in the `web` Profile. The first activation failed on the storage unit name; after correction the Host row became active. A later Bundle reinstall exposed missing Loader/Client injection defects in the development code. The Bundle was then removed through official `remove_bundle`, with the removal applied.
 
-**Mega remains uninstalled from the current Profile.** No further installation or user-session trigger is performed during final verification. The defects were addressed in source and the isolated integration harness now mounts the same exported Host dependency list and the official Client child-injection pattern.
+The defects were addressed in source and the isolated integration harness now mounts the same exported Host dependency list and the official Client child-injection pattern.
 
-This history is not claimed as successful final GUI acceptance.
+### User-requested installation smoke on 2026-11-29
+
+After the user explicitly asked to install and try the plugin, the final committed build was rebuilt and installed through official `plugin_manager.install_bundle`. The result was `application: applied` with no warnings. Host `include:mega` and `include:preset-mega` both reported `fiberPhase: active`. The connected Client's live Slot inspection reported an active `main` occupant `key: mega` and an active `sidebar.panellist` occupant `id: mega`.
+
+No Mega user task or real-model call was triggered by this installation smoke. Slot activation is evidence of registration, not proof of visual quality or real-model planning.
 
 ## Not executed
 
 - No real-model E2E was run and no provider cost was incurred for final acceptance.
 - No final browser visual/interaction pass was completed. The direct unauthenticated GUI URL returned HTTP 401, and no browser automation dependency was available.
 - No genuine board screenshot or recording is supplied.
-- The final source was not reinstalled into the user's current Profile after the decision to stop disruptive experiments.
+- No final visual/interaction assertions were made beyond live Slot activation; the user later requested installation, so the final source is currently installed but no model-driven task was started.
 
 ## Reproducible native example
 
