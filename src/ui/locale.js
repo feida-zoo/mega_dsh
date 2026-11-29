@@ -144,6 +144,10 @@ export const dictionaries = {
     cyclicReference: '检测到循环引用',
     orphanTask: '父任务不在当前快照中',
     eventCount: '仅显示最近 100 条事件',
+    modeMega: 'Mega 动态组织',
+    modeDescription: '与基础 Preset 独立；首轮后锁定',
+    modeLocked: '已开始会话不可转换',
+    modeFailed: '模式保存失败',
     emptyColumn: '无任务',
   },
   en: {
@@ -289,6 +293,10 @@ export const dictionaries = {
     cyclicReference: 'Cycle detected',
     orphanTask: 'Parent task is absent from this snapshot',
     eventCount: 'Showing the most recent 100 events',
+    modeMega: 'Mega dynamic organization',
+    modeDescription: 'Independent of the base Preset; locked after the first turn',
+    modeLocked: 'Started sessions cannot be converted',
+    modeFailed: 'Could not save execution mode',
     emptyColumn: 'No tasks',
   },
 }

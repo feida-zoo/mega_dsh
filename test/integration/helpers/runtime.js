@@ -17,7 +17,7 @@ import { apply as installMegaTools } from '../../../src/host/agent.js'
 
 /** Real DSH Host/AgentLoop/Session/Subagent runtime with a scripted model adapter. */
 export async function createMegaRuntime(t, adapter, config = {}) {
-  const { preset = 'mega', sessionId = 'boss-root', rootPath, resumeBoss = false, ...limits } = config
+  const { preset = 'standard', executionMode = 'mega', sessionId = 'boss-root', rootPath, resumeBoss = false, ...limits } = config
   const root = rootPath ?? await mkdtemp(path.join(tmpdir(), 'mega-dsh-integration-'))
   const ctx = new Context()
   ctx.on('agent/error', ({ agent, error }) => t.diagnostic(`Native agent error ${agent.id}: ${String(error?.message ?? error)}`))
@@ -51,6 +51,9 @@ export async function createMegaRuntime(t, adapter, config = {}) {
   const boss = resumeBoss
     ? (await ctx.agents.resume({ resumeSessionId: sessionId, agentOptions: { provider: 'mock', model: 'mock' } })).agent
     : await ctx.agentLoop.create(sessionId, { provider: 'mock', model: 'mock' }, { cwd: process.cwd() })
+  if (executionMode === 'mega' && !resumeBoss) {
+    await service.selectMode({ sessionId, executionMode: 'mega', commandId: `test-mode:${sessionId}` }, t.signal)
+  }
   return { ctx, service, boss, root, sessionId }
 }
 

@@ -4,10 +4,18 @@ import { createTypertRemoteInfo } from '@deepseek-ai/dsh-typert-protocol/remote-
 const snapshotSchema = z.object({
   revision: z.number().int().nonnegative(),
   trees: z.array(z.record(z.string(), z.unknown())),
+  bindings: z.array(z.record(z.string(), z.unknown())),
   capabilities: z.object({ dynamicOrganization: z.boolean(), nativeSubagents: z.boolean() }),
   recovery: z.object({ batches: z.array(z.string()), interrupted: z.array(z.string()) }),
 })
 const actionResultSchema = z.object({ accepted: z.boolean(), value: z.unknown().optional() })
+const modeSchema = z.object({
+  sessionId: z.string(), executionMode: z.enum(['normal', 'mega']),
+  locked: z.boolean(), canChange: z.boolean(), boundAt: z.number().nullable(),
+})
+const modeRequestSchema = z.strictObject({
+  sessionId: z.string().min(1), executionMode: z.enum(['normal', 'mega']), commandId: z.string().min(1),
+})
 const actionSchema = z.strictObject({
   type: z.enum(['pause', 'resume', 'cancel', 'retry', 'replace', 'reassign', 'start', 'add_task']),
   commandId: z.string().min(1),
@@ -44,6 +52,18 @@ const methods = {
     invocation: { kind: 'direct' }, mode: 'stream', parameters: [], cancellation: { parameter: 'signal' },
     result: json('Snapshot', snapshotSchema),
   },
+  'megaBoard/mode': {
+    service: 'megaBoard', description: 'Read one root Session execution-mode binding.',
+    invocation: { kind: 'direct' },
+    parameters: [{ name: 'sessionId', wire: 'sessionId', source: 'json', codec: json('SessionId', z.string()), strictCodec: json('SessionIdStrict', z.string()) }],
+    cancellation: { parameter: 'signal' }, result: json('ModeBinding', modeSchema),
+  },
+  'megaBoard/selectMode': {
+    service: 'megaBoard', description: 'Select normal or Mega execution before the first turn.',
+    invocation: { kind: 'direct' },
+    parameters: [{ name: 'request', wire: 'request', source: 'json', codec: json('ModeRequest', modeRequestSchema), strictCodec: json('ModeRequestStrict', modeRequestSchema) }],
+    cancellation: { parameter: 'signal' }, result: json('ModeBinding', modeSchema),
+  },
 }
 
 export const remoteSpec = { package: '@mega-dsh/mega', methods }
@@ -60,6 +80,8 @@ export const TYPERT = {
         { kind: 'method', name: 'snapshot', signature: 'snapshot(signal?: AbortSignal): MegaSnapshot' },
         { kind: 'method', name: 'action', signature: 'action(request: MegaBoardAction, signal?: AbortSignal): MegaActionResult' },
         { kind: 'method', name: 'watch', signature: 'watch(signal?: AbortSignal): AsyncIterable<MegaSnapshot>' },
+        { kind: 'method', name: 'mode', signature: 'mode(sessionId: SessionId, signal?: AbortSignal): MegaModeBinding' },
+        { kind: 'method', name: 'selectMode', signature: 'selectMode(request: MegaModeRequest, signal?: AbortSignal): MegaModeBinding' },
       ],
       types: [{ name: 'MegaSnapshot', declaration: 'type MegaSnapshot = { revision: number; trees: Record<string, unknown>[] }' }],
     }],

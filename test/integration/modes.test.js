@@ -22,7 +22,7 @@ function prompt(id, text) {
 
 test('ordinary mode remains a plain DSH turn with no Mega task or child', { timeout: 15000 }, async t => {
   const adapter = new OrdinaryAdapter()
-  const { ctx, service, boss } = await createMegaRuntime(t, adapter, { preset: 'standard', sessionId: 'ordinary-root' })
+  const { ctx, service, boss } = await createMegaRuntime(t, adapter, { preset: 'standard', executionMode: 'normal', sessionId: 'ordinary-root' })
   boss.followup(prompt('ordinary-message', 'Answer normally without Mega'))
   await boss.whenIdle()
   assert.equal(adapter.calls, 1)
@@ -41,6 +41,7 @@ test('two user-created Boss sessions grow independent trees and board roots', { 
   const first = await waitForTask(service, 'boss:first-root', task => task.status === 'succeeded', 25000)
 
   const second = await ctx.agentLoop.create('second-root', { provider: 'mock', model: 'mock' }, { cwd: process.cwd() })
+  await service.selectMode({ sessionId: second.id, executionMode: 'mega', commandId: 'test-mode:second-root' }, t.signal)
   second.followup(prompt('second-message', 'Second independent Mega objective'))
   const secondRoot = await waitForTask(service, 'boss:second-root', task => task.status === 'succeeded', 25000)
 

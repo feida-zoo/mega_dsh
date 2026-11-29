@@ -8,21 +8,21 @@ Mega targets DSH **0.2.2-rc.1**. It is a persistent Host + Web Client bundle, no
 
 | Role | Execution entity | How it is created | Context |
 | --- | --- | --- | --- |
-| Boss | The user's ordinary root Session and its existing root Agent | User creates a root Session, chooses the **Mega** Agent Preset before the first turn, then sends the objective | Original root conversation; finalization requires scheduler validation |
+| Boss | The user's ordinary root Session and its existing root Agent | User creates a root Session, independently chooses a base Preset and enables the **Mega** switch before the first turn, then sends the objective | Original base Preset and root conversation; finalization requires scheduler validation |
 | Admin | Native continuable `spawn` Subagent at absolute depth 1 | Boss's `mega_delegate` → scheduler → `subagents.startActivation()` | Fresh Session and self-contained task prompt; no parent transcript |
 | Worker | Native continuable `spawn` Subagent at absolute depth 2 | Admin's `mega_delegate` → same scheduler → `startActivation()` with the live Admin as parent | Only the bounded task and already-satisfied dependency results |
 
-There is one public **Mega** Preset. Native spawn inherits the exact Preset revision, so internal Admin/Worker Presets do not appear in the New Session menu. Tool availability uses native origin/depth, and the Host service repeats authorization checks during execution.
+Mega has **no entry in the Agent Preset roster**. The existing Standard/PTC/Minimal selector remains independent. Native spawn inherits the parent's actual base Preset revision, while Mega's tools are conditionally exposed by the persisted execution-mode binding and native origin/depth. The Host repeats authorization checks during execution.
 
-The generic native `subagent`, `subagent_fork`, `workflow`, session-call, and Agent Team tools are deliberately not included in Mega. They cannot bypass the scheduler.
+A Mega-only `ctx.tools.guard()` prevents the base Preset's unrelated `subagent`, `subagent_fork`, `workflow`, or `spawn_teammate` tools from bypassing the scheduler. The guard does not affect ordinary Sessions.
 
 ## First-turn binding
 
-1. The bundle declares the Mega Preset; DSH's existing New Session Agent Preset selector displays it.
-2. DSH rejects Preset changes after an open/completed turn with `agent-preset/locked` and records `agent-preset/selected` in the Session log.
-3. Mega's awaited `agent/pre-step` listener checks the committed Preset. For a Mega root it adopts a non-executing Boss container before `next()`; it does not rewrite the prompt.
-4. A non-Mega root directly calls `next()`. No task record, child Agent, or additional model request is created.
-5. A post-commit Session listener provides an idempotent recovery path. No child is created at Session creation time.
+1. An additive `conversation.hero.options` control exposes **Mega 动态组织** beside, not inside, the existing base-Preset selector.
+2. Before the first turn, `megaBoard.selectMode()` durably records `{ executionMode: 'normal' | 'mega', locked: false }` under the root Session ID. The choice is independent of `agent-preset/selected`.
+3. Mega's awaited `agent/pre-step` listener locks that binding, without rewriting the prompt. For a Mega root it adopts a non-executing Boss container before `next()`.
+4. A normal root records and locks `normal`, then calls unchanged `next()`. No Mega task, child Agent, or additional model request is created.
+5. A Session with an open/completed turn cannot change execution mode; the Host rejects late conversion even if the Client state changes. No child is created at Session creation or selection time.
 
 The root Boss container never enters the native executor. This prevents accidentally starting a second Boss under the same user Session.
 

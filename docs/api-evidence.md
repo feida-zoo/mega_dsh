@@ -9,8 +9,10 @@ No DSH source or core file is modified by this project.
 | --- | --- | --- |
 | Persistent bundle | `dsh.bundle.patch`, Host `apply(ctx, config)` | `dsh-agent-preset/skills/cordis-plugin-development/references/host-plugin.md` |
 | Client plugin | `window.__ModuleLoader__.load`, `ctx.slots.inject/register` | Same skill, `references/ui-plugin.md` and `templates/decoration/` |
-| First-turn selection | `@deepseek-ai/dsh-agent-preset` declaration and native Agent Preset selector | `dsh-agent-preset/README.md`; `dsh-client-ui-agent-preset/lib/types/client/AgentPresetSeat.d.ts` |
-| Selection lock | `agentPresets.select()`, durable `agent-preset/selected`; rejects an open or completed turn | `dsh-agent-preset-registry/lib/index.js:759-786` |
+| Independent first-turn selection | Additive `conversation.hero.options` Slot and explicit `megaBoard.selectMode()`; base Agent Preset selector remains untouched | Inspect Client Slots; `dsh-client-ui-conversation/lib/client.js:20522-20553` |
+| Selection lock | Plugin-owned durable `mode_bindings`; native `agents.turnBoundaryOf()` rejects changes after an open/completed turn | `dsh-agent/lib/types/index.d.ts`; Mega Host `modeView/selectMode/lockMode` |
+| Base Preset remains independent | Existing `agentPresets.select()` and durable `agent-preset/selected` are not replaced or used as the Mega flag | `dsh-agent-preset-registry/lib/index.js:759-786` |
+| Scoped tool policy | `ctx.tools.guard()` denies only Mega-bound out-of-band delegation tools | `dsh-tools/lib/types/contracts.d.ts`; plugin practices |
 | Dynamic child execution | `ctx.subagents.startActivation({ provider: 'spawn', ... })` | `dsh-subagent/README.md:59-73`; Inspect Host Service `subagents` |
 | Pre-publication correlation | Local overload `startActivation({ childId, ... })` reserves a stable child identity | Inspect Host Service `subagents`; `dsh-subagent/lib/types/index.d.ts:131-146` |
 | Absolute depth | `request.maxDepth` 2 permits Boss 0 → Admin 1 → Worker 2; direct service calls pass it explicitly | `dsh-subagent/lib/types/child-agent.js:21-39`; `README.md:47-57` |

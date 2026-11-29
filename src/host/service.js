@@ -14,6 +14,7 @@ const domainSpec = {
   tables: {
     trees: { valueSchema: record }, tasks: { valueSchema: record }, agents: { valueSchema: record },
     events: { valueSchema: record }, idempotency: { valueSchema: record },
+    mode_bindings: { valueSchema: record },
   },
 }
 const clone = value => value === undefined ? undefined : structuredClone(value)
@@ -24,7 +25,7 @@ const terminal = new Set(['succeeded', 'failed', 'cancelled'])
 
 /** One authoritative Host service shared by model tools and the board. */
 export class MegaService extends TypertRemoteService {
-  static inject = ['storageDomain', 'agents', 'agentPresets', 'subagents']
+  static inject = ['storageDomain', 'agents', 'sessions', 'subagents']
 
   constructor(ctx, config = {}) {
     super(ctx, 'megaBoard')
@@ -47,6 +48,8 @@ export class MegaService extends TypertRemoteService {
     markRemote(this, 'snapshot')
     markRemote(this, 'action')
     markRemote(this, 'watch', { name: 'watch', mode: 'stream' })
+    markRemote(this, 'mode')
+    markRemote(this, 'selectMode')
   }
 
   async [Service.init]() {
@@ -75,14 +78,18 @@ export class MegaService extends TypertRemoteService {
       retryInterrupted: true, start: false,
       reason: 'DSH or the Mega plugin restarted; the previous Activation is not assumed to be running',
     })
-    this.ctx.on('session/event', (session, event) => this.onSessionEvent(session, event))
+    this.ctx.on('session/event', (session, event) => {
+      void this.onSessionEvent(session, event).catch(error => this.logError('session_event', error))
+    })
     this.ctx.on('agent/pre-step', async ({ agent, messages }, next) => {
       // Preserve the original request; only await the binding before its first model call.
-      if (agent.session.header.origin !== 'subagent'
-        && this.ctx.agentPresets.presetForSession(agent.session) === 'mega') {
-        const objective = messages.filter(message => message.source.kind === 'user')
-          .map(message => textContent(message.content)).join('\n').trim()
-        if (objective) await this.ensureBoss(agent, objective)
+      if (agent.session.header.origin !== 'subagent') {
+        const binding = await this.lockMode(agent.session)
+        if (binding.executionMode === 'mega') {
+          const objective = messages.filter(message => message.source.kind === 'user')
+            .map(message => textContent(message.content)).join('\n').trim()
+          if (objective) await this.ensureBoss(agent, objective)
+        }
       }
       return next()
     })
@@ -107,11 +114,86 @@ export class MegaService extends TypertRemoteService {
     this.ctx.logger.warn(`mega:${scope}: ${String(error?.message ?? error).replace(/(?:sk|api|key|token)[-_][A-Za-z0-9_-]+/gi, '[redacted]')}`)
   }
 
+  modeBinding(sessionId) {
+    return this.domain.table('mode_bindings').get(storageKey(sessionId)) ?? null
+  }
+
+  modeView(sessionId) {
+    const binding = this.modeBinding(sessionId)
+    const session = this.ctx.sessions.get(sessionId)
+    const boundary = session ? this.ctx.agents.turnBoundaryOf(session) : null
+    const started = boundary ? boundary.openTurnStartSeq !== null || boundary.lastTurn > 0 : Boolean(binding?.locked)
+    return {
+      sessionId,
+      executionMode: binding?.executionMode ?? 'normal',
+      locked: Boolean(binding?.locked || started),
+      canChange: !started,
+      boundAt: binding?.boundAt ?? null,
+    }
+  }
+
+  mode(sessionId, signal) {
+    signal?.throwIfAborted()
+    return this.modeView(sessionId)
+  }
+
+  async selectMode(request, signal) {
+    signal.throwIfAborted()
+    const { sessionId, executionMode, commandId } = request
+    if (!commandId) throw new Error('Mode selection requires a stable commandId')
+    if (!['normal', 'mega'].includes(executionMode)) throw new Error('Invalid executionMode')
+    const session = this.ctx.sessions.get(sessionId)
+    if (!session || session.header.origin === 'subagent') throw new Error('Mode selection requires a live ordinary root Session')
+    const previous = await this.repository.getCommand(`mode:${commandId}`)
+    if (previous) return clone(previous.response)
+    if (!this.modeView(sessionId).canChange) throw new Error('Execution mode is locked after the first turn')
+    const binding = {
+      sessionId, executionMode, locked: false, boundAt: Date.now(),
+    }
+    await this.domain.table('mode_bindings').put(storageKey(sessionId), binding)
+    const response = this.modeView(sessionId)
+    await this.repository.saveCommand({
+      commandId: `mode:${commandId}`, type: 'select_mode', response: clone(response), createdAt: Date.now(),
+    })
+    this.stateChanged()
+    return response
+  }
+
+  async lockMode(session) {
+    const existing = this.modeBinding(session.id)
+    if (existing?.locked) return existing
+    const binding = {
+      sessionId: session.id,
+      executionMode: existing?.executionMode ?? 'normal',
+      locked: true,
+      boundAt: existing?.boundAt ?? Date.now(),
+    }
+    await this.domain.table('mode_bindings').put(storageKey(session.id), binding)
+    this.stateChanged()
+    return binding
+  }
+
+  async isMegaAgent(agent) {
+    if (this.ctx.agents.get(agent.id) !== agent) return false
+    if (agent.session.header.origin !== 'subagent') {
+      return this.modeBinding(agent.id)?.executionMode === 'mega'
+    }
+    return Boolean(await this.taskForAgent(agent))
+  }
+
+  organizationBypassReason(agent, toolName) {
+    if (!agent || !['subagent', 'subagent_fork', 'workflow', 'spawn_teammate'].includes(toolName)) return undefined
+    const mega = agent.session.header.origin === 'subagent'
+      ? this.taskByAgent.has(agent.id)
+      : this.modeBinding(agent.id)?.executionMode === 'mega'
+    return mega ? `Use Mega's bounded scheduler instead of the unrelated ${toolName} tool` : undefined
+  }
+
   async onSessionEvent(session, event) {
     this.executor.observeSessionEvent(session, event)
     if (event.type !== 'user/message' || event.data.source.kind !== 'user') return
     if (session.header.origin === 'subagent') return
-    if (this.ctx.agentPresets.presetForSession(session) !== 'mega') return
+    if ((await this.lockMode(session)).executionMode !== 'mega') return
     const agent = this.ctx.agents.get(session.id)
     if (!agent) return
     const objective = textContent(event.data.content).trim()
@@ -135,7 +217,7 @@ export class MegaService extends TypertRemoteService {
       completionCriteria: ['The Boss has verified the requested outcome and preserved all evidence and artifacts'],
       timeoutMs: null,
       budget: { limit: null, reserve: 0 },
-      metadata: { title: objective.slice(0, 160), boundBy: 'agent-preset/selected' },
+      metadata: { title: objective.slice(0, 160), boundBy: 'executionMode:mega' },
     }, { commandId: `activate:${agent.id}` })
     await this.domain.table('trees').put(storageKey(agent.id), {
       bossSessionId: agent.id, rootTaskId: root.id, mode: 'mega', createdAt: root.createdAt,
@@ -167,11 +249,10 @@ export class MegaService extends TypertRemoteService {
     const depth = agent.session.header.delegationDepth ?? 0
     if (depth >= this.config.maxDepth) return false
     if (agent.session.header.origin !== 'subagent') {
-      return this.ctx.agentPresets.presetForSession(agent.session) === 'mega'
+      return this.modeBinding(agent.id)?.executionMode === 'mega'
     }
-    // Native depth is available before the child starts; never gate the first
-    // tool schema on an asynchronously persisted task mapping.
-    return depth === 1 || this.config.allowNestedAdmins
+    // Native depth plus the pre-reserved task association prevent workers from delegating.
+    return (depth === 1 || this.config.allowNestedAdmins) && Boolean(await this.taskForAgent(agent))
   }
 
   async delegate(agent, args, signal) {
@@ -274,7 +355,7 @@ export class MegaService extends TypertRemoteService {
   async finalize(agent, args, signal) {
     signal.throwIfAborted()
     if (agent.session.header.origin === 'subagent') throw new Error('Only the root Boss can finalize a Mega tree')
-    if (this.ctx.agentPresets.presetForSession(agent.session) !== 'mega') throw new Error('The current Session is not Mega')
+    if (this.modeBinding(agent.id)?.executionMode !== 'mega') throw new Error('The current Session is not Mega')
     if (args.verified !== true) throw new Error('Finalization requires verified=true after checking all completion criteria')
     const root = await this.rootForAgent(agent)
     if (!root) throw new Error('No Mega root task exists')
@@ -387,6 +468,7 @@ export class MegaService extends TypertRemoteService {
     return {
       revision: this.revision,
       trees,
+      bindings: [...this.domain.table('mode_bindings').entries()].map(([, binding]) => clone(binding)),
       capabilities: { dynamicOrganization: true, nativeSubagents: true },
       recovery: { batches: this.recoveredBatches ?? [], interrupted: this.interruptedOnStart ?? [] },
     }
@@ -441,7 +523,7 @@ export class MegaService extends TypertRemoteService {
       await this.onAdminTurnStopping(agent, signal)
       return
     }
-    if (this.ctx.agentPresets.presetForSession(agent.session) !== 'mega') return
+    if (this.modeBinding(agent.id)?.executionMode !== 'mega') return
     const root = await this.rootForAgent(agent)
     if (!root || terminal.has(root.status)) return
     const tasks = await this.scheduler.listTasks({ sessionId: root.sessionId })

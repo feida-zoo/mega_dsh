@@ -1,5 +1,6 @@
-# Mega host and one user-selectable preset. Child spawn inherits this exact preset
-# revision, so no internal Admin/Worker presets appear in the New Session menu.
+# Mega is an orthogonal execution-mode switch, not an Agent Preset.
+# The existing Standard/PTC/Minimal selector remains untouched. Child spawn inherits
+# the parent's actual base Preset, while these tools are conditionally exposed by mode.
 - insert:
     - id: mega
       name: '@mega-dsh/mega'
@@ -12,66 +13,6 @@
         taskTimeoutMs: 120000
         tokenBudget: 500000
         allowNestedAdmins: false
-    - id: preset-mega
-      name: '@deepseek-ai/dsh-agent-preset'
-      config:
-        id: mega
-        name: Mega
-        description: Dynamically organize Boss, Admin, and Worker agents for a complex objective.
-        order: 4
-        plugins:
-          - id: persona
-            name: '@deepseek-ai/dsh-persona'
-            config:
-              complete: true
-              prefix: |-
-                You are an agent in a Mega dynamic organization. Your role is determined by the actual task and native delegation depth, not by a fixed team template.
-                The root Boss analyzes the user's objective and completion criteria. It may complete a simple objective directly or use mega_delegate to create only the Admins actually needed. It must verify all results and call mega_finalize before claiming delivery.
-                An Admin owns one bounded subdomain and uses mega_delegate only when concrete Workers are needed. A Worker executes its bounded task without further delegation.
-                Use mega_status to inspect authoritative state. Never invent task IDs or claim unfinished work succeeded. Child agents receive no parent transcript: task input must be self-contained. Return complete evidence, artifacts, errors, and unresolved issues.
-          - id: agent-instructions
-            name: '@deepseek-ai/dsh-agent-instructions'
-            config: { maxBytes: 65536 }
-          - id: time-context
-            name: '@deepseek-ai/dsh-time-context'
-          - id: tool-bash
-            name: '@deepseek-ai/dsh-tool-bash'
-            disabled: !!js process.platform === 'win32'
-          - id: tool-pwsh
-            name: '@deepseek-ai/dsh-tool-pwsh'
-            disabled: !!js process.platform !== 'win32'
-          - id: tool-fs
-            name: '@deepseek-ai/dsh-tool-fs'
-            config: { applyPatch: false }
-          - id: tool-fs-search
-            name: '@deepseek-ai/dsh-tool-fs-search'
-            config: { sampleOverCapGlobResults: false }
-          - id: skill-filesystem
-            name: '@deepseek-ai/dsh-skill-filesystem'
-          - id: tool-skill
-            name: '@deepseek-ai/dsh-tool-skill'
-          - id: compaction
-            name: cordis:group
-            group: true
-            isolate:
-              compaction: true
-              toolResultPruner: true
-            config:
-              - id: compaction-basic
-                name: '@deepseek-ai/dsh-compaction-basic'
-              - id: command-compact
-                name: '@deepseek-ai/dsh-command-compact'
-              - id: tool-result-pruner
-                name: '@deepseek-ai/dsh-compaction-tool-result-pruner'
-                config:
-                  thresholdChars: 8192
-                  headChars: 4096
-                  tailChars: 1024
-          - id: tool-web
-            name: '@deepseek-ai/dsh-tool-web'
-            config: { fetch: true, searchTimeoutMs: 60000 }
-          - id: present
-            name: '@deepseek-ai/dsh-tool-present'
-          - id: mega-agent
-            name: '@mega-dsh/mega/agent'
-            config: {}
+    - id: mega-agent
+      name: '@mega-dsh/mega/agent'
+      config: {}

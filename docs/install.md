@@ -39,11 +39,12 @@ To disable without removing the package, use official `set_bundle` with target `
 ## Choose Mega
 
 1. Manually create an ordinary root Session.
-2. In the New Session Hero, open the existing **Agent Preset** control and choose **Mega** before sending the first message.
-3. Send the objective. The first pre-step binds this Session as Boss and creates only the root task container.
-4. The Boss decides whether the objective needs Admins. Each Admin decides whether it needs Workers.
+2. Keep the existing **Agent Preset** as Standard, PTC, Minimal, or another base composition; Mega does not replace it.
+3. Before sending the first message, enable the separate **Mega 动态组织 / Mega dynamic organization** switch in the New Session options.
+4. Send the objective. The first pre-step locks the independent execution-mode binding and, only for Mega, creates the root Boss container.
+5. The Boss decides whether the objective needs Admins. Each Admin decides whether it needs Workers.
 
-Selecting Standard or another Preset preserves ordinary DSH behavior. An already-started ordinary Session is not automatically converted. To use Mega for such a conversation, manually create a new root Session and choose Mega first.
+Leaving the switch off preserves ordinary DSH behavior with the selected base Preset. An already-started ordinary Session cannot be converted. To use Mega for a new objective, manually create a new root Session and enable Mega before its first message.
 
 ## Open and use the board
 

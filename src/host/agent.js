@@ -125,9 +125,13 @@ function defineRetry(service) {
 export function apply(ctx) {
   const service = ctx.get('megaBoard')
   if (!service) throw new Error('Mega Host service is unavailable')
-  ctx.effect(() => ctx.tools.register(defineStatus(service)))
+  ctx.effect(() => ctx.tools.guard(exec => service.organizationBypassReason(exec.agent, exec.name)))
+  ctx.effect(() => ctx.tools.register(defineStatus(service), {
+    when: ({ agent, signal }) => service.isMegaAgent(agent, signal),
+  }))
   ctx.effect(() => ctx.tools.register(defineReport(service), {
-    when: ({ agent }) => agent.session.header.origin === 'subagent',
+    when: async ({ agent, signal }) => agent.session.header.origin === 'subagent'
+      && await service.isMegaAgent(agent, signal),
   }))
   ctx.effect(() => ctx.tools.register(defineDelegate(service), {
     when: ({ agent, signal }) => service.canDelegate(agent, signal),
@@ -136,6 +140,7 @@ export function apply(ctx) {
     when: ({ agent, signal }) => service.canDelegate(agent, signal),
   }))
   ctx.effect(() => ctx.tools.register(defineFinalize(service), {
-    when: ({ agent }) => agent.session.header.origin !== 'subagent',
+    when: async ({ agent, signal }) => agent.session.header.origin !== 'subagent'
+      && await service.isMegaAgent(agent, signal),
   }))
 }

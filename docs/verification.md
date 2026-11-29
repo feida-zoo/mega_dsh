@@ -7,15 +7,17 @@ The final local commands are run without installing or triggering Mega in the us
 | Command | Result | Meaning |
 | --- | --- | --- |
 | `pnpm test` | **39 passed, 0 failed** | Deterministic scheduler and UI pure-function unit tests |
-| `pnpm run test:integration` | **9 passed, 0 failed** | Real Cordis/AgentLoop/Session/Subagent/Remote runtime with scripted models |
+| `pnpm run test:integration` | **11 passed, 0 failed** | Real Cordis/AgentLoop/Session/Subagent/Remote runtime with scripted models |
 | `pnpm run build` | Browser bundle generated successfully | `client.js` is rebuilt from `src/client.js` and UI modules |
 | `pnpm run check` | Syntax and target-version checks passed | Host, Client source, scripts and tests |
 | `npm pack --dry-run --json` | Package dry run succeeded | Host/Client/core/UI/docs included; nothing published |
 
 Integration coverage:
 
-1. Ordinary Preset: one ordinary model turn, zero Mega tasks, zero child Agents.
-2. Mega activation: real tool calls dynamically create Boss container → Admin → two Workers.
+1. Ordinary base Preset with `executionMode=normal`: one ordinary model turn, zero Mega tasks, zero child Agents.
+2. Orthogonal binding: Standard remains selected while Mega is toggled on/off before the first turn; selection alone creates no task or child.
+3. First-turn lock: an already-started ordinary Session cannot be converted to Mega.
+4. Mega activation: real tool calls dynamically create Boss container → Admin → two Workers.
 3. Real parallel execution: both Worker model calls reach an explicit barrier before either proceeds.
 4. Multi-tree isolation: two user-created Boss Sessions produce independent durable trees and board roots.
 5. Native identity: Admin and Worker headers have `origin: subagent`, expected parent Session and absolute depths 1/2.
@@ -40,6 +42,12 @@ The defects were addressed in source and the isolated integration harness now mo
 After the user explicitly asked to install and try the plugin, the final committed build was rebuilt and installed through official `plugin_manager.install_bundle`. The result was `application: applied` with no warnings. Host `include:mega` and `include:preset-mega` both reported `fiberPhase: active`. The connected Client's live Slot inspection reported an active `main` occupant `key: mega` and an active `sidebar.panellist` occupant `id: mega`.
 
 No Mega user task or real-model call was triggered by this installation smoke. Slot activation is evidence of registration, not proof of visual quality or real-model planning.
+
+### Orthogonal execution-mode revision on 2026-11-29
+
+Mega was removed from the Preset roster and reimplemented as an independent New Session switch with durable `executionMode` and Host first-turn locking. The revision passes 39 unit tests and 11 isolated native integration tests, including base-Preset coexistence and late-conversion rejection.
+
+The official remove/reinstall operations returned `application: restart-required` with reason `unmanaged-plugin`: the earlier Preset-based composition is running outside the ordinary plugin list. The revised Bundle is saved as enabled, but **the running Host must be restarted before the orthogonal implementation replaces the old Preset-based runtime**. No forced process restart or new user task was performed.
 
 ## Not executed
 

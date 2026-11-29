@@ -3,6 +3,7 @@ import { createTypertRemoteInfo } from '@deepseek-ai/dsh-typert-protocol/remote-
 import { remoteSpec } from './typert.js'
 import { createMegaBoard } from './ui/board.js'
 import { dictionaries, NS } from './ui/locale.js'
+import { createMegaModeControl } from './ui/mode.js'
 
 window.__ModuleLoader__.load({
   id: '@mega-dsh/mega',
@@ -19,6 +20,7 @@ window.__ModuleLoader__.load({
         const board = ctx.inject(['remote.megaBoard'], inner => {
           inner.effect(() => ctx.locale.register(NS, dictionaries), 'mega: dictionaries')
           const { MegaBoard, PanelIcon } = createMegaBoard(React, inner.remote.megaBoard, inner.locale)
+          const { MegaModeControl } = createMegaModeControl(React, inner.remote.megaBoard, inner.locale)
           const t = inner.locale.bind(NS)
           const disposePanel = inner.slots.inject('main', () => inner.slots.register({
             name: 'main', key: 'mega', locale: NS,
@@ -27,7 +29,11 @@ window.__ModuleLoader__.load({
             name: 'sidebar.panellist', id: 'mega', order: 20,
             label: () => t('panel'), locale: NS,
           }, PanelIcon))
+          const disposeMode = inner.slots.inject('conversation.hero.options', () => inner.slots.register({
+            name: 'conversation.hero.options', id: 'mega-mode', order: 30,
+          }, MegaModeControl))
           inner.effect(() => () => {
+            disposeMode()
             disposeEntry()
             disposePanel()
           }, 'mega: board slots')
