@@ -65,6 +65,9 @@ export function createMegaModeControl(React, remote, locale) {
       setState({ loading: false, saving: false, ...result.value, error: null })
     }
 
+    const title = state.error
+      ? `${t('modeFailed')}: ${state.error}`
+      : !state.canChange && !state.loading ? t('modeLocked') : t('modeDescription')
     return h('span', { className: 'mega-mode-control' },
       h('style', null, modeStyles),
       h('button', {
@@ -72,33 +75,43 @@ export function createMegaModeControl(React, remote, locale) {
         className: 'mega-mode-switch',
         'aria-checked': state.executionMode === 'mega',
         'aria-label': t('modeMega'),
+        'aria-busy': state.saving,
         'data-enabled': state.executionMode === 'mega' ? 'true' : 'false',
+        'data-error': state.error ? 'true' : 'false',
         disabled: state.loading || state.saving || !state.canChange,
-        title: !state.canChange && !state.loading ? t('modeLocked') : t('modeDescription'),
+        title,
         onClick: toggle,
-      }, h('span', { className: 'mega-mode-track', 'aria-hidden': true }, h('span', { className: 'mega-mode-thumb' })),
-        h('span', { className: 'mega-mode-copy' },
-          h('span', { className: 'mega-mode-title' }, t('modeMega')),
-          h('span', { className: 'mega-mode-description' }, state.saving ? t('actionPending') : t('modeDescription')))),
-      state.error ? h('span', { className: 'mega-mode-error', role: 'alert' }, `${t('modeFailed')}: ${state.error}`) : null)
+      },
+        h('svg', {
+          className: 'mega-mode-icon', viewBox: '0 0 16 16', width: 16, height: 16,
+          fill: 'none', 'aria-hidden': true,
+        },
+          h('path', { d: 'M8 5v3m0 0-3 3m3-3 3 3', stroke: 'currentColor', strokeWidth: 1.3, strokeLinecap: 'round' }),
+          h('circle', { cx: 8, cy: 3.5, r: 1.7, stroke: 'currentColor', strokeWidth: 1.3 }),
+          h('circle', { cx: 4, cy: 12.5, r: 1.7, stroke: 'currentColor', strokeWidth: 1.3 }),
+          h('circle', { cx: 12, cy: 12.5, r: 1.7, stroke: 'currentColor', strokeWidth: 1.3 })),
+        h('span', { className: 'mega-mode-title' }, 'Mega'),
+        h('span', { className: 'mega-mode-track', 'aria-hidden': true }, h('span', { className: 'mega-mode-thumb' }))),
+      state.error ? h('span', { className: 'mega-mode-error', role: 'alert', title }, '!') : null)
   }
 
   return { MegaModeControl }
 }
 
 const modeStyles = String.raw`
-.mega-mode-control { display: inline-flex; min-width: 0; align-items: center; gap: 8px; }
-.mega-mode-switch { display: inline-flex; min-width: 0; align-items: center; gap: 8px; padding: 5px 8px; border: 1px solid var(--dsw-alias-border-l2); border-radius: var(--dsw-radius-md); color: var(--dsw-alias-label-primary); background: var(--dsw-alias-bg-layer-1); cursor: pointer; text-align: left; }
-.mega-mode-switch:hover:not(:disabled) { border-color: var(--dsw-alias-brand-primary); }
-.mega-mode-switch:disabled { opacity: .58; cursor: not-allowed; }
+.mega-mode-control { display: inline-flex; min-width: 0; align-items: center; vertical-align: middle; }
+.mega-mode-switch { display: inline-flex; min-width: 0; min-height: 28px; align-items: center; gap: 6px; padding: 3px 6px; border: 0; border-radius: 6px; color: var(--dsw-alias-label-secondary); background: transparent; cursor: pointer; font: inherit; }
+.mega-mode-switch:hover:not(:disabled) { color: var(--dsw-alias-label-primary); background: var(--dsw-alias-bg-layer-2); }
+.mega-mode-switch[data-enabled="true"] { color: var(--dsw-alias-label-primary); }
+.mega-mode-switch[data-error="true"] { color: var(--dsw-alias-state-error-primary); }
+.mega-mode-switch:disabled { opacity: .5; cursor: not-allowed; }
 .mega-mode-switch:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary); outline-offset: 2px; }
-.mega-mode-track { display: inline-flex; align-items: center; width: 28px; height: 16px; padding: 2px; border-radius: 999px; background: var(--dsw-alias-border-l3); transition: background .15s ease; }
-.mega-mode-thumb { width: 12px; height: 12px; border-radius: 50%; background: var(--dsw-alias-bg-layer-1); transition: transform .15s ease; }
+.mega-mode-icon { flex: none; }
+.mega-mode-title { font-size: 12px; font-weight: 500; line-height: 1.2; white-space: nowrap; }
+.mega-mode-track { display: inline-flex; flex: none; align-items: center; width: 24px; height: 14px; padding: 2px; border-radius: 999px; background: var(--dsw-alias-border-l2); transition: background .15s ease; }
+.mega-mode-thumb { width: 10px; height: 10px; border-radius: 50%; background: var(--dsw-alias-bg-layer-1); transition: transform .15s ease; }
 .mega-mode-switch[data-enabled="true"] .mega-mode-track { background: var(--dsw-alias-brand-primary); }
-.mega-mode-switch[data-enabled="true"] .mega-mode-thumb { transform: translateX(12px); }
-.mega-mode-copy { display: grid; min-width: 0; }
-.mega-mode-title { font-size: 12px; font-weight: 600; white-space: nowrap; }
-.mega-mode-description { max-width: 260px; color: var(--dsw-alias-label-secondary); font-size: 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.mega-mode-error { max-width: 320px; color: var(--dsw-alias-state-error-primary); font-size: 11px; }
+.mega-mode-switch[data-enabled="true"] .mega-mode-thumb { transform: translateX(10px); }
+.mega-mode-error { display: inline-flex; width: 14px; height: 14px; align-items: center; justify-content: center; margin-left: 3px; border-radius: 50%; color: var(--dsw-alias-bg-base); background: var(--dsw-alias-state-error-primary); font-size: 10px; font-weight: 700; }
 @media (prefers-reduced-motion: reduce) { .mega-mode-track, .mega-mode-thumb { transition: none; } }
 `
