@@ -585,7 +585,7 @@ export class MegaService extends TypertRemoteService {
       ? `Mega has failed/cancelled descendants: ${failed.map(task => task.id).join(', ')}. Inspect mega_status, retry/replan where allowed, and do not report overall success.`
       : 'The Mega objective is not finalized. Verify the actual outcome and call mega_finalize with verified=true only if every completion criterion is met; otherwise state the unresolved work.'
     agent.steer({
-      id: `mega-${randomUUID()}`, role: 'user', source: { kind: 'user' },
+      id: `mega-${randomUUID()}`, role: 'user', source: megaSupervisionSource(),
       content: [{ type: 'text', text: instruction }],
     })
   }
@@ -612,7 +612,7 @@ export class MegaService extends TypertRemoteService {
     }
     this.turnNudges.set(agent.id, count + 1)
     agent.steer({
-      id: `mega-${randomUUID()}`, role: 'user', source: { kind: 'user' },
+      id: `mega-${randomUUID()}`, role: 'user', source: megaSupervisionSource(),
       content: [{ type: 'text', text: failed.length
         ? `Mega child failures: ${failed.map(task => task.id).join(', ')}. Use mega_status and bounded mega_retry when allowed; otherwise report the failure explicitly. Do not finish as if all Workers succeeded.`
         : 'A Worker replacement is being admitted. Use mega_status and continue supervision; do not submit a final result before every necessary Worker succeeds.' }],
@@ -631,6 +631,12 @@ function waitForNativeRetry(delayMs, signal) {
     }
     signal?.addEventListener('abort', done, { once: true })
   })
+}
+
+function megaSupervisionSource() {
+  // DSH classifies non-user sources as injected context. The native notice form
+  // keeps the raw model instruction auditable but collapsed behind a short status.
+  return { kind: 'mega', form: 'notice', summary: 'Mega 正在处理任务状态' }
 }
 
 class SnapshotQueue {

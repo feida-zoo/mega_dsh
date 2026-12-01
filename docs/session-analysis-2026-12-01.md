@@ -78,12 +78,16 @@ A parent cannot enter `failed` or `succeeded` while any descendant is unsettled.
 
 Removing the old Mega Preset also removed its role prompt. The corrected implementation adds a Mega policy section through `agent.ctx.systemPrompt.section()` only for bound Mega Agents. It tells Boss/Admin to use `mega_delegate` rather than unrelated native team/delegation tools, without changing ordinary Session prompts.
 
+### Internal supervision is not a human message
+
+The original corrective steering used `source.kind: user`, so DSH correctly rendered it as a user bubble. Mega now uses the native non-user `mega` source with `form: notice` and a one-line status summary. The model still receives the corrective content, but Chat presents a collapsed context notice instead of attributing internal rules to the user. The durable content remains auditable; no DOM/CSS hiding or renderer change is used.
+
 ## Regression evidence
 
 Final local results:
 
 - **43 unit tests, 0 failures**.
-- **12 isolated native integration tests, 0 failures**.
+- **13 isolated native integration tests, 0 failures**, including native supervision-source classification.
 - Coverage includes cross-fiber access, ordinary-mode isolation, first-turn lock, native Boss→Admin→Worker execution, real parallel Workers, explicit result errors, terminal consistency, retries, timeout, cancellation, restart recovery, Host Remote and Client mounting.
 
 These tests do not prove that the already-running old Host module has been replaced, and do not replace the required real-browser visual/interaction pass. No screenshot or real-model success claim is made.
