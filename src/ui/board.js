@@ -7,12 +7,14 @@ import {
   resolveTask,
   resolveTree,
   rootTask,
+  bossSessionTarget,
+  treesForSession,
   summarizeTree,
   taskActionRequest,
 } from './model.js'
 import { styles } from './styles.js'
 
-export function createMegaBoard(React, remote, locale) {
+export function createMegaBoard(React, remote, locale, navigation = null) {
   const h = React.createElement
   const { useBoardSnapshot, useActionRunner } = createBoardHooks(React)
   const views = createTaskViews(React)
@@ -86,12 +88,20 @@ export function createMegaBoard(React, remote, locale) {
           h('span', null, `${t('blockedCount')} ${candidate.blocked}`))))))
   }
 
-  function MegaBoard() {
+  function MegaBoard({ sessionId } = {}) {
     const subscribeLocale = React.useCallback(callback => locale.subscribe(callback), [locale])
     const getLocale = React.useCallback(() => locale.getSnapshot(), [locale])
     const localeSnapshot = React.useSyncExternalStore(subscribeLocale, getLocale, getLocale)
     const t = React.useMemo(() => locale.bind(NS), [locale])
     const board = useBoardSnapshot(remote)
+    const sessionScoped = typeof sessionId === 'string' && sessionId.length > 0
+    const visibleSnapshot = React.useMemo(() => {
+      if (!sessionScoped || !board.snapshot) return board.snapshot
+      return { ...board.snapshot, trees: treesForSession(board.snapshot, sessionId) }
+    }, [board.snapshot, sessionId, sessionScoped])
+    const sessionBinding = sessionScoped
+      ? board.snapshot?.bindings?.find(binding => binding.sessionId === sessionId)
+      : null
     const action = useActionRunner(remote)
     const [selectedTreeId, setSelectedTreeId] = React.useState(null)
     const [selectedTaskId, setSelectedTaskId] = React.useState(null)
@@ -99,14 +109,14 @@ export function createMegaBoard(React, remote, locale) {
     const [adminOpen, setAdminOpen] = React.useState(false)
     const detailRef = React.useRef(null)
 
-    const tree = resolveTree(board.snapshot, selectedTreeId)
+    const tree = resolveTree(visibleSnapshot, selectedTreeId)
     const task = resolveTask(tree, selectedTaskId)
     const root = rootTask(tree)
     const summary = summarizeTree(tree)
     const recovery = board.snapshot?.recovery
 
     const selectTree = id => {
-      const nextTree = resolveTree(board.snapshot, id)
+      const nextTree = resolveTree(visibleSnapshot, id)
       setSelectedTreeId(nextTree?.id ?? null)
       setSelectedTaskId(rootTask(nextTree)?.id ?? null)
       setDetailTab('task')
@@ -134,7 +144,11 @@ export function createMegaBoard(React, remote, locale) {
       }))
     }
 
-    return h('main', { className: 'mega-board', 'data-mega-revision': board.snapshot?.revision },
+    return h('main', {
+      className: 'mega-board',
+      'data-mega-revision': board.snapshot?.revision,
+      'data-mega-session': sessionScoped ? sessionId : undefined,
+    },
       h('style', null, styles),
       h(Header, { t, board, action }),
       board.error
@@ -159,10 +173,16 @@ export function createMegaBoard(React, remote, locale) {
         : null,
       !tree
         ? h('section', { className: 'mega-empty' },
-            h('h2', null, board.loading ? t('connecting') : t('noBossesTitle')),
-            board.loading ? null : h('p', null, t('noBossesBody')))
+            h('h2', null, board.loading
+              ? t('connecting')
+              : sessionScoped
+                ? t(sessionBinding?.executionMode === 'mega' ? 'sessionPending' : 'sessionNoMega')
+                : t('noBossesTitle')),
+            board.loading ? null : h('p', null, sessionScoped
+              ? t(sessionBinding?.executionMode === 'mega' ? 'sessionPendingBody' : 'sessionNoMegaBody')
+              : t('noBossesBody')))
         : h(React.Fragment, null,
-            h(TreeList, { snapshot: board.snapshot, tree, onSelect: selectTree, t }),
+            h(TreeList, { snapshot: visibleSnapshot, tree, onSelect: selectTree, t }),
             h('section', { className: 'mega-panel', 'aria-labelledby': 'mega-selected-tree-title' },
               h('div', { className: 'mega-panel-heading' },
                 h('div', null,
@@ -172,6 +192,16 @@ export function createMegaBoard(React, remote, locale) {
                     h('span', null, `${t('bossSession')}: ${tree.bossSessionId}`))),
                 h('div', { className: 'mega-panel-tools' },
                   h(StatusBadge, { status: tree.status, t }),
+                  !sessionScoped && navigation
+                    ? h('button', {
+                      type: 'button', className: 'mega-button mega-icon-button',
+                      title: t('openConversation'), 'aria-label': t('openConversation'),
+                      onClick: () => {
+                        const target = bossSessionTarget(tree)
+                        if (target) navigation.openSession(target)
+                      },
+                    }, '↗')
+                    : null,
                   h('button', { type: 'button', className: 'mega-button', onClick: showDelivery }, t('finalDelivery')),
                   h('button', {
                     type: 'button',

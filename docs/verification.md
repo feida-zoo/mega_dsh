@@ -6,7 +6,7 @@ The final local commands are run without installing or triggering Mega in the us
 
 | Command | Result | Meaning |
 | --- | --- | --- |
-| `pnpm test` | **43 passed, 0 failed** | Deterministic scheduler, result-semantics and UI pure-function unit tests |
+| `pnpm test` | **44 passed, 0 failed** | Deterministic scheduler, result-semantics, Session filtering and UI pure-function unit tests |
 | `pnpm run test:integration` | **12 passed, 0 failed** | Real Cordis/AgentLoop/Session/Subagent/Remote runtime with scripted models, including cross-fiber injection |
 | `pnpm run build` | Browser bundle generated successfully | `client.js` is rebuilt from `src/client.js` and UI modules |
 | `pnpm run check` | Syntax and target-version checks passed | Host, Client source, scripts and tests |
@@ -48,6 +48,12 @@ No Mega user task or real-model call was triggered by this installation smoke. S
 Mega was removed from the Preset roster and reimplemented as an independent New Session switch with durable `executionMode` and Host first-turn locking. The revision passes 39 unit tests and 11 isolated native integration tests, including base-Preset coexistence and late-conversion rejection.
 
 The official remove/reinstall operations returned `application: restart-required` with reason `unmanaged-plugin`: the earlier Preset-based composition is running outside the ordinary plugin list. The revised Bundle is saved as enabled, but **the running Host must be restarted before the orthogonal implementation replaces the old Preset-based runtime**. No forced process restart or new user task was performed.
+
+### Session-level board fallback
+
+After the user accepted the all-Sessions-Tab fallback, the Bundle remove/install completed with `application: applied` and no restart requirement. Live Client inspection showed `conversation.view` occupants in order: Chat `0`, Trajectory `10`, Mega `20`; `conversation.session.header.utilities` also contained the active Mega badge entry. The Host and global tool fibers were both active.
+
+The Session view filters by exact Boss Session ID, ordinary Sessions receive an explicit empty/off state, and the global return action uses public `uiWorkspace.openSession()` with the Boss ID only. This is registration evidence, not a substitute for visual review.
 
 ## Not executed
 

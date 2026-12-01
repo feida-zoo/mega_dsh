@@ -17,7 +17,9 @@ Recommended model:
 - Add a compact global-board action that calls public `ctx.uiWorkspace.openSession(tree.bossSessionId)`. Never pass a child executionEntityId.
 - `openSession` opens the Conversation but has no view parameter. It may restore that Session's previous view; do not misuse data-assembly activation as a Chat-tab switch.
 
-Native Slot registration caveat: `conversation.view` contributions are globally registered even though their rendering scope is a Session. A component returning `null` for ordinary Sessions does not remove the Tab itself. If the product requirement is that ordinary Sessions have no extra Tab at all, conditional registration must be verified separately; it must not be simulated with CSS hiding.
+Native Slot registration caveat: `conversation.view` contributions are globally registered even though their rendering scope is a Session. A component returning `null` for ordinary Sessions does not remove the Tab itself. The preferred per-Session-only Tab cannot be reliably implemented through this public registry.
+
+The user explicitly accepted the native fallback: every Session may show the Mega Tab, ordinary Sessions show an empty/off state, and a compact Mega badge appears only when the authoritative executionMode binding is `mega`. Session filtering and badge behavior are covered by pure-function tests.
 
 ## Session `bd838b3f-605f-4a89-8790-13fc94900595`
 

@@ -14774,6 +14774,17 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
   function rootTask(tree) {
     return tree?.tasks?.find((task) => task.id === tree.rootTaskId) ?? tree?.tasks?.find((task) => task.parentId === null) ?? null;
   }
+  function treesForSession(snapshot, sessionId) {
+    if (typeof sessionId !== "string" || sessionId.length === 0) return [];
+    return (snapshot?.trees ?? []).filter((tree) => tree.bossSessionId === sessionId);
+  }
+  function isMegaSession(snapshot, sessionId) {
+    if (typeof sessionId !== "string" || sessionId.length === 0) return false;
+    return (snapshot?.bindings ?? []).some((binding) => binding.sessionId === sessionId && binding.executionMode === "mega");
+  }
+  function bossSessionTarget(tree) {
+    return typeof tree?.bossSessionId === "string" && tree.bossSessionId.length > 0 ? tree.bossSessionId : null;
+  }
   function resolveTree(snapshot, preferredId) {
     const trees = snapshot?.trees ?? [];
     return trees.find((tree) => tree.id === preferredId) ?? trees[0] ?? null;
@@ -15945,6 +15956,11 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
       modeDescription: "\u4E0E\u57FA\u7840 Preset \u72EC\u7ACB\uFF1B\u9996\u8F6E\u540E\u9501\u5B9A",
       modeLocked: "\u5DF2\u5F00\u59CB\u4F1A\u8BDD\u4E0D\u53EF\u8F6C\u6362",
       modeFailed: "\u6A21\u5F0F\u4FDD\u5B58\u5931\u8D25",
+      sessionNoMega: "\u672A\u542F\u7528 Mega",
+      sessionNoMegaBody: "\u8FD9\u662F\u666E\u901A\u4F1A\u8BDD\u3002\u65B0\u4F1A\u8BDD\u53EF\u5728\u9996\u8F6E\u524D\u72EC\u7ACB\u5F00\u542F Mega\u3002",
+      sessionPending: "Mega \u5DF2\u542F\u7528",
+      sessionPendingBody: "\u7B49\u5F85\u9996\u4E2A\u4EFB\u52A1\uFF1B\u771F\u5B9E\u7EC4\u7EC7\u4E0E\u72B6\u6001\u5C06\u5728\u8FD9\u91CC\u663E\u793A\u3002",
+      openConversation: "\u6253\u5F00\u4E3B\u5BF9\u8BDD",
       emptyColumn: "\u65E0\u4EFB\u52A1"
     },
     en: {
@@ -16094,6 +16110,11 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
       modeDescription: "Independent of the base Preset; locked after the first turn",
       modeLocked: "Started sessions cannot be converted",
       modeFailed: "Could not save execution mode",
+      sessionNoMega: "Mega is off",
+      sessionNoMegaBody: "This is an ordinary Session. Enable Mega independently before a new Session starts.",
+      sessionPending: "Mega is on",
+      sessionPendingBody: "Send the first task to see its real organization and status here.",
+      openConversation: "Open conversation",
       emptyColumn: "No tasks"
     }
   };
@@ -16322,7 +16343,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
 `;
 
   // src/ui/board.js
-  function createMegaBoard(React, remote, locale) {
+  function createMegaBoard(React, remote, locale, navigation = null) {
     const h = React.createElement;
     const { useBoardSnapshot, useActionRunner } = createBoardHooks(React);
     const views = createTaskViews(React);
@@ -16426,25 +16447,31 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
         )))
       );
     }
-    function MegaBoard() {
+    function MegaBoard({ sessionId } = {}) {
       const subscribeLocale = React.useCallback((callback) => locale.subscribe(callback), [locale]);
       const getLocale = React.useCallback(() => locale.getSnapshot(), [locale]);
       const localeSnapshot = React.useSyncExternalStore(subscribeLocale, getLocale, getLocale);
       const t = React.useMemo(() => locale.bind(NS), [locale]);
       const board = useBoardSnapshot(remote);
+      const sessionScoped = typeof sessionId === "string" && sessionId.length > 0;
+      const visibleSnapshot = React.useMemo(() => {
+        if (!sessionScoped || !board.snapshot) return board.snapshot;
+        return { ...board.snapshot, trees: treesForSession(board.snapshot, sessionId) };
+      }, [board.snapshot, sessionId, sessionScoped]);
+      const sessionBinding = sessionScoped ? board.snapshot?.bindings?.find((binding) => binding.sessionId === sessionId) : null;
       const action = useActionRunner(remote);
       const [selectedTreeId, setSelectedTreeId] = React.useState(null);
       const [selectedTaskId, setSelectedTaskId] = React.useState(null);
       const [detailTab, setDetailTab] = React.useState("task");
       const [adminOpen, setAdminOpen] = React.useState(false);
       const detailRef = React.useRef(null);
-      const tree = resolveTree(board.snapshot, selectedTreeId);
+      const tree = resolveTree(visibleSnapshot, selectedTreeId);
       const task = resolveTask(tree, selectedTaskId);
       const root = rootTask(tree);
       const summary = summarizeTree(tree);
       const recovery = board.snapshot?.recovery;
       const selectTree = (id) => {
-        const nextTree = resolveTree(board.snapshot, id);
+        const nextTree = resolveTree(visibleSnapshot, id);
         setSelectedTreeId(nextTree?.id ?? null);
         setSelectedTaskId(rootTask(nextTree)?.id ?? null);
         setDetailTab("task");
@@ -16473,7 +16500,11 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
       };
       return h(
         "main",
-        { className: "mega-board", "data-mega-revision": board.snapshot?.revision },
+        {
+          className: "mega-board",
+          "data-mega-revision": board.snapshot?.revision,
+          "data-mega-session": sessionScoped ? sessionId : void 0
+        },
         h("style", null, styles),
         h(Header, { t, board, action }),
         board.error ? h(
@@ -16501,12 +16532,12 @@ ${t("reconnect")}`)
         !tree ? h(
           "section",
           { className: "mega-empty" },
-          h("h2", null, board.loading ? t("connecting") : t("noBossesTitle")),
-          board.loading ? null : h("p", null, t("noBossesBody"))
+          h("h2", null, board.loading ? t("connecting") : sessionScoped ? t(sessionBinding?.executionMode === "mega" ? "sessionPending" : "sessionNoMega") : t("noBossesTitle")),
+          board.loading ? null : h("p", null, sessionScoped ? t(sessionBinding?.executionMode === "mega" ? "sessionPendingBody" : "sessionNoMegaBody") : t("noBossesBody"))
         ) : h(
           React.Fragment,
           null,
-          h(TreeList, { snapshot: board.snapshot, tree, onSelect: selectTree, t }),
+          h(TreeList, { snapshot: visibleSnapshot, tree, onSelect: selectTree, t }),
           h(
             "section",
             { className: "mega-panel", "aria-labelledby": "mega-selected-tree-title" },
@@ -16528,6 +16559,16 @@ ${t("reconnect")}`)
                 "div",
                 { className: "mega-panel-tools" },
                 h(StatusBadge, { status: tree.status, t }),
+                !sessionScoped && navigation ? h("button", {
+                  type: "button",
+                  className: "mega-button mega-icon-button",
+                  title: t("openConversation"),
+                  "aria-label": t("openConversation"),
+                  onClick: () => {
+                    const target = bossSessionTarget(tree);
+                    if (target) navigation.openSession(target);
+                  }
+                }, "\u2197") : null,
                 h("button", { type: "button", className: "mega-button", onClick: showDelivery }, t("finalDelivery")),
                 h("button", {
                   type: "button",
@@ -16759,7 +16800,34 @@ ${t("reconnect")}`)
         state.error ? h("span", { className: "mega-mode-error", role: "alert", title }, "!") : null
       );
     }
-    return { MegaModeControl };
+    function MegaSessionBadge({ sessionId }) {
+      const subscribe = React.useCallback((callback) => locale.subscribe(callback), [locale]);
+      const snapshot = React.useCallback(() => locale.getSnapshot(), [locale]);
+      React.useSyncExternalStore(subscribe, snapshot, snapshot);
+      const t = React.useMemo(() => locale.bind(NS), [locale]);
+      const board = useBoardSnapshot(remote);
+      const mega = isMegaSession(board.snapshot, sessionId);
+      if (!mega) return null;
+      return h(
+        "span",
+        {
+          className: "mega-session-badge",
+          title: t("modeMega"),
+          "aria-label": t("modeMega"),
+          "data-mega-session": sessionId
+        },
+        h(
+          "svg",
+          { viewBox: "0 0 16 16", width: 14, height: 14, fill: "none", "aria-hidden": true },
+          h("path", { d: "M8 5v3m0 0-3 3m3-3 3 3", stroke: "currentColor", strokeWidth: 1.3, strokeLinecap: "round" }),
+          h("circle", { cx: 8, cy: 3.5, r: 1.7, stroke: "currentColor", strokeWidth: 1.3 }),
+          h("circle", { cx: 4, cy: 12.5, r: 1.7, stroke: "currentColor", strokeWidth: 1.3 }),
+          h("circle", { cx: 12, cy: 12.5, r: 1.7, stroke: "currentColor", strokeWidth: 1.3 })
+        ),
+        h("span", null, "Mega")
+      );
+    }
+    return { MegaModeControl, MegaSessionBadge };
   }
   var modeStyles = String.raw`
 .mega-mode-control { display: inline-flex; min-width: 0; align-items: center; vertical-align: middle; }
@@ -16776,6 +16844,8 @@ ${t("reconnect")}`)
 .mega-mode-switch[data-enabled="true"] .mega-mode-track { background: var(--dsw-alias-brand-primary); }
 .mega-mode-switch[data-enabled="true"] .mega-mode-thumb { transform: translateX(10px); }
 .mega-mode-error { display: inline-flex; width: 14px; height: 14px; align-items: center; justify-content: center; margin-left: 3px; border-radius: 50%; color: var(--dsw-alias-bg-base); background: var(--dsw-alias-state-error-primary); font-size: 10px; font-weight: 700; }
+.mega-session-badge { display: inline-flex; align-items: center; gap: 4px; padding: 2px 4px; color: var(--dsw-alias-brand-primary); font-size: 11px; font-weight: 500; line-height: 18px; white-space: nowrap; }
+.mega-session-badge svg { flex: none; }
 @media (prefers-reduced-motion: reduce) { .mega-mode-track, .mega-mode-thumb { transition: none; } }
 `;
 
@@ -16785,14 +16855,14 @@ ${t("reconnect")}`)
     factory(require2) {
       const React = require2("react");
       return {
-        inject: ["slots", "remote", "layout", "locale"],
+        inject: ["slots", "remote", "layout", "locale", "uiWorkspace"],
         async apply(ctx) {
           const contribution = createTypertRemoteInfo(remoteSpec, external_exports);
           const unmount = await ctx.remote.$mount(contribution);
           const board = ctx.inject(["remote.megaBoard"], (inner) => {
             inner.effect(() => ctx.locale.register(NS, dictionaries), "mega: dictionaries");
-            const { MegaBoard, PanelIcon } = createMegaBoard(React, inner.remote.megaBoard, inner.locale);
-            const { MegaModeControl } = createMegaModeControl(React, inner.remote.megaBoard, inner.locale);
+            const { MegaBoard, PanelIcon } = createMegaBoard(React, inner.remote.megaBoard, inner.locale, inner.uiWorkspace);
+            const { MegaModeControl, MegaSessionBadge } = createMegaModeControl(React, inner.remote.megaBoard, inner.locale);
             const t = inner.locale.bind(NS);
             const disposePanel = inner.slots.inject("main", () => inner.slots.register({
               name: "main",
@@ -16811,7 +16881,21 @@ ${t("reconnect")}`)
               id: "mega-mode",
               order: 30
             }, MegaModeControl));
+            const disposeSessionView = inner.slots.inject("conversation.view", () => inner.slots.register({
+              name: "conversation.view",
+              id: "mega",
+              order: 20,
+              label: () => "Mega",
+              locale: NS
+            }, MegaBoard));
+            const disposeBadge = inner.slots.inject("conversation.session.header.utilities", () => inner.slots.register({
+              name: "conversation.session.header.utilities",
+              id: "mega-mode-badge",
+              order: 5
+            }, MegaSessionBadge));
             inner.effect(() => () => {
+              disposeBadge();
+              disposeSessionView();
               disposeMode();
               disposeEntry();
               disposePanel();

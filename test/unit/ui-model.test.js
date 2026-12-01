@@ -4,11 +4,13 @@ import {
   TASK_STATUSES,
   adminActionRequest,
   budgetAlertTasks,
+  bossSessionTarget,
   canAction,
   deliveryArtifacts,
   dependencyViews,
   errorMessage,
   groupTasksByStatus,
+  isMegaSession,
   organizationRows,
   parseAdminForm,
   recentEvents,
@@ -20,6 +22,7 @@ import {
   summarizeTree,
   taskActionRequest,
   taskBudget,
+  treesForSession,
 } from '../../src/ui/model.js'
 
 function makeTask(id, extra = {}) {
@@ -230,4 +233,22 @@ test('value and error formatting preserve structured evidence and reject unsafe 
   assert.equal(safeHttpUrl('javascript:alert(1)'), null)
   assert.equal(safeHttpUrl('file:///tmp/result'), null)
   assert.equal(errorMessage({ message: 'denied', details: { issues: [{ path: ['taskId'] }] } }), 'denied: [\n  {\n    "path": [\n      "taskId"\n    ]\n  }\n]')
+})
+
+test('Session views filter exact Boss IDs and Mega badges use authoritative bindings', () => {
+  const first = makeTree([], { id: 'tree-a', bossSessionId: 'session-a' })
+  const second = makeTree([], { id: 'tree-b', bossSessionId: 'session-b' })
+  const snapshot = {
+    trees: [first, second],
+    bindings: [{ sessionId: 'session-a', executionMode: 'mega' }, { sessionId: 'session-b', executionMode: 'normal' }],
+  }
+  assert.deepEqual(treesForSession(snapshot, 'session-a'), [first])
+  assert.deepEqual(treesForSession(snapshot, 'session-b'), [second])
+  assert.deepEqual(treesForSession(snapshot, 'missing'), [])
+  assert.deepEqual(treesForSession(snapshot, undefined), [])
+  assert.equal(isMegaSession(snapshot, 'session-a'), true)
+  assert.equal(isMegaSession(snapshot, 'session-b'), false)
+  assert.equal(isMegaSession(snapshot, 'missing'), false)
+  assert.equal(bossSessionTarget(first), 'session-a')
+  assert.equal(bossSessionTarget({ id: 'tree-a', executionEntityId: 'child-should-not-open' }), null)
 })

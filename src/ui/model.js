@@ -20,6 +20,20 @@ export function rootTask(tree) {
     ?? null
 }
 
+export function treesForSession(snapshot, sessionId) {
+  if (typeof sessionId !== 'string' || sessionId.length === 0) return []
+  return (snapshot?.trees ?? []).filter(tree => tree.bossSessionId === sessionId)
+}
+
+export function isMegaSession(snapshot, sessionId) {
+  if (typeof sessionId !== 'string' || sessionId.length === 0) return false
+  return (snapshot?.bindings ?? []).some(binding => binding.sessionId === sessionId && binding.executionMode === 'mega')
+}
+
+export function bossSessionTarget(tree) {
+  return typeof tree?.bossSessionId === 'string' && tree.bossSessionId.length > 0 ? tree.bossSessionId : null
+}
+
 export function resolveTree(snapshot, preferredId) {
   const trees = snapshot?.trees ?? []
   return trees.find(tree => tree.id === preferredId) ?? trees[0] ?? null

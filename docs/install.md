@@ -48,7 +48,9 @@ Leaving the switch off preserves ordinary DSH behavior with the selected base Pr
 
 ## Open and use the board
 
-After the Client plugin activates, use the global **Mega 看板 / Mega board** entry in the left panel navigation. It opens the independent `mega` main panel.
+After the Client plugin activates, use the global **Mega 看板 / Mega board** entry in the left panel navigation. It opens the independent `mega` main panel. The global selected-tree `↗` action opens the corresponding Boss Session's Conversation.
+
+Each Session also has a **Mega** view after Trajectory. It shows only the current Boss Session's tree. Under the accepted fallback, ordinary Sessions show an empty/off state; a compact Mega badge appears in the Session utilities only when the authoritative executionMode binding is Mega.
 
 The board provides:
 

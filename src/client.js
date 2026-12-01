@@ -11,7 +11,7 @@ window.__ModuleLoader__.load({
     const React = require('react')
 
     return {
-      inject: ['slots', 'remote', 'layout', 'locale'],
+      inject: ['slots', 'remote', 'layout', 'locale', 'uiWorkspace'],
       async apply(ctx) {
         const contribution = createTypertRemoteInfo(remoteSpec, z)
         const unmount = await ctx.remote.$mount(contribution)
@@ -19,8 +19,8 @@ window.__ModuleLoader__.load({
         // namespace in a child that explicitly injects remote.megaBoard.
         const board = ctx.inject(['remote.megaBoard'], inner => {
           inner.effect(() => ctx.locale.register(NS, dictionaries), 'mega: dictionaries')
-          const { MegaBoard, PanelIcon } = createMegaBoard(React, inner.remote.megaBoard, inner.locale)
-          const { MegaModeControl } = createMegaModeControl(React, inner.remote.megaBoard, inner.locale)
+          const { MegaBoard, PanelIcon } = createMegaBoard(React, inner.remote.megaBoard, inner.locale, inner.uiWorkspace)
+          const { MegaModeControl, MegaSessionBadge } = createMegaModeControl(React, inner.remote.megaBoard, inner.locale)
           const t = inner.locale.bind(NS)
           const disposePanel = inner.slots.inject('main', () => inner.slots.register({
             name: 'main', key: 'mega', locale: NS,
@@ -32,7 +32,15 @@ window.__ModuleLoader__.load({
           const disposeMode = inner.slots.inject('conversation.hero.options', () => inner.slots.register({
             name: 'conversation.hero.options', id: 'mega-mode', order: 30,
           }, MegaModeControl))
+          const disposeSessionView = inner.slots.inject('conversation.view', () => inner.slots.register({
+            name: 'conversation.view', id: 'mega', order: 20, label: () => 'Mega', locale: NS,
+          }, MegaBoard))
+          const disposeBadge = inner.slots.inject('conversation.session.header.utilities', () => inner.slots.register({
+            name: 'conversation.session.header.utilities', id: 'mega-mode-badge', order: 5,
+          }, MegaSessionBadge))
           inner.effect(() => () => {
+            disposeBadge()
+            disposeSessionView()
             disposeMode()
             disposeEntry()
             disposePanel()

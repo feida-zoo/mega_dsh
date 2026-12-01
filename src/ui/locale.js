@@ -148,6 +148,11 @@ export const dictionaries = {
     modeDescription: '与基础 Preset 独立；首轮后锁定',
     modeLocked: '已开始会话不可转换',
     modeFailed: '模式保存失败',
+    sessionNoMega: '未启用 Mega',
+    sessionNoMegaBody: '这是普通会话。新会话可在首轮前独立开启 Mega。',
+    sessionPending: 'Mega 已启用',
+    sessionPendingBody: '等待首个任务；真实组织与状态将在这里显示。',
+    openConversation: '打开主对话',
     emptyColumn: '无任务',
   },
   en: {
@@ -297,6 +302,11 @@ export const dictionaries = {
     modeDescription: 'Independent of the base Preset; locked after the first turn',
     modeLocked: 'Started sessions cannot be converted',
     modeFailed: 'Could not save execution mode',
+    sessionNoMega: 'Mega is off',
+    sessionNoMegaBody: 'This is an ordinary Session. Enable Mega independently before a new Session starts.',
+    sessionPending: 'Mega is on',
+    sessionPendingBody: 'Send the first task to see its real organization and status here.',
+    openConversation: 'Open conversation',
     emptyColumn: 'No tasks',
   },
 }

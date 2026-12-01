@@ -66,6 +66,14 @@ The Web Client mounts the explicit Typert Remote contribution. Host methods are:
 
 The board does not mutate task records locally. Tree selection and expanded details are presentation-only state. All pause/resume/cancel/retry/reassign/add operations go through the same Host scheduler as model tools.
 
+## Session board and navigation
+
+The same `MegaBoard` component is registered as a Session view at `conversation.view` with `id: mega` and `order: 20`, after Chat and Trajectory. When its public props contain `sessionId`, the snapshot is strictly filtered by `tree.bossSessionId === sessionId`; unknown Sessions never fall back to another tree.
+
+The public Slot registry is global, so the accepted fallback allows the Mega Tab on all Sessions. Ordinary Sessions show an explicit off/empty state. A compact badge in `conversation.session.header.utilities` renders only when the authoritative `executionMode` binding is `mega`, including before the first task is created.
+
+The global selected-tree action calls public `ctx.uiWorkspace.openSession()` with `tree.bossSessionId`. It never opens a child execution entity. This opens the Conversation and preserves the Session's existing view selection rather than claiming to force Chat.
+
 ## Sidebar visibility
 
 Native child creation writes `origin: 'subagent'` before Session publication. DSH's Workspace browser excludes that origin from ordinary-sidebar rendering. Mega does not assign the origin itself, apply CSS hiding, or rewrite a display field.

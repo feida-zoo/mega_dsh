@@ -1,4 +1,4 @@
-import { errorMessage } from './model.js'
+import { errorMessage, isMegaSession } from './model.js'
 import { createBoardHooks } from './remote.js'
 import { NS } from './locale.js'
 
@@ -95,7 +95,29 @@ export function createMegaModeControl(React, remote, locale) {
       state.error ? h('span', { className: 'mega-mode-error', role: 'alert', title }, '!') : null)
   }
 
-  return { MegaModeControl }
+  function MegaSessionBadge({ sessionId }) {
+    const subscribe = React.useCallback(callback => locale.subscribe(callback), [locale])
+    const snapshot = React.useCallback(() => locale.getSnapshot(), [locale])
+    React.useSyncExternalStore(subscribe, snapshot, snapshot)
+    const t = React.useMemo(() => locale.bind(NS), [locale])
+    const board = useBoardSnapshot(remote)
+    const mega = isMegaSession(board.snapshot, sessionId)
+    if (!mega) return null
+    return h('span', {
+      className: 'mega-session-badge',
+      title: t('modeMega'),
+      'aria-label': t('modeMega'),
+      'data-mega-session': sessionId,
+    },
+      h('svg', { viewBox: '0 0 16 16', width: 14, height: 14, fill: 'none', 'aria-hidden': true },
+        h('path', { d: 'M8 5v3m0 0-3 3m3-3 3 3', stroke: 'currentColor', strokeWidth: 1.3, strokeLinecap: 'round' }),
+        h('circle', { cx: 8, cy: 3.5, r: 1.7, stroke: 'currentColor', strokeWidth: 1.3 }),
+        h('circle', { cx: 4, cy: 12.5, r: 1.7, stroke: 'currentColor', strokeWidth: 1.3 }),
+        h('circle', { cx: 12, cy: 12.5, r: 1.7, stroke: 'currentColor', strokeWidth: 1.3 })),
+      h('span', null, 'Mega'))
+  }
+
+  return { MegaModeControl, MegaSessionBadge }
 }
 
 const modeStyles = String.raw`
@@ -113,5 +135,7 @@ const modeStyles = String.raw`
 .mega-mode-switch[data-enabled="true"] .mega-mode-track { background: var(--dsw-alias-brand-primary); }
 .mega-mode-switch[data-enabled="true"] .mega-mode-thumb { transform: translateX(10px); }
 .mega-mode-error { display: inline-flex; width: 14px; height: 14px; align-items: center; justify-content: center; margin-left: 3px; border-radius: 50%; color: var(--dsw-alias-bg-base); background: var(--dsw-alias-state-error-primary); font-size: 10px; font-weight: 700; }
+.mega-session-badge { display: inline-flex; align-items: center; gap: 4px; padding: 2px 4px; color: var(--dsw-alias-brand-primary); font-size: 11px; font-weight: 500; line-height: 18px; white-space: nowrap; }
+.mega-session-badge svg { flex: none; }
 @media (prefers-reduced-motion: reduce) { .mega-mode-track, .mega-mode-thumb { transition: none; } }
 `
