@@ -188,6 +188,22 @@ export function dependencyViews(task, tasks = []) {
   return (task?.dependsOn ?? []).map(id => ({ id, task: byId.get(id) ?? null }))
 }
 
+export function displayStatus(task) {
+  if (!task) return 'pending'
+  if (task.paused && !terminal.has(task.status)) return 'paused'
+  if (task.status !== 'pending') return task.status
+  const reason = task.blockedReasons?.find(item => item.type === 'children')?.reason
+  if (reason === 'awaiting_finalize') return 'awaitingFinalize'
+  if (reason === 'children_incomplete' || task.childIds?.length > 0) return 'waitingChildren'
+  return 'pending'
+}
+
+export function actionableBlockedReasons(task) {
+  const reasons = task?.blockedReasons ?? []
+  if (task?.status === 'pending' && reasons.every(reason => reason.type === 'children')) return []
+  return reasons
+}
+
 export function canAction(task, type) {
   if (type === 'start') return true
   if (!task) return false

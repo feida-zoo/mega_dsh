@@ -1,7 +1,9 @@
 import {
   TASK_STATUSES,
+  actionableBlockedReasons,
   budgetAlertTasks,
   dependencyViews,
+  displayStatus,
   groupTasksByStatus,
   organizationRows,
   safeHttpUrl,
@@ -23,8 +25,10 @@ export function createTaskViews(React) {
     }
   }
 
-  function StatusBadge({ status, t }) {
-    return h('span', { className: 'mega-status', 'data-status': status }, t(`status.${status}`))
+  function StatusBadge({ status, task, t }) {
+    const presentation = task ? displayStatus(task) : status
+    const tone = ['waitingChildren', 'awaitingFinalize', 'paused'].includes(presentation) ? 'pending' : presentation
+    return h('span', { className: 'mega-status', 'data-status': tone }, t(`status.${presentation}`))
   }
 
   function ValuePre({ value }) {
@@ -72,6 +76,7 @@ export function createTaskViews(React) {
   function TaskCard({ task, tasks, selected, onSelect, t }) {
     const budget = taskBudget(task)
     const budgetAlert = ['warning', 'exhausted', 'exceeded'].includes(budget.state)
+    const blockedReasons = actionableBlockedReasons(task)
     return h('article', { className: 'mega-task-card', 'data-selected': selected ? 'true' : 'false' },
       h('button', {
         type: 'button',
@@ -82,7 +87,7 @@ export function createTaskViews(React) {
       },
         h('span', { className: 'mega-task-topline' },
           h('span', { className: 'mega-role' }, t(`role.${task.role}`)),
-          h(StatusBadge, { status: task.status, t })),
+          h(StatusBadge, { task, t })),
         h('span', { className: 'mega-task-title' }, task.objective)),
       h('div', { className: 'mega-task-meta' },
         h('span', null, `${t('assignee')}: ${task.assigneeId ?? t('unassigned')}`),
@@ -92,9 +97,9 @@ export function createTaskViews(React) {
       h(BudgetLine, { task, t, compact: true }),
       task.progress ? h('p', { className: 'mega-task-progress' }, `${t('progress')}: ${task.progress}`) : null,
       h(DependencyChips, { task, tasks, t }),
-      task.blockedReasons?.length || task.error || budgetAlert
+      blockedReasons.length || task.error || budgetAlert
         ? h('div', { className: 'mega-task-flags' },
-            task.blockedReasons?.length ? h('span', { className: 'mega-flag' }, t('blockedReasons')) : null,
+            blockedReasons.length ? h('span', { className: 'mega-flag' }, t('blockedReasons')) : null,
             task.error ? h('span', { className: 'mega-flag', 'data-tone': 'error' }, task.error.code ?? t('error')) : null,
             budgetAlert ? h('span', { className: 'mega-flag' }, t('budgetWarning')) : null)
         : null)
@@ -148,7 +153,7 @@ export function createTaskViews(React) {
           },
             h('span', { className: 'mega-task-topline' },
               h('span', { className: 'mega-role' }, t(`role.${task.role}`)),
-              h(StatusBadge, { status: task.status, t })),
+              h(StatusBadge, { task, t })),
             h('span', { className: 'mega-org-objective' }, task.objective),
             cyclic || orphan
               ? h('span', { className: 'mega-org-warning' }, cyclic ? t('cyclicReference') : t('orphanTask'))

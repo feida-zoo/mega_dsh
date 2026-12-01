@@ -53,19 +53,19 @@ test('adoptRootBoss is a non-executing Boss0/Admin1/Worker2 container and finali
   await scheduler.start();
   assert.deepEqual(executor.starts.map((start) => start.taskId).sort(), ['admin', 'worker']);
   assert.equal(executor.starts.some((start) => start.taskId === 'boss'), false);
-  assert.equal((await scheduler.getTask('boss')).status, 'blocked');
+  assert.equal((await scheduler.getTask('boss')).status, 'pending');
 
   executor.complete('admin', { summary: 'admin own result', data: null });
   await scheduler.pump();
-  assert.equal((await scheduler.getTask('admin')).status, 'blocked');
+  assert.equal((await scheduler.getTask('admin')).status, 'pending');
   executor.complete('worker', { summary: 'worker result', data: { value: 1 } });
   await scheduler.whenIdle();
 
-  // The completed child releases the parent's block through strict automatic
-  // reconciliation; the adopted Boss still requires aggregate finalization.
+  // The completed child releases the parent's pending wait through strict
+  // automatic reconciliation; the adopted Boss still requires finalization.
   assert.equal((await scheduler.getTask('admin')).status, 'succeeded');
   const waitingBoss = await scheduler.getTask('boss');
-  assert.equal(waitingBoss.status, 'blocked');
+  assert.equal(waitingBoss.status, 'pending');
   assert.equal(waitingBoss.blockedReasons[0].reason, 'awaiting_finalize');
   const finalized = await scheduler.finalize('boss');
   assert.equal(finalized.status, 'succeeded');

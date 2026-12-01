@@ -248,7 +248,7 @@ test('strict finalize never wraps a failed or cancelled descendant as success', 
 
   executor.complete('root', { summary: 'own work done', data: null });
   await scheduler.pump();
-  assert.equal((await scheduler.getTask('root')).status, 'blocked');
+  assert.equal((await scheduler.getTask('root')).status, 'pending');
   executor.complete('ok', { summary: 'ok', data: null });
   executor.fail('bad', Object.assign(new Error('failed'), { retryable: false }));
   await scheduler.whenIdle();
@@ -268,7 +268,7 @@ test('finalize requires complete descendants and only aggregates all-success tre
   await scheduler.pump();
 
   await assert.rejects(scheduler.finalize('root'), (error) => error.code === 'descendants_incomplete');
-  assert.equal((await scheduler.getTask('root')).status, 'blocked');
+  assert.equal((await scheduler.getTask('root')).status, 'pending');
   executor.complete('child', { summary: 'child complete', data: 1 });
   await scheduler.whenIdle();
 

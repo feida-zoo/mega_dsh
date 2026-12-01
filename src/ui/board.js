@@ -84,7 +84,7 @@ export function createMegaBoard(React, remote, locale, navigation = null) {
       },
         h('span', { className: 'mega-tree-choice-title', title: candidate.title }, candidate.title),
         h('span', { className: 'mega-tree-choice-meta' },
-          h(StatusBadge, { status: candidate.status, t }),
+          h(StatusBadge, { task: rootTask(candidate), t }),
           h('span', null, `${t('taskCount')} ${candidate.tasks.length}`),
           h('span', null, `${t('failedCount')} ${candidate.failed}`),
           h('span', null, `${t('blockedCount')} ${candidate.blocked}`))))))
@@ -196,7 +196,7 @@ export function createMegaBoard(React, remote, locale, navigation = null) {
                     h('span', null, `${t('rootTask')}: ${tree.rootTaskId}`),
                     h('span', null, `${t('bossSession')}: ${tree.bossSessionId}`))),
                 h('div', { className: 'mega-panel-tools' },
-                  h(StatusBadge, { status: tree.status, t }),
+                  h(StatusBadge, { task: root, t }),
                   !sessionScoped && navigation
                     ? h('button', {
                       type: 'button', className: 'mega-button mega-icon-button',

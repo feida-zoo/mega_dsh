@@ -56,6 +56,10 @@ The Host service owns one scheduler across all trees:
 - Running work found after restart is marked interrupted. Native Activations are process-local and are never shown as still running without a live handle.
 - Accepted-but-unlogged native input and unknown external side effects are not assumed replayable. They require explicit review/retry rather than blind exactly-once claims.
 
+## Nonblocking aggregation
+
+Normal descendant progress is **pending**, not blocked. Containers present “waiting for children” while descendants run and “ready to aggregate” after they succeed. `blocked` is reserved for actionable causes such as failed dependencies. The root Session remains interactive: a native integration test submits a second user message while a Worker is held running and receives a fresh Boss response. Child completion events drive later aggregation; there is no polling loop that occupies the root Session.
+
 ## Board consistency
 
 The Web Client mounts the explicit Typert Remote contribution. Host methods are:

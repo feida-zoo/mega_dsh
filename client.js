@@ -14914,6 +14914,20 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
     const byId = new Map(tasks.map((candidate) => [candidate.id, candidate]));
     return (task?.dependsOn ?? []).map((id) => ({ id, task: byId.get(id) ?? null }));
   }
+  function displayStatus(task) {
+    if (!task) return "pending";
+    if (task.paused && !terminal.has(task.status)) return "paused";
+    if (task.status !== "pending") return task.status;
+    const reason = task.blockedReasons?.find((item) => item.type === "children")?.reason;
+    if (reason === "awaiting_finalize") return "awaitingFinalize";
+    if (reason === "children_incomplete" || task.childIds?.length > 0) return "waitingChildren";
+    return "pending";
+  }
+  function actionableBlockedReasons(task) {
+    const reasons = task?.blockedReasons ?? [];
+    if (task?.status === "pending" && reasons.every((reason) => reason.type === "children")) return [];
+    return reasons;
+  }
   function canAction(task, type) {
     if (type === "start") return true;
     if (!task) return false;
@@ -15166,8 +15180,10 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
         return date5.toLocaleString();
       }
     }
-    function StatusBadge({ status, t }) {
-      return h("span", { className: "mega-status", "data-status": status }, t(`status.${status}`));
+    function StatusBadge({ status, task, t }) {
+      const presentation = task ? displayStatus(task) : status;
+      const tone = ["waitingChildren", "awaitingFinalize", "paused"].includes(presentation) ? "pending" : presentation;
+      return h("span", { className: "mega-status", "data-status": tone }, t(`status.${presentation}`));
     }
     function ValuePre({ value }) {
       return h("pre", null, stringifyValue(value));
@@ -15217,6 +15233,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
     function TaskCard({ task, tasks, selected, onSelect, t }) {
       const budget = taskBudget(task);
       const budgetAlert = ["warning", "exhausted", "exceeded"].includes(budget.state);
+      const blockedReasons = actionableBlockedReasons(task);
       return h(
         "article",
         { className: "mega-task-card", "data-selected": selected ? "true" : "false" },
@@ -15233,7 +15250,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
             "span",
             { className: "mega-task-topline" },
             h("span", { className: "mega-role" }, t(`role.${task.role}`)),
-            h(StatusBadge, { status: task.status, t })
+            h(StatusBadge, { task, t })
           ),
           h("span", { className: "mega-task-title" }, task.objective)
         ),
@@ -15251,10 +15268,10 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
         h(BudgetLine, { task, t, compact: true }),
         task.progress ? h("p", { className: "mega-task-progress" }, `${t("progress")}: ${task.progress}`) : null,
         h(DependencyChips, { task, tasks, t }),
-        task.blockedReasons?.length || task.error || budgetAlert ? h(
+        blockedReasons.length || task.error || budgetAlert ? h(
           "div",
           { className: "mega-task-flags" },
-          task.blockedReasons?.length ? h("span", { className: "mega-flag" }, t("blockedReasons")) : null,
+          blockedReasons.length ? h("span", { className: "mega-flag" }, t("blockedReasons")) : null,
           task.error ? h("span", { className: "mega-flag", "data-tone": "error" }, task.error.code ?? t("error")) : null,
           budgetAlert ? h("span", { className: "mega-flag" }, t("budgetWarning")) : null
         ) : null
@@ -15331,7 +15348,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
                 "span",
                 { className: "mega-task-topline" },
                 h("span", { className: "mega-role" }, t(`role.${task.role}`)),
-                h(StatusBadge, { status: task.status, t })
+                h(StatusBadge, { task, t })
               ),
               h("span", { className: "mega-org-objective" }, task.objective),
               cyclic || orphan ? h("span", { className: "mega-org-warning" }, cyclic ? t("cyclicReference") : t("orphanTask")) : null,
@@ -15666,6 +15683,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
     }
     function TaskDetails({ task, tree, t, locale, run, pending }) {
       const result = task.result;
+      const blockedReasons = actionableBlockedReasons(task);
       return h(
         React.Fragment,
         null,
@@ -15678,7 +15696,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
             h("h2", null, task.objective),
             h("p", { className: "mega-detail-id" }, `${t(`role.${task.role}`)} \xB7 ${task.id}`)
           ),
-          h(StatusBadge, { status: task.status, t })
+          h(StatusBadge, { task, t })
         ),
         h(
           "div",
@@ -15739,7 +15757,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
             h(DependencyChips, { task, tasks: tree.tasks, t })
           ),
           h(DetailSection, { title: t("budget"), wide: true }, h(BudgetLine, { task, t })),
-          task.blockedReasons?.length ? h(DetailSection, { title: t("blockedReasons"), wide: true }, h(ValuePre, { value: task.blockedReasons })) : null,
+          blockedReasons.length ? h(DetailSection, { title: t("blockedReasons"), wide: true }, h(ValuePre, { value: blockedReasons })) : null,
           task.error ? h(DetailSection, { title: t("error"), wide: true }, h(ValuePre, { value: task.error })) : null,
           h(
             DetailSection,
@@ -15783,7 +15801,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
             h("h2", null, t("finalDelivery")),
             h("p", { className: "mega-detail-id" }, tree.title)
           ),
-          h(StatusBadge, { status: tree.status, t })
+          h(StatusBadge, { task: root, t })
         ),
         h("p", { className: "mega-form-help" }, t("deliveryIntro")),
         h(
@@ -15860,6 +15878,9 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
       noTask: "\u8BF7\u9009\u62E9\u4EFB\u52A1",
       noTaskBody: "\u4ECE\u7EC4\u7EC7\u6811\u6216\u770B\u677F\u4E2D\u9009\u62E9\u4E00\u9879\uFF0C\u67E5\u770B\u771F\u5B9E\u76EE\u6807\u3001\u6267\u884C\u4E0E\u4E8B\u4EF6\u3002",
       "status.pending": "\u7B49\u5F85\u4E2D",
+      "status.waitingChildren": "\u7B49\u5F85\u5B50\u4EFB\u52A1",
+      "status.awaitingFinalize": "\u5F85\u6C47\u603B",
+      "status.paused": "\u5DF2\u6682\u505C",
       "status.ready": "\u5C31\u7EEA",
       "status.running": "\u8FD0\u884C\u4E2D",
       "status.blocked": "\u5DF2\u963B\u585E",
@@ -16015,6 +16036,9 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
       noTask: "Select a task",
       noTaskBody: "Choose an item in the organization tree or board to inspect its real objective, execution, and events.",
       "status.pending": "Pending",
+      "status.waitingChildren": "Waiting for children",
+      "status.awaitingFinalize": "Ready to aggregate",
+      "status.paused": "Paused",
       "status.ready": "Ready",
       "status.running": "Running",
       "status.blocked": "Blocked",
@@ -16450,7 +16474,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
           h(
             "span",
             { className: "mega-tree-choice-meta" },
-            h(StatusBadge, { status: candidate.status, t }),
+            h(StatusBadge, { task: rootTask(candidate), t }),
             h("span", null, `${t("taskCount")} ${candidate.tasks.length}`),
             h("span", null, `${t("failedCount")} ${candidate.failed}`),
             h("span", null, `${t("blockedCount")} ${candidate.blocked}`)
@@ -16572,7 +16596,7 @@ ${t("reconnect")}`)
               h(
                 "div",
                 { className: "mega-panel-tools" },
-                h(StatusBadge, { status: tree.status, t }),
+                h(StatusBadge, { task: root, t }),
                 !sessionScoped && navigation ? h("button", {
                   type: "button",
                   className: "mega-button mega-icon-button",

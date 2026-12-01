@@ -36,13 +36,13 @@ test('a failed descendant cannot terminate a parent while another descendant sti
   ], { commandId: 'create-children' })
   await Promise.all(children.map(task => executor.waitForStart(task.id)))
   executor.complete(parent.id, { summary: 'Own execution completed', data: {}, artifacts: [] })
-  await waitFor(scheduler, parent.id, task => task.status === 'blocked')
+  await waitFor(scheduler, parent.id, task => task.status === 'pending')
 
   const error = new Error('Explicit failure')
   error.retryable = false
   executor.fail('child-failed', error)
   await waitFor(scheduler, 'child-failed', task => task.status === 'failed')
-  assert.equal((await scheduler.getTask(parent.id)).status, 'blocked')
+  assert.equal((await scheduler.getTask(parent.id)).status, 'pending')
   assert.equal((await scheduler.getTask('child-running')).status, 'running')
   await assert.rejects(
     () => scheduler.finalize(parent.id, { summary: 'Must not settle yet', data: {}, artifacts: [] }, { commandId: 'early-finalize' }),

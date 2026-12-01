@@ -535,7 +535,7 @@ export class Scheduler {
       // A parent whose own execution has completed waits for descendants. Each
       // child settlement re-enters this path: all success releases the block;
       // any failure makes the parent strictly failed, never falsely succeeded.
-      if (!task.paused && task.status === 'blocked' && task.result?.ok && task.childIds.length > 0
+      if (!task.paused && ['pending', 'blocked'].includes(task.status) && task.result?.ok && task.childIds.length > 0
         && task.blockedReasons.some((reason) => reason.type === 'children')) {
         const descendants = this.#descendants(task.id, byId).filter((item) => item.id !== task.id);
         const failed = descendants.filter((item) => item.status === 'failed' || item.status === 'cancelled');
@@ -576,8 +576,9 @@ export class Scheduler {
         status = 'pending';
       } else if (task.container) {
         // Containers are aggregation-only nodes, especially the adopted root
-        // Boss. They may become blocked/finalized but never executor-ready.
-        status = task.childIds.length > 0 ? 'blocked' : 'pending';
+        // Boss. Normal descendant progress is pending work, not an actionable
+        // block. Only failed dependencies or terminal descendants can block/fail.
+        status = 'pending';
         if (task.childIds.length > 0) {
           const descendants = this.#descendants(task.id, byId).filter((item) => item.id !== task.id);
           const waiting = descendants.filter((item) => item.status !== 'succeeded');
@@ -831,7 +832,11 @@ export class Scheduler {
     const failedChildren = descendants.filter((item) => item.status === 'failed' || item.status === 'cancelled');
     const waitingChildren = descendants.filter((item) => item.status !== 'succeeded');
     const from = task.status;
-    if (failedChildren.length > 0) {
+    const unsettledChildren = descendants.filter((item) => !TERMINAL.has(item.status));
+    if (unsettledChildren.length > 0) {
+      task.status = 'pending';
+      task.blockedReasons = [{ type: 'children', taskIds: waitingChildren.map((item) => item.id), reason: 'children_incomplete' }];
+    } else if (failedChildren.length > 0) {
       task.status = 'failed';
       task.finishedAt = this.#now();
       task.error = {
@@ -840,9 +845,6 @@ export class Scheduler {
         retryable: false,
         details: { taskIds: failedChildren.map((item) => item.id) },
       };
-    } else if (waitingChildren.length > 0) {
-      task.status = 'blocked';
-      task.blockedReasons = [{ type: 'children', taskIds: waitingChildren.map((item) => item.id) }];
     } else {
       task.status = 'succeeded';
       task.blockedReasons = [];

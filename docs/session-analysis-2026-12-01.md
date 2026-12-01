@@ -94,8 +94,8 @@ A real native integration test replaced a running Admin, re-dispatched its faile
 
 Final local results:
 
-- **48 unit tests, 0 failures**.
-- **14 isolated native integration tests, 0 failures**, including native supervision-source classification and Worker re-dispatch under a replacement Admin.
+- **49 unit tests, 0 failures**.
+- **15 isolated native integration tests, 0 failures**, including Boss interactivity while descendants run, native supervision-source classification and Worker re-dispatch under a replacement Admin.
 - Coverage includes cross-fiber access, ordinary-mode isolation, first-turn lock, native Boss→Admin→Worker execution, real parallel Workers, explicit result errors, terminal consistency, retries, timeout, cancellation, restart recovery, Host Remote and Client mounting.
 
 These tests do not prove that the already-running old Host module has been replaced, and do not replace the required real-browser visual/interaction pass. No screenshot or real-model success claim is made.

@@ -2,12 +2,14 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
   TASK_STATUSES,
+  actionableBlockedReasons,
   adminActionRequest,
   budgetAlertTasks,
   bossSessionTarget,
   canAction,
   deliveryArtifacts,
   dependencyViews,
+  displayStatus,
   errorMessage,
   filterArchivedTrees,
   groupTasksByStatus,
@@ -264,4 +266,20 @@ test('archived Boss trees leave the global board and recover without deleting ta
   assert.equal(filtered.bindings, snapshot.bindings)
   assert.deepEqual(filterArchivedTrees(snapshot, []).trees, [archived, active])
   assert.equal(filterArchivedTrees(null, ['session-a']), null)
+})
+
+test('normal child progress is pending, while only actionable causes remain blocked', () => {
+  const waiting = makeTask('root', {
+    status: 'pending', childIds: ['child'],
+    blockedReasons: [{ type: 'children', reason: 'children_incomplete', taskIds: ['child'] }],
+  })
+  assert.equal(displayStatus(waiting), 'waitingChildren')
+  assert.deepEqual(actionableBlockedReasons(waiting), [])
+  assert.equal(displayStatus({ ...waiting, blockedReasons: [{ type: 'children', reason: 'awaiting_finalize' }] }), 'awaitingFinalize')
+  assert.equal(displayStatus({ ...waiting, paused: true }), 'paused')
+  const dependencyFailure = makeTask('dependent', {
+    status: 'blocked', blockedReasons: [{ type: 'dependencies', reason: 'dependency_failed' }],
+  })
+  assert.equal(displayStatus(dependencyFailure), 'blocked')
+  assert.equal(actionableBlockedReasons(dependencyFailure).length, 1)
 })

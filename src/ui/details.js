@@ -1,5 +1,6 @@
 import {
   adminActionRequest,
+  actionableBlockedReasons,
   canAction,
   deliveryArtifacts,
   parseAdminForm,
@@ -237,12 +238,13 @@ export function createDetailViews(React, views) {
 
   function TaskDetails({ task, tree, t, locale, run, pending }) {
     const result = task.result
+    const blockedReasons = actionableBlockedReasons(task)
     return h(React.Fragment, null,
       h('div', { className: 'mega-detail-header' },
         h('div', { className: 'mega-detail-title' },
           h('h2', null, task.objective),
           h('p', { className: 'mega-detail-id' }, `${t(`role.${task.role}`)} · ${task.id}`)),
-        h(StatusBadge, { status: task.status, t })),
+        h(StatusBadge, { task, t })),
       h('div', { className: 'mega-detail-grid' },
         h(DetailSection, { title: t('objective'), wide: true },
           h('p', { className: 'mega-value' }, task.objective)),
@@ -287,8 +289,8 @@ export function createDetailViews(React, views) {
         h(DetailSection, { title: t('dependsOn'), wide: true },
           h(DependencyChips, { task, tasks: tree.tasks, t })),
         h(DetailSection, { title: t('budget'), wide: true }, h(BudgetLine, { task, t })),
-        task.blockedReasons?.length
-          ? h(DetailSection, { title: t('blockedReasons'), wide: true }, h(ValuePre, { value: task.blockedReasons }))
+        blockedReasons.length
+          ? h(DetailSection, { title: t('blockedReasons'), wide: true }, h(ValuePre, { value: blockedReasons }))
           : null,
         task.error
           ? h(DetailSection, { title: t('error'), wide: true }, h(ValuePre, { value: task.error }))
@@ -325,7 +327,7 @@ export function createDetailViews(React, views) {
         h('div', { className: 'mega-detail-title' },
           h('h2', null, t('finalDelivery')),
           h('p', { className: 'mega-detail-id' }, tree.title)),
-        h(StatusBadge, { status: tree.status, t })),
+        h(StatusBadge, { task: root, t })),
       h('p', { className: 'mega-form-help' }, t('deliveryIntro')),
       h('div', { className: 'mega-detail-grid' },
         h(DetailSection, { title: t('result'), wide: true },
