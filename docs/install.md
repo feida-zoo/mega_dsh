@@ -52,6 +52,8 @@ After the Client plugin activates, use the global **Mega 看板 / Mega board** e
 
 Each Session also has a **Mega** view after Trajectory. It shows only the current Boss Session's tree. Under the accepted fallback, ordinary Sessions show an empty/off state; a compact Mega badge appears in the Session utilities only when the authoritative executionMode binding is Mega.
 
+The global header has no routine “start scheduler” button. **恢复调度 / Resume interrupted work** appears only when startup found interrupted executions. Successfully starting the recovery scan clears that one-shot prompt; paused tasks continue through their ordinary Resume action.
+
 The board provides:
 
 - multiple Boss/root task trees;

@@ -436,6 +436,10 @@ export class MegaService extends TypertRemoteService {
         break
       case 'start':
         value = await this.scheduler.start()
+        // Recovery remains auditable in task events; clear the one-shot action
+        // prompt only after the scheduler accepted the recovery scan.
+        this.interruptedOnStart = []
+        this.recoveredBatches = []
         break
       case 'add_task': {
         const parent = await this.scheduler.getTask(request.parentId)

@@ -15820,6 +15820,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
       reconnect: "\u6B63\u5728\u91CD\u8FDE\u5E76\u91CD\u65B0\u8BFB\u53D6\u5FEB\u7167",
       refresh: "\u5237\u65B0\u5FEB\u7167",
       startScheduler: "\u542F\u52A8\u8C03\u5EA6",
+      resumeScheduler: "\u6062\u590D\u8C03\u5EA6",
       capabilities: "\u8FD0\u884C\u80FD\u529B",
       dynamicOrganization: "\u52A8\u6001\u7EC4\u7EC7",
       nativeSubagents: "\u539F\u751F Subagent",
@@ -15974,6 +15975,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
       reconnect: "Reconnecting and rereading the snapshot",
       refresh: "Refresh snapshot",
       startScheduler: "Start scheduler",
+      resumeScheduler: "Resume interrupted work",
       capabilities: "Runtime capabilities",
       dynamicOrganization: "Dynamic organization",
       nativeSubagents: "Native Subagents",
@@ -16368,6 +16370,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
     }
     function Header({ t, board, action }) {
       const capabilities = board.snapshot?.capabilities;
+      const needsRecovery = (board.snapshot?.recovery?.interrupted?.length ?? 0) > 0;
       return h(
         React.Fragment,
         null,
@@ -16384,7 +16387,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
             "div",
             { className: "mega-header-actions" },
             h("button", { type: "button", className: "mega-button", onClick: board.reload }, t("refresh")),
-            h("button", {
+            needsRecovery ? h("button", {
               type: "button",
               className: "mega-button",
               "data-variant": "primary",
@@ -16393,7 +16396,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
                 type: "start",
                 commandId: globalThis.crypto.randomUUID()
               }))
-            }, action.pending === "start" ? t("actionPending") : t("startScheduler"))
+            }, action.pending === "start" ? t("actionPending") : t("resumeScheduler")) : null
           )
         ),
         h(

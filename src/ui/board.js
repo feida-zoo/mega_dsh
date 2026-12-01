@@ -38,6 +38,7 @@ export function createMegaBoard(React, remote, locale, navigation = null) {
 
   function Header({ t, board, action }) {
     const capabilities = board.snapshot?.capabilities
+    const needsRecovery = (board.snapshot?.recovery?.interrupted?.length ?? 0) > 0
     return h(React.Fragment, null,
       h('header', { className: 'mega-header' },
         h('div', { className: 'mega-header-copy' },
@@ -45,7 +46,7 @@ export function createMegaBoard(React, remote, locale, navigation = null) {
           h('p', { className: 'mega-subtitle' }, t('subtitle'))),
         h('div', { className: 'mega-header-actions' },
           h('button', { type: 'button', className: 'mega-button', onClick: board.reload }, t('refresh')),
-          h('button', {
+          needsRecovery ? h('button', {
             type: 'button',
             className: 'mega-button',
             'data-variant': 'primary',
@@ -54,7 +55,7 @@ export function createMegaBoard(React, remote, locale, navigation = null) {
               type: 'start',
               commandId: globalThis.crypto.randomUUID(),
             })),
-          }, action.pending === 'start' ? t('actionPending') : t('startScheduler')))),
+          }, action.pending === 'start' ? t('actionPending') : t('resumeScheduler')) : null)),
       h('div', { className: 'mega-connection' },
         h('span', { className: 'mega-connection-group' },
           h('span', { className: 'mega-live-dot', 'data-connected': board.connected ? 'true' : 'false', 'aria-hidden': true }),
