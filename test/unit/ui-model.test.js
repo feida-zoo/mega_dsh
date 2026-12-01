@@ -5,6 +5,7 @@ import {
   actionableBlockedReasons,
   adminActionRequest,
   budgetAlertTasks,
+  budgetOverrideRequest,
   bossSessionTarget,
   canAction,
   deliveryArtifacts,
@@ -16,6 +17,7 @@ import {
   isMegaSession,
   organizationRows,
   parseAdminForm,
+  parseBudgetInput,
   recentEvents,
   resolveTask,
   resolveTree,
@@ -126,13 +128,52 @@ test('budget projections distinguish warning, exhausted, exceeded, and unbounded
 
   const warning = makeTask('warning', { budget: { used: 90, reserved: 5, limit: 100, unit: 'tokens' } })
   const reason = makeTask('reason', { blockedReasons: [{ type: 'budget' }] })
-  const tree = makeTree([warning, reason])
+  const tree = makeTree([warning, reason], { budgetLimit: 100, budgetSource: 'override' })
   const summary = summarizeTree(tree)
   assert.equal(summary.used, 90)
   assert.equal(summary.reserved, 5)
   assert.equal(summary.limit, 100)
+  assert.equal(summary.budgetSource, 'override')
   assert.equal(summary.budgetAlerts, 1)
   assert.deepEqual(budgetAlertTasks(tree.tasks).map(task => task.id), ['warning', 'reason'])
+})
+
+test('tree summaries use the effective tree limit and source rather than summing task limits', () => {
+  const root = makeTask('root', { budget: { used: 10, reserved: 2, limit: 100 } })
+  const child = makeTask('child', { parentId: 'root', budget: { used: 20, reserved: 3, limit: 200 } })
+  const summary = summarizeTree(makeTree([root, child], { budgetLimit: 50, budgetSource: 'default' }))
+  assert.equal(summary.used, 30)
+  assert.equal(summary.reserved, 5)
+  assert.equal(summary.limit, 50)
+  assert.equal(summary.budgetSource, 'default')
+
+  const unlimited = summarizeTree(makeTree([root, child], { budgetLimit: null, budgetSource: 'override' }))
+  assert.equal(unlimited.limit, null)
+  assert.equal(unlimited.budgetSource, 'override')
+})
+
+test('budget input accepts empty unlimited values and positive safe integers only', () => {
+  for (const value of ['', '   ', null, undefined]) {
+    assert.deepEqual(parseBudgetInput(value), { ok: true, value: null })
+  }
+  for (const [input, value] of [['1', 1], [' 42 ', 42], [99, 99], [Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER]]) {
+    assert.deepEqual(parseBudgetInput(input), { ok: true, value })
+  }
+  for (const input of ['0', 0, '-1', -1, '1.5', 1.5, '1e3', 'abc', NaN, Infinity, Number.MAX_SAFE_INTEGER + 1, true, {}]) {
+    assert.deepEqual(parseBudgetInput(input), { ok: false, error: 'invalid_budget' })
+  }
+})
+
+test('budget override requests distinguish inheritance, custom limits, and explicit unlimited', () => {
+  assert.deepEqual(budgetOverrideRequest({ commandId: 'clear', sessionId: 'boss', mode: 'inherit', limit: 100 }), {
+    type: 'clear_tree_budget', commandId: 'clear', sessionId: 'boss',
+  })
+  assert.deepEqual(budgetOverrideRequest({ commandId: 'custom', sessionId: 'boss', mode: 'custom', limit: 100 }), {
+    type: 'set_tree_budget', commandId: 'custom', sessionId: 'boss', limit: 100,
+  })
+  assert.deepEqual(budgetOverrideRequest({ commandId: 'unlimited', sessionId: 'boss', mode: 'unlimited', limit: 100 }), {
+    type: 'set_tree_budget', commandId: 'unlimited', sessionId: 'boss', limit: null,
+  })
 })
 
 test('dependency views retain authoritative statuses and missing dependencies', () => {

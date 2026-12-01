@@ -149,18 +149,12 @@ export function summarizeTree(tree) {
   const counts = Object.fromEntries(TASK_STATUSES.map(status => [status, 0]))
   let calculatedUsed = 0
   let reserved = 0
-  let limit = 0
-  let hasLimit = false
   let budgetAlerts = 0
   for (const task of tasks) {
     if (task.status in counts) counts[task.status] += 1
     const budget = taskBudget(task)
     calculatedUsed += budget.used
     reserved += budget.reserved
-    if (budget.limit !== null) {
-      limit += budget.limit
-      hasLimit = true
-    }
     if (['warning', 'exhausted', 'exceeded'].includes(budget.state)) budgetAlerts += 1
   }
   return {
@@ -168,10 +162,39 @@ export function summarizeTree(tree) {
     total: tasks.length,
     used: finite(tree?.budget) ? tree.budget : calculatedUsed,
     reserved,
-    limit: hasLimit ? limit : null,
+    limit: finite(tree?.budgetLimit) && tree.budgetLimit >= 0 ? tree.budgetLimit : null,
+    budgetSource: tree?.budgetSource === 'override' ? 'override' : 'default',
     budgetAlerts,
     failed: tree?.failed ?? counts.failed,
     blocked: tree?.blocked ?? counts.blocked,
+  }
+}
+
+/** Empty (or null) means unlimited; configured budgets are positive safe integers. */
+export function parseBudgetInput(input) {
+  if (input === null || input === undefined) return { ok: true, value: null }
+  if (typeof input === 'string') {
+    const value = input.trim()
+    if (!value) return { ok: true, value: null }
+    if (!/^\d+$/.test(value)) return { ok: false, error: 'invalid_budget' }
+    const parsed = Number(value)
+    return Number.isSafeInteger(parsed) && parsed > 0
+      ? { ok: true, value: parsed }
+      : { ok: false, error: 'invalid_budget' }
+  }
+  return typeof input === 'number' && Number.isSafeInteger(input) && input > 0
+    ? { ok: true, value: input }
+    : { ok: false, error: 'invalid_budget' }
+}
+
+/** An absent override inherits the default; an override may explicitly be unlimited. */
+export function budgetOverrideRequest({ commandId, sessionId, mode, limit = null }) {
+  if (mode === 'inherit') return { type: 'clear_tree_budget', commandId, sessionId }
+  return {
+    type: 'set_tree_budget',
+    commandId,
+    sessionId,
+    limit: mode === 'unlimited' ? null : limit,
   }
 }
 

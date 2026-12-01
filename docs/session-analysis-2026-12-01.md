@@ -90,12 +90,16 @@ The adapter now resolves the parent task's latest native execution rather than p
 
 A real native integration test replaced a running Admin, re-dispatched its failed Worker, and verified that the new Worker's durable `parentSession` equals the new Admin ID. No automatic retry was applied to the user's historical tree. After applying the fix, that old tree settled as `descendant_failed`: both Admins had exhausted their three attempts after timeouts, and all Workers retained explicit failure records. There is no active execution; use a fresh Mega Session for clean acceptance.
 
+### Per-tree budgets and live Mega settings
+
+The original global lifetime token cap caused the three Admin failures: actual usage crossed 500,000, while one later admission saw `used=2293238` against that same global cap. The replacement design accounts usage per Boss `sessionId`, defaults to no budget limit, and stores a default tree budget plus per-tree overrides in the existing storageDomain. The global panel is now Mega settings with Board and Budget settings tabs. Hot changes affect admission and settlement immediately, do not forcibly interrupt active model calls, and do not silently retry failed tasks.
+
 ## Regression evidence
 
 Final local results:
 
-- **49 unit tests, 0 failures**.
-- **15 isolated native integration tests, 0 failures**, including Boss interactivity while descendants run, native supervision-source classification and Worker re-dispatch under a replacement Admin.
+- **55 unit tests, 0 failures**.
+- **16 isolated native integration tests, 0 failures**, including isolated hot tree budgets, persisted settings, Boss interactivity while descendants run, native supervision-source classification and Worker re-dispatch under a replacement Admin.
 - Coverage includes cross-fiber access, ordinary-mode isolation, first-turn lock, native Boss→Admin→Worker execution, real parallel Workers, explicit result errors, terminal consistency, retries, timeout, cancellation, restart recovery, Host Remote and Client mounting.
 
 These tests do not prove that the already-running old Host module has been replaced, and do not replace the required real-browser visual/interaction pass. No screenshot or real-model success claim is made.

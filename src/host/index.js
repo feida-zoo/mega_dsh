@@ -12,7 +12,6 @@ export const Config = z.object({
   maxConcurrent: z.number().default(4),
   maxAttempts: z.number().default(3),
   taskTimeoutMs: z.number().default(120000),
-  tokenBudget: z.number().default(500000),
   allowNestedAdmins: z.boolean().default(false),
 })
 

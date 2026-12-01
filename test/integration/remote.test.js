@@ -56,6 +56,30 @@ test('strict Host Remote invokes actions and streams authoritative snapshots', {
   }), error => error.code === 'gateway/input-invalid')
 })
 
+test('budget defaults and per-tree overrides are idempotent and survive restart', { timeout: 15000 }, async t => {
+  const { ctx, service, boss, root: storageRoot } = await createMegaRuntime(t, new OrganizationAdapter())
+  await service.ensureBoss(boss, 'Budget settings persistence')
+  assert.equal(service.currentSnapshot().settings.defaultBudget, null)
+  await assert.rejects(() => service.action({ type: 'set_default_budget', commandId: 'invalid-zero', limit: 0 }, t.signal), /positive/)
+  await service.action({ type: 'set_default_budget', commandId: 'default-100k', limit: 100000 }, t.signal)
+  assert.equal(service.currentSnapshot().trees[0].budgetLimit, 100000)
+  assert.equal(service.currentSnapshot().trees[0].budgetSource, 'default')
+  await service.action({ type: 'set_tree_budget', commandId: 'tree-unlimited', sessionId: boss.id, limit: null }, t.signal)
+  assert.equal(service.currentSnapshot().trees[0].budgetLimit, null)
+  assert.equal(service.currentSnapshot().trees[0].budgetSource, 'override')
+  await service.action({ type: 'clear_tree_budget', commandId: 'clear-tree', sessionId: boss.id }, t.signal)
+  assert.equal(service.currentSnapshot().trees[0].budgetLimit, 100000)
+  await service.action({ type: 'set_default_budget', commandId: 'default-unlimited', limit: null }, t.signal)
+  await service.action({ type: 'set_default_budget', commandId: 'default-100k', limit: 100000 }, t.signal)
+  assert.equal(service.currentSnapshot().settings.defaultBudget, null, 'replayed command must not overwrite newer settings')
+
+  await service.close()
+  const restarted = await createMegaRuntime(t, new OrganizationAdapter(), { rootPath: storageRoot })
+  assert.equal(restarted.service.currentSnapshot().settings.defaultBudget, null)
+  assert.equal(restarted.service.currentSnapshot().trees[0].budgetLimit, null)
+  await restarted.ctx.fiber.dispose()
+})
+
 test('official Client $mount installs callable megaBoard namespace', { timeout: 15000 }, async t => {
   const { ctx, service, boss } = await createMegaRuntime(t, new OrganizationAdapter())
   const root = await service.ensureBoss(boss, 'Client mount objective')

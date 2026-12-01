@@ -7,6 +7,10 @@ const snapshotSchema = z.object({
   bindings: z.array(z.record(z.string(), z.unknown())),
   capabilities: z.object({ dynamicOrganization: z.boolean(), nativeSubagents: z.boolean() }),
   recovery: z.object({ batches: z.array(z.string()), interrupted: z.array(z.string()) }),
+  settings: z.object({
+    defaultBudget: z.number().int().positive().nullable(),
+    overrides: z.array(z.object({ sessionId: z.string(), limit: z.number().int().positive().nullable(), updatedAt: z.number() })),
+  }),
 })
 const actionResultSchema = z.object({ accepted: z.boolean(), value: z.unknown().optional() })
 const modeSchema = z.object({
@@ -17,8 +21,10 @@ const modeRequestSchema = z.strictObject({
   sessionId: z.string().min(1), executionMode: z.enum(['normal', 'mega']), commandId: z.string().min(1),
 })
 const actionSchema = z.strictObject({
-  type: z.enum(['pause', 'resume', 'cancel', 'retry', 'replace', 'reassign', 'start', 'add_task']),
+  type: z.enum(['pause', 'resume', 'cancel', 'retry', 'replace', 'reassign', 'start', 'add_task', 'set_default_budget', 'set_tree_budget', 'clear_tree_budget']),
   commandId: z.string().min(1),
+  sessionId: z.string().optional(),
+  limit: z.number().int().positive().nullable().optional(),
   taskId: z.string().optional(),
   parentId: z.string().optional(),
   expectedRevision: z.number().int().nonnegative().optional(),

@@ -15,6 +15,7 @@ const domainSpec = {
     trees: { valueSchema: record }, tasks: { valueSchema: record }, agents: { valueSchema: record },
     events: { valueSchema: record }, idempotency: { valueSchema: record },
     mode_bindings: { valueSchema: record },
+    settings: { valueSchema: record }, tree_budgets: { valueSchema: record },
   },
 }
 const clone = value => value === undefined ? undefined : structuredClone(value)
@@ -39,7 +40,7 @@ export class MegaService extends TypertRemoteService {
       maxConcurrent: config.maxConcurrent ?? 4,
       maxAttempts: config.maxAttempts ?? 3,
       taskTimeoutMs: config.taskTimeoutMs ?? 120000,
-      tokenBudget: config.tokenBudget ?? 500000,
+      tokenBudget: config.tokenBudget ?? null,
       allowNestedAdmins: config.allowNestedAdmins ?? false,
     }
     this.listeners = new Set()
@@ -62,6 +63,8 @@ export class MegaService extends TypertRemoteService {
     this.domain = await this.hostCtx.storageDomain.open(domainSpec)
     this.repository = new DshTaskRepository(this.domain)
     this.recoveredBatches = await this.repository.recoverBatches()
+    const savedBudget = this.domain.table('settings').get(storageKey('budget'))
+    this.defaultTreeBudget = normalizeBudgetLimit(savedBudget?.defaultBudget ?? this.config.tokenBudget ?? null)
     this.executor = new SubagentExecutor(this.hostCtx, this)
     this.scheduler = new Scheduler({
       repository: this.repository,
@@ -73,8 +76,9 @@ export class MegaService extends TypertRemoteService {
         maxAgents: this.config.maxAgents,
         maxConcurrent: this.config.maxConcurrent,
         maxAttempts: this.config.maxAttempts,
-        budget: { limit: this.config.tokenBudget, unit: 'tokens' },
+        budget: { limit: null, unit: 'tokens' },
       },
+      treeBudget: sessionId => this.treeBudgetLimit(sessionId),
       onError: error => this.logError('scheduler', error),
     })
     this.unsubscribeScheduler = this.scheduler.onEvent(() => this.stateChanged())
@@ -423,6 +427,54 @@ export class MegaService extends TypertRemoteService {
     return { ok: true, task: this.taskView(task) }
   }
 
+  treeBudgetLimit(sessionId) {
+    const override = this.domain.table('tree_budgets').get(storageKey(sessionId))
+    return normalizeBudgetLimit(override ? override.limit : this.defaultTreeBudget)
+  }
+
+  settingsView() {
+    return {
+      defaultBudget: this.defaultTreeBudget,
+      overrides: [...this.domain.table('tree_budgets').entries()].map(([, value]) => clone(value)),
+    }
+  }
+
+  async setDefaultBudget(limit, command) {
+    const value = normalizeBudgetLimit(limit)
+    return this.budgetCommand(command, 'set_default_budget', async () => {
+      this.defaultTreeBudget = value
+      await this.domain.table('settings').put(storageKey('budget'), { defaultBudget: value, updatedAt: Date.now() })
+      return this.settingsView()
+    })
+  }
+
+  async setTreeBudget(sessionId, limit, command) {
+    if (!this.domain.table('trees').get(storageKey(sessionId))) throw new Error('Unknown Boss task tree')
+    const value = normalizeBudgetLimit(limit)
+    return this.budgetCommand(command, 'set_tree_budget', async () => {
+      const record = { sessionId, limit: value, updatedAt: Date.now() }
+      await this.domain.table('tree_budgets').put(storageKey(sessionId), record)
+      return record
+    })
+  }
+
+  async clearTreeBudget(sessionId, command) {
+    if (!this.domain.table('trees').get(storageKey(sessionId))) throw new Error('Unknown Boss task tree')
+    return this.budgetCommand(command, 'clear_tree_budget', async () => {
+      await this.domain.table('tree_budgets').delete(storageKey(sessionId))
+      return { sessionId, inherited: true, defaultBudget: this.defaultTreeBudget }
+    })
+  }
+
+  async budgetCommand(command, type, operation) {
+    const previous = await this.repository.getCommand(command.commandId)
+    if (previous) return clone(previous.response)
+    const response = await operation()
+    await this.repository.saveCommand({ ...command, type, response: clone(response), createdAt: Date.now() })
+    await this.scheduler.start()
+    return response
+  }
+
   async action(request, signal) {
     signal.throwIfAborted()
     if (!request.commandId) throw new Error('Every board operation requires a stable commandId')
@@ -437,6 +489,15 @@ export class MegaService extends TypertRemoteService {
         break
       case 'reassign':
         value = await this.scheduler.reassign(request.taskId, request.assigneeId, command)
+        break
+      case 'set_default_budget':
+        value = await this.setDefaultBudget(request.limit, command)
+        break
+      case 'set_tree_budget':
+        value = await this.setTreeBudget(request.sessionId, request.limit, command)
+        break
+      case 'clear_tree_budget':
+        value = await this.clearTreeBudget(request.sessionId, command)
         break
       case 'start':
         value = await this.scheduler.start()
@@ -487,6 +548,8 @@ export class MegaService extends TypertRemoteService {
         rootTaskId: root.id, status: root.status, createdAt: root.createdAt, updatedAt: root.updatedAt,
         finalResult: root.result, tasks: members,
         budget: members.reduce((sum, task) => sum + task.budget.used, 0),
+        budgetLimit: this.treeBudgetLimit(root.sessionId),
+        budgetSource: this.domain.table('tree_budgets').get(storageKey(root.sessionId)) ? 'override' : 'default',
         failed: members.filter(task => task.status === 'failed').length,
         blocked: members.filter(task => task.status === 'blocked').length,
       }
@@ -495,6 +558,7 @@ export class MegaService extends TypertRemoteService {
       revision: this.revision,
       trees,
       bindings: [...this.domain.table('mode_bindings').entries()].map(([, binding]) => clone(binding)),
+      settings: this.settingsView(),
       capabilities: { dynamicOrganization: true, nativeSubagents: true },
       recovery: { batches: this.recoveredBatches ?? [], interrupted: this.interruptedOnStart ?? [] },
     }
@@ -679,6 +743,12 @@ export class MegaService extends TypertRemoteService {
         : 'A Worker replacement is being admitted. Use mega_status and continue supervision; do not submit a final result before every necessary Worker succeeds.' }],
     })
   }
+}
+
+function normalizeBudgetLimit(value) {
+  if (value === null || value === undefined || value === '') return null
+  if (!Number.isSafeInteger(value) || value <= 0) throw new Error('Budget must be a positive safe integer or null for unlimited')
+  return value
 }
 
 function waitForNativeRetry(delayMs, signal) {

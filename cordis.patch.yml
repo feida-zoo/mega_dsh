@@ -11,7 +11,6 @@
         maxConcurrent: 4
         maxAttempts: 3
         taskTimeoutMs: 120000
-        tokenBudget: 500000
         allowNestedAdmins: false
     - id: mega-agent
       name: '@mega-dsh/mega/agent'

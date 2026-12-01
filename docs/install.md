@@ -46,13 +46,15 @@ To disable without removing the package, use official `set_bundle` with target `
 
 Leaving the switch off preserves ordinary DSH behavior with the selected base Preset. An already-started ordinary Session cannot be converted. To use Mega for a new objective, manually create a new root Session and enable Mega before its first message.
 
-## Open and use the board
+## Open the board and Mega settings
 
-After the Client plugin activates, use the global **Mega 看板 / Mega board** entry in the left panel navigation. It opens the independent `mega` main panel. The global selected-tree `↗` action opens the corresponding Boss Session's Conversation.
+After the Client plugin activates, use the global **Mega 设置 / Mega settings** entry in the left panel navigation. Its **看板 / Board** tab contains the task board; **预算设置 / Budget settings** contains the default tree budget and per-tree overrides. The global selected-tree `↗` action opens the corresponding Boss Session's Conversation.
 
 The global board reads DSH's native `archivedSessionIds` and omits archived Boss trees by default. Unarchiving restores the same durable task tree; archiving never deletes Mega execution history.
 
 Each Session also has a **Mega** view after Trajectory. It shows only the current Boss Session's tree. Under the accepted fallback, ordinary Sessions show an empty/off state; a compact Mega badge appears in the Session utilities only when the authoritative executionMode binding is Mega.
+
+Budgets are independent per Boss tree and unlimited by default. In **预算设置**, leave the default empty for unlimited, set a positive token limit, or override one tree. Per-tree controls distinguish inherited default, custom limit, and explicit unlimited. Saves persist and take effect immediately for admission and settlement without restarting DSH; running model calls are not forcibly interrupted. Increasing a limit does not silently retry failed tasks.
 
 The global header has no routine “start scheduler” button. **恢复调度 / Resume interrupted work** appears only when startup found interrupted executions. Successfully starting the recovery scan clears that one-shot prompt; paused tasks continue through their ordinary Resume action.
 
@@ -80,7 +82,6 @@ Defaults in `cordis.patch.yml`:
 | `maxConcurrent` | 4 | Global concurrent native executions |
 | `maxAttempts` | 3 | Total attempts per task, including the first |
 | `taskTimeoutMs` | 120000 | Default execution deadline |
-| `tokenBudget` | 500000 | Global token budget |
 | `allowNestedAdmins` | false | Reserved deeper-Admin extension; disabled by default |
 
 Change these through the plugin's normal Config editor or an explicit user-owned patch. Changes are global to the Profile. Lowering a limit does not fabricate completion of existing work.

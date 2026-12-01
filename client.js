@@ -14672,7 +14672,11 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
     trees: external_exports.array(external_exports.record(external_exports.string(), external_exports.unknown())),
     bindings: external_exports.array(external_exports.record(external_exports.string(), external_exports.unknown())),
     capabilities: external_exports.object({ dynamicOrganization: external_exports.boolean(), nativeSubagents: external_exports.boolean() }),
-    recovery: external_exports.object({ batches: external_exports.array(external_exports.string()), interrupted: external_exports.array(external_exports.string()) })
+    recovery: external_exports.object({ batches: external_exports.array(external_exports.string()), interrupted: external_exports.array(external_exports.string()) }),
+    settings: external_exports.object({
+      defaultBudget: external_exports.number().int().positive().nullable(),
+      overrides: external_exports.array(external_exports.object({ sessionId: external_exports.string(), limit: external_exports.number().int().positive().nullable(), updatedAt: external_exports.number() }))
+    })
   });
   var actionResultSchema = external_exports.object({ accepted: external_exports.boolean(), value: external_exports.unknown().optional() });
   var modeSchema = external_exports.object({
@@ -14688,8 +14692,10 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
     commandId: external_exports.string().min(1)
   });
   var actionSchema = external_exports.strictObject({
-    type: external_exports.enum(["pause", "resume", "cancel", "retry", "replace", "reassign", "start", "add_task"]),
+    type: external_exports.enum(["pause", "resume", "cancel", "retry", "replace", "reassign", "start", "add_task", "set_default_budget", "set_tree_budget", "clear_tree_budget"]),
     commandId: external_exports.string().min(1),
+    sessionId: external_exports.string().optional(),
+    limit: external_exports.number().int().positive().nullable().optional(),
     taskId: external_exports.string().optional(),
     parentId: external_exports.string().optional(),
     expectedRevision: external_exports.number().int().nonnegative().optional(),
@@ -14879,18 +14885,12 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
     const counts = Object.fromEntries(TASK_STATUSES.map((status) => [status, 0]));
     let calculatedUsed = 0;
     let reserved = 0;
-    let limit = 0;
-    let hasLimit = false;
     let budgetAlerts = 0;
     for (const task of tasks) {
       if (task.status in counts) counts[task.status] += 1;
       const budget = taskBudget(task);
       calculatedUsed += budget.used;
       reserved += budget.reserved;
-      if (budget.limit !== null) {
-        limit += budget.limit;
-        hasLimit = true;
-      }
       if (["warning", "exhausted", "exceeded"].includes(budget.state)) budgetAlerts += 1;
     }
     return {
@@ -14898,10 +14898,31 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
       total: tasks.length,
       used: finite(tree?.budget) ? tree.budget : calculatedUsed,
       reserved,
-      limit: hasLimit ? limit : null,
+      limit: finite(tree?.budgetLimit) && tree.budgetLimit >= 0 ? tree.budgetLimit : null,
+      budgetSource: tree?.budgetSource === "override" ? "override" : "default",
       budgetAlerts,
       failed: tree?.failed ?? counts.failed,
       blocked: tree?.blocked ?? counts.blocked
+    };
+  }
+  function parseBudgetInput(input) {
+    if (input === null || input === void 0) return { ok: true, value: null };
+    if (typeof input === "string") {
+      const value = input.trim();
+      if (!value) return { ok: true, value: null };
+      if (!/^\d+$/.test(value)) return { ok: false, error: "invalid_budget" };
+      const parsed = Number(value);
+      return Number.isSafeInteger(parsed) && parsed > 0 ? { ok: true, value: parsed } : { ok: false, error: "invalid_budget" };
+    }
+    return typeof input === "number" && Number.isSafeInteger(input) && input > 0 ? { ok: true, value: input } : { ok: false, error: "invalid_budget" };
+  }
+  function budgetOverrideRequest({ commandId, sessionId, mode, limit = null }) {
+    if (mode === "inherit") return { type: "clear_tree_budget", commandId, sessionId };
+    return {
+      type: "set_tree_budget",
+      commandId,
+      sessionId,
+      limit: mode === "unlimited" ? null : limit
     };
   }
   function budgetAlertTasks(tasks = []) {
@@ -15832,13 +15853,251 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
     return { AdminForm, FinalDelivery, TaskDetails };
   }
 
+  // src/ui/settings.js
+  function createSettingsViews(React, model) {
+    const h = React.createElement;
+    const { budgetOverrideRequest: budgetOverrideRequest2, parseBudgetInput: parseBudgetInput2 } = model;
+    const inputValue = (value) => value === null || value === void 0 ? "" : String(value);
+    const tokenLimit = (value, t) => value === null || value === void 0 ? t("unlimited") : `${value} ${t("tokens")}`;
+    function DefaultBudgetForm({ value, t, run, pending, createCommandId }) {
+      const [input, setInput] = React.useState(inputValue(value));
+      const [formError, setFormError] = React.useState(null);
+      const inputId = React.useId();
+      const helpId = React.useId();
+      React.useEffect(() => {
+        setInput(inputValue(value));
+        setFormError(null);
+      }, [value]);
+      const submit = async (event) => {
+        event.preventDefault();
+        const parsed = parseBudgetInput2(input);
+        if (!parsed.ok) {
+          setFormError(parsed.error);
+          return;
+        }
+        setFormError(null);
+        await run({
+          type: "set_default_budget",
+          commandId: createCommandId(),
+          limit: parsed.value
+        });
+      };
+      return h(
+        "form",
+        { className: "mega-settings-default", onSubmit: submit, noValidate: true },
+        h(
+          "div",
+          { className: "mega-settings-heading" },
+          h("h2", { id: "mega-default-budget-title" }, t("defaultBudget")),
+          h("span", { className: "mega-settings-current" }, `${t("currentValue")}: ${tokenLimit(value, t)}`)
+        ),
+        h(
+          "div",
+          { className: "mega-settings-controls" },
+          h(
+            "div",
+            { className: "mega-form-row mega-settings-input" },
+            h("label", { htmlFor: inputId }, t("defaultBudget")),
+            h("input", {
+              id: inputId,
+              className: "mega-input",
+              type: "text",
+              inputMode: "numeric",
+              autoComplete: "off",
+              value: input,
+              placeholder: t("unlimited"),
+              disabled: Boolean(pending),
+              "aria-describedby": helpId,
+              "aria-invalid": formError ? true : void 0,
+              onChange: (event) => {
+                setInput(event.target.value);
+                setFormError(null);
+              }
+            }),
+            h("p", { id: helpId, className: "mega-form-help" }, t("defaultBudgetHelp"))
+          ),
+          h("button", {
+            type: "submit",
+            className: "mega-button",
+            "data-variant": "primary",
+            disabled: Boolean(pending)
+          }, pending === "set_default_budget" ? t("actionPending") : t("saveBudget"))
+        ),
+        formError ? h("p", { className: "mega-settings-error", role: "alert" }, t("invalidBudget")) : null
+      );
+    }
+    function TreeBudgetForm({ tree, override, t, run, pending, createCommandId, formatDate, locale }) {
+      const initialMode = override ? override.limit === null ? "unlimited" : "custom" : "inherit";
+      const [mode, setMode] = React.useState(initialMode);
+      const [input, setInput] = React.useState(inputValue(override?.limit));
+      const [formError, setFormError] = React.useState(null);
+      const modeId = React.useId();
+      const inputId = React.useId();
+      React.useEffect(() => {
+        setMode(override ? override.limit === null ? "unlimited" : "custom" : "inherit");
+        setInput(inputValue(override?.limit));
+        setFormError(null);
+      }, [tree.id, override?.limit, override?.updatedAt]);
+      const submit = async (event) => {
+        event.preventDefault();
+        let limit = null;
+        if (mode === "custom") {
+          const parsed = parseBudgetInput2(input);
+          if (!parsed.ok || parsed.value === null) {
+            setFormError("invalid_budget");
+            return;
+          }
+          limit = parsed.value;
+        }
+        setFormError(null);
+        await run(budgetOverrideRequest2({
+          commandId: createCommandId(),
+          sessionId: tree.bossSessionId,
+          mode,
+          limit
+        }));
+      };
+      const used = typeof tree.budget === "number" && Number.isFinite(tree.budget) ? tree.budget : 0;
+      const overrideValue = !override ? t("inheritDefault") : override.limit === null ? t("explicitUnlimited") : `${override.limit} ${t("tokens")}`;
+      return h(
+        "article",
+        { className: "mega-settings-tree" },
+        h(
+          "div",
+          { className: "mega-settings-tree-heading" },
+          h(
+            "div",
+            { className: "mega-settings-tree-title" },
+            h("h3", null, tree.title),
+            h("code", null, tree.bossSessionId)
+          ),
+          h("span", {
+            className: "mega-status",
+            "data-status": tree.budgetSource === "override" ? "ready" : "pending"
+          }, tree.budgetSource === "override" ? t("sourceOverride") : t("sourceDefault"))
+        ),
+        h(
+          "dl",
+          { className: "mega-settings-values" },
+          h("div", null, h("dt", null, t("used")), h("dd", null, `${used} ${t("tokens")}`)),
+          h("div", null, h("dt", null, t("effectiveLimit")), h("dd", null, tokenLimit(tree.budgetLimit, t))),
+          h("div", null, h("dt", null, t("savedOverride")), h("dd", null, overrideValue)),
+          override ? h("div", null, h("dt", null, t("updated")), h("dd", null, formatDate(override.updatedAt, locale))) : null
+        ),
+        h(
+          "form",
+          { className: "mega-settings-tree-form", onSubmit: submit, noValidate: true },
+          h(
+            "div",
+            { className: "mega-settings-controls" },
+            h(
+              "div",
+              { className: "mega-form-row mega-settings-mode" },
+              h("label", { htmlFor: modeId }, t("overrideMode")),
+              h(
+                "select",
+                {
+                  id: modeId,
+                  className: "mega-input",
+                  value: mode,
+                  disabled: Boolean(pending),
+                  onChange: (event) => {
+                    setMode(event.target.value);
+                    setFormError(null);
+                  }
+                },
+                h("option", { value: "inherit" }, t("inheritDefault")),
+                h("option", { value: "custom" }, t("customLimit")),
+                h("option", { value: "unlimited" }, t("explicitUnlimited"))
+              )
+            ),
+            mode === "custom" ? h(
+              "div",
+              { className: "mega-form-row mega-settings-input" },
+              h("label", { htmlFor: inputId }, t("customLimit")),
+              h("input", {
+                id: inputId,
+                className: "mega-input",
+                type: "text",
+                inputMode: "numeric",
+                autoComplete: "off",
+                value: input,
+                placeholder: t("positiveInteger"),
+                disabled: Boolean(pending),
+                "aria-invalid": formError ? true : void 0,
+                onChange: (event) => {
+                  setInput(event.target.value);
+                  setFormError(null);
+                }
+              })
+            ) : null,
+            h("button", {
+              type: "submit",
+              className: "mega-button",
+              "data-variant": mode === "inherit" ? void 0 : "primary",
+              disabled: Boolean(pending)
+            }, pending === "set_tree_budget" || pending === "clear_tree_budget" ? t("actionPending") : mode === "inherit" ? t("clearOverride") : t("saveBudget"))
+          ),
+          formError ? h("p", { className: "mega-settings-error", role: "alert" }, t("invalidBudget")) : null
+        )
+      );
+    }
+    function MegaSettings({ snapshot, t, run, pending, createCommandId, formatDate, locale }) {
+      const settings = snapshot?.settings;
+      const defaultBudget = settings?.defaultBudget ?? null;
+      const overrides = Array.isArray(settings?.overrides) ? settings.overrides : [];
+      const overridesBySession = new Map(overrides.map((override) => [override.sessionId, override]));
+      const trees = snapshot?.trees ?? [];
+      return h(
+        "div",
+        { className: "mega-settings" },
+        h(
+          "section",
+          { className: "mega-panel", "aria-labelledby": "mega-default-budget-title" },
+          h(DefaultBudgetForm, {
+            value: defaultBudget,
+            t,
+            run,
+            pending,
+            createCommandId
+          }),
+          h("p", { className: "mega-form-help mega-settings-hot-save" }, t("budgetHotSaveHelp"))
+        ),
+        h(
+          "section",
+          { className: "mega-panel", "aria-labelledby": "mega-tree-budgets-title" },
+          h(
+            "div",
+            { className: "mega-panel-heading" },
+            h("h2", { id: "mega-tree-budgets-title" }, t("treeBudgets")),
+            h("span", { className: "mega-column-count" }, trees.length)
+          ),
+          trees.length ? h("div", { className: "mega-settings-tree-list" }, trees.map((tree) => h(TreeBudgetForm, {
+            key: tree.id,
+            tree,
+            override: overridesBySession.get(tree.bossSessionId),
+            t,
+            run,
+            pending,
+            createCommandId,
+            formatDate,
+            locale
+          }))) : h("p", { className: "mega-form-help" }, t("noTreeBudgets"))
+        )
+      );
+    }
+    return { MegaSettings };
+  }
+
   // src/ui/locale.js
   var NS = "mega";
   var dictionaries = {
     zh: {
-      panel: "Mega \u770B\u677F",
-      title: "Mega \u52A8\u6001\u7EC4\u7EC7\u770B\u677F",
-      subtitle: "Boss\u3001Admin \u4E0E Worker \u7684\u771F\u5B9E\u4EFB\u52A1\u5FEB\u7167",
+      panel: "Mega \u8BBE\u7F6E",
+      title: "Mega \u8BBE\u7F6E",
+      sessionTitle: "Mega \u770B\u677F",
+      subtitle: "Mega \u4EFB\u52A1\u770B\u677F\u4E0E Token \u9884\u7B97\u63A7\u5236",
+      sessionSubtitle: "Boss\u3001Admin \u4E0E Worker \u7684\u771F\u5B9E\u4EFB\u52A1\u5FEB\u7167",
       revision: "\u5FEB\u7167\u7248\u672C",
       connected: "\u5B9E\u65F6\u8FDE\u63A5",
       disconnected: "\u8FDE\u63A5\u5DF2\u65AD\u5F00",
@@ -15906,6 +16165,29 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
       reserved: "\u5DF2\u9884\u7559",
       reserve: "\u6267\u884C\u9884\u7559",
       limit: "\u4E0A\u9650",
+      boardTab: "\u770B\u677F",
+      budgetSettingsTab: "\u9884\u7B97\u8BBE\u7F6E",
+      settingsTabs: "Mega \u8BBE\u7F6E\u680F\u76EE",
+      defaultBudget: "\u9ED8\u8BA4 Token \u9884\u7B97",
+      currentValue: "\u5F53\u524D\u503C",
+      tokens: "tokens",
+      defaultBudgetHelp: "\u7559\u7A7A\u8868\u793A\u4E0D\u9650\uFF1B\u586B\u5199\u6B63\u6574\u6570 Token \u4E0A\u9650\u3002",
+      saveBudget: "\u4FDD\u5B58\u9884\u7B97",
+      invalidBudget: "\u8BF7\u8F93\u5165\u5B89\u5168\u6574\u6570\u8303\u56F4\u5185\u7684\u6B63\u6574\u6570\u3002",
+      budgetHotSaveHelp: "\u4FEE\u6539\u4F1A\u5373\u65F6\u4FDD\u5B58\u5E76\u751F\u6548\u3002\u6B63\u5728\u8FDB\u884C\u7684\u6A21\u578B\u8C03\u7528\u4E0D\u4F1A\u88AB\u5F3A\u5236\u4E2D\u65AD\uFF1B\u65B0\u7684\u6267\u884C\u4E0E\u7ED3\u7B97\u4F1A\u7ACB\u5373\u4F7F\u7528\u66F4\u65B0\u540E\u7684\u4E0A\u9650\u3002",
+      treeBudgets: "\u4EFB\u52A1\u6811\u9884\u7B97",
+      noTreeBudgets: "\u6CA1\u6709\u53EF\u8BBE\u7F6E\u7684\u6D3B\u52A8 Mega \u4EFB\u52A1\u6811\u3002",
+      budgetSource: "\u4E0A\u9650\u6765\u6E90",
+      sourceDefault: "\u9ED8\u8BA4",
+      sourceOverride: "\u4EFB\u52A1\u6811\u8986\u76D6",
+      effectiveLimit: "\u751F\u6548\u4E0A\u9650",
+      savedOverride: "\u5DF2\u4FDD\u5B58\u8986\u76D6",
+      overrideMode: "\u9884\u7B97\u65B9\u5F0F",
+      inheritDefault: "\u7EE7\u627F\u9ED8\u8BA4",
+      customLimit: "\u81EA\u5B9A\u4E49\u4E0A\u9650",
+      explicitUnlimited: "\u660E\u786E\u4E0D\u9650",
+      positiveInteger: "\u6B63\u6574\u6570",
+      clearOverride: "\u6E05\u9664\u8986\u76D6\u5E76\u7EE7\u627F",
       budgetWarning: "\u9884\u7B97\u63A5\u8FD1\u6216\u5DF2\u8FBE\u5230\u4E0A\u9650",
       budgetExceeded: "\u9884\u7B97\u5DF2\u8D85\u51FA\u4E0A\u9650",
       dependsOn: "\u4F9D\u8D56",
@@ -15994,9 +16276,11 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
       emptyColumn: "\u65E0\u4EFB\u52A1"
     },
     en: {
-      panel: "Mega board",
-      title: "Mega dynamic organization",
-      subtitle: "Authoritative Boss, Admin, and Worker task snapshots",
+      panel: "Mega settings",
+      title: "Mega settings",
+      sessionTitle: "Mega board",
+      subtitle: "Mega board and token budget controls",
+      sessionSubtitle: "Authoritative Boss, Admin, and Worker task snapshots",
       revision: "Snapshot revision",
       connected: "Live",
       disconnected: "Disconnected",
@@ -16064,6 +16348,29 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
       reserved: "Reserved",
       reserve: "Execution reserve",
       limit: "Limit",
+      boardTab: "Board",
+      budgetSettingsTab: "Budget settings",
+      settingsTabs: "Mega settings sections",
+      defaultBudget: "Default token budget",
+      currentValue: "Current value",
+      tokens: "tokens",
+      defaultBudgetHelp: "Leave empty for unlimited, or enter a positive integer token limit.",
+      saveBudget: "Save budget",
+      invalidBudget: "Enter a positive whole number within the safe integer range.",
+      budgetHotSaveHelp: "Changes save and take effect immediately. Active model calls are not forcibly interrupted; new execution and settlement use the updated limit immediately.",
+      treeBudgets: "Tree budgets",
+      noTreeBudgets: "There are no active Mega trees to configure.",
+      budgetSource: "Limit source",
+      sourceDefault: "Default",
+      sourceOverride: "Tree override",
+      effectiveLimit: "Effective limit",
+      savedOverride: "Saved override",
+      overrideMode: "Budget mode",
+      inheritDefault: "Inherit default",
+      customLimit: "Custom limit",
+      explicitUnlimited: "Explicit unlimited",
+      positiveInteger: "Positive integer",
+      clearOverride: "Clear override and inherit",
       budgetWarning: "Budget is near or at its limit",
       budgetExceeded: "Budget exceeded",
       dependsOn: "Dependencies",
@@ -16168,9 +16475,9 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
   line-height: 1.5;
 }
 .mega-board *, .mega-board *::before, .mega-board *::after { box-sizing: border-box; }
-.mega-board button, .mega-board input, .mega-board textarea { font: inherit; }
-.mega-board button, .mega-board a, .mega-board input, .mega-board textarea { -webkit-tap-highlight-color: transparent; }
-.mega-board button:focus-visible, .mega-board a:focus-visible, .mega-board input:focus-visible, .mega-board textarea:focus-visible {
+.mega-board button, .mega-board input, .mega-board textarea, .mega-board select { font: inherit; }
+.mega-board button, .mega-board a, .mega-board input, .mega-board textarea, .mega-board select { -webkit-tap-highlight-color: transparent; }
+.mega-board button:focus-visible, .mega-board a:focus-visible, .mega-board input:focus-visible, .mega-board textarea:focus-visible, .mega-board select:focus-visible {
   outline: 2px solid var(--dsw-alias-brand-primary);
   outline-offset: 2px;
 }
@@ -16346,6 +16653,23 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
 .mega-artifact + .mega-artifact { margin-top: 8px; }
 .mega-artifact-title { font-weight: 600; overflow-wrap: anywhere; }
 .mega-artifact-meta { margin-top: 4px !important; color: var(--dsw-alias-label-secondary); font-size: 12px; overflow-wrap: anywhere; }
+.mega-main-tabs { margin-bottom: 18px; }
+.mega-settings-default { display: grid; gap: 12px; }
+.mega-settings-heading, .mega-settings-tree-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; }
+.mega-settings-current { color: var(--dsw-alias-label-secondary); font-size: 12px; }
+.mega-settings-controls { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px; }
+.mega-settings-controls > .mega-form-row { min-width: 0; }
+.mega-settings-input { flex: 1 1 200px; max-width: 320px; }
+.mega-settings-mode { flex: 1 1 180px; max-width: 260px; }
+.mega-settings-hot-save { margin-top: 12px; }
+.mega-settings-error { margin-top: 8px !important; color: var(--dsw-alias-state-error-primary); font-size: 12px; }
+.mega-settings-tree + .mega-settings-tree { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--dsw-alias-border-l2); }
+.mega-settings-tree-title { min-width: 0; overflow-wrap: anywhere; }
+.mega-settings-tree-title code { display: block; margin-top: 2px; color: var(--dsw-alias-label-secondary); }
+.mega-settings-values { display: flex; flex-wrap: wrap; gap: 5px 16px; margin: 8px 0 12px; font-size: 12px; }
+.mega-settings-values > div { display: inline-flex; flex-wrap: wrap; gap: 4px; }
+.mega-settings-values dt { color: var(--dsw-alias-label-secondary); }
+.mega-settings-values dd { margin: 0; overflow-wrap: anywhere; }
 .mega-board a { color: var(--dsw-alias-brand-primary); }
 .mega-timeline { margin: 0; padding: 0; list-style: none; }
 .mega-timeline-item { padding: 10px 0; border-top: 1px solid var(--dsw-alias-border-l2); }
@@ -16369,7 +16693,8 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
   .mega-detail-section[data-wide="true"] { grid-column: auto; }
   .mega-definition-list { grid-template-columns: 1fr; gap: 2px; }
   .mega-definition-list dd + dt { margin-top: 8px; }
-  .mega-action-bar, .mega-reassign { align-items: stretch; flex-direction: column; }
+  .mega-action-bar, .mega-reassign, .mega-settings-controls { align-items: stretch; flex-direction: column; }
+  .mega-settings-input, .mega-settings-mode { max-width: none; }
 }
 @media (prefers-reduced-motion: reduce) {
   .mega-board * { scroll-behavior: auto !important; transition: none !important; }
@@ -16382,6 +16707,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
     const { useBoardSnapshot, useActionRunner } = createBoardHooks(React);
     const views = createTaskViews(React);
     const { AdminForm, FinalDelivery, TaskDetails } = createDetailViews(React, views);
+    const { MegaSettings } = createSettingsViews(React, { budgetOverrideRequest, parseBudgetInput });
     const { BudgetAlerts, Kanban, OrganizationTree, StatusBadge, formatDate } = views;
     function PanelIcon({ size = 20 }) {
       return h(
@@ -16394,13 +16720,12 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
           xmlns: "http://www.w3.org/2000/svg",
           "aria-hidden": true
         },
-        h("path", { d: "M12 7v4m0 0-5 4m5-4 5 4", stroke: "currentColor", strokeWidth: 1.8, strokeLinecap: "round" }),
-        h("circle", { cx: 12, cy: 5, r: 3, stroke: "currentColor", strokeWidth: 1.8 }),
-        h("circle", { cx: 6, cy: 18, r: 3, stroke: "currentColor", strokeWidth: 1.8 }),
-        h("circle", { cx: 18, cy: 18, r: 3, stroke: "currentColor", strokeWidth: 1.8 })
+        h("path", { d: "M4 7h16M4 17h16", stroke: "currentColor", strokeWidth: 1.8, strokeLinecap: "round" }),
+        h("circle", { cx: 9, cy: 7, r: 2.5, fill: "var(--dsw-alias-bg-base)", stroke: "currentColor", strokeWidth: 1.8 }),
+        h("circle", { cx: 15, cy: 17, r: 2.5, fill: "var(--dsw-alias-bg-base)", stroke: "currentColor", strokeWidth: 1.8 })
       );
     }
-    function Header({ t, board, action }) {
+    function Header({ t, board, action, sessionScoped }) {
       const capabilities = board.snapshot?.capabilities;
       const needsRecovery = (board.snapshot?.recovery?.interrupted?.length ?? 0) > 0;
       return h(
@@ -16412,8 +16737,8 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
           h(
             "div",
             { className: "mega-header-copy" },
-            h("h1", null, t("title")),
-            h("p", { className: "mega-subtitle" }, t("subtitle"))
+            h("h1", null, t(sessionScoped ? "sessionTitle" : "title")),
+            h("p", { className: "mega-subtitle" }, t(sessionScoped ? "sessionSubtitle" : "subtitle"))
           ),
           h(
             "div",
@@ -16498,6 +16823,9 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
       }, [board.snapshot, archivedSessionIds, sessionId, sessionScoped]);
       const sessionBinding = sessionScoped ? board.snapshot?.bindings?.find((binding) => binding.sessionId === sessionId) : null;
       const action = useActionRunner(remote);
+      const [mainTab, setMainTab] = React.useState("board");
+      const boardTabRef = React.useRef(null);
+      const settingsTabRef = React.useRef(null);
       const [selectedTreeId, setSelectedTreeId] = React.useState(null);
       const [selectedTaskId, setSelectedTaskId] = React.useState(null);
       const [detailTab, setDetailTab] = React.useState("task");
@@ -16508,6 +16836,22 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
       const root = rootTask(tree);
       const summary = summarizeTree(tree);
       const recovery = board.snapshot?.recovery;
+      const showSettings = !sessionScoped && mainTab === "settings";
+      const selectMainTab = (tab) => {
+        setMainTab(tab);
+        action.clear();
+      };
+      const onMainTabKeyDown = (event) => {
+        let next = null;
+        if (event.key === "ArrowLeft" || event.key === "ArrowRight") next = mainTab === "board" ? "settings" : "board";
+        if (event.key === "Home") next = "board";
+        if (event.key === "End") next = "settings";
+        if (!next) return;
+        event.preventDefault();
+        selectMainTab(next);
+        const nextRef = next === "board" ? boardTabRef : settingsTabRef;
+        nextRef.current?.focus();
+      };
       const selectTree = (id) => {
         const nextTree = resolveTree(visibleSnapshot, id);
         setSelectedTreeId(nextTree?.id ?? null);
@@ -16541,10 +16885,11 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
         {
           className: "mega-board",
           "data-mega-revision": board.snapshot?.revision,
-          "data-mega-session": sessionScoped ? sessionId : void 0
+          "data-mega-session": sessionScoped ? sessionId : void 0,
+          "data-mega-tab": sessionScoped ? void 0 : mainTab
         },
         h("style", null, styles),
-        h(Header, { t, board, action }),
+        h(Header, { t, board, action, sessionScoped }),
         board.error ? h(
           "div",
           { className: "mega-alert", "data-tone": "error", role: "alert" },
@@ -16567,7 +16912,41 @@ ${t("reconnect")}`)
           recovery.batches.length ? h("p", { className: "mega-alert-body" }, `${t("recoveryBatches")}: ${recovery.batches.join(", ")}`) : null,
           recovery.interrupted.length ? h("p", { className: "mega-alert-body" }, `${t("recoveryInterrupted")}: ${recovery.interrupted.join(", ")}`) : null
         ) : null,
-        !tree ? h(
+        !sessionScoped ? h(
+          "div",
+          { className: "mega-panel-tools mega-main-tabs", role: "tablist", "aria-label": t("settingsTabs") },
+          h("button", {
+            id: "mega-board-tab",
+            ref: boardTabRef,
+            type: "button",
+            className: "mega-button",
+            role: "tab",
+            "aria-controls": "mega-board-panel",
+            "aria-selected": mainTab === "board",
+            "data-active": mainTab === "board" ? "true" : "false",
+            tabIndex: mainTab === "board" ? 0 : -1,
+            onClick: () => selectMainTab("board"),
+            onKeyDown: onMainTabKeyDown
+          }, t("boardTab")),
+          h("button", {
+            id: "mega-settings-tab",
+            ref: settingsTabRef,
+            type: "button",
+            className: "mega-button",
+            role: "tab",
+            "aria-controls": "mega-settings-panel",
+            "aria-selected": mainTab === "settings",
+            "data-active": mainTab === "settings" ? "true" : "false",
+            tabIndex: mainTab === "settings" ? 0 : -1,
+            onClick: () => selectMainTab("settings"),
+            onKeyDown: onMainTabKeyDown
+          }, t("budgetSettingsTab"))
+        ) : null,
+        !showSettings ? h("div", {
+          id: sessionScoped ? void 0 : "mega-board-panel",
+          role: sessionScoped ? void 0 : "tabpanel",
+          "aria-labelledby": sessionScoped ? void 0 : "mega-board-tab"
+        }, !tree ? h(
           "section",
           { className: "mega-empty" },
           h("h2", null, board.loading ? t("connecting") : sessionScoped ? t(sessionBinding?.executionMode === "mega" ? "sessionPending" : "sessionNoMega") : t("noBossesTitle")),
@@ -16629,7 +17008,8 @@ ${t("reconnect")}`)
                 [t("blockedCount"), summary.blocked],
                 [t("used"), `${summary.used} ${root?.budget?.unit ?? "tokens"}`],
                 [t("reserved"), summary.reserved],
-                [t("limit"), summary.limit ?? t("unlimited")]
+                [t("limit"), summary.limit ?? t("unlimited")],
+                [t("budgetSource"), summary.budgetSource === "override" ? t("sourceOverride") : t("sourceDefault")]
               ].map(([label, value]) => h(
                 "div",
                 { className: "mega-summary-item", key: label },
@@ -16724,7 +17104,20 @@ ${t("reconnect")}`)
               }, detailTab === "delivery" ? h(FinalDelivery, { tree, t, locale: localeSnapshot.active }) : task ? h(TaskDetails, { task, tree, t, locale: localeSnapshot.active, run: action.run, pending: action.pending }) : h("div", { className: "mega-empty" }, h("h2", null, t("noTask")), h("p", null, t("noTaskBody"))))
             )
           )
-        )
+        )) : null,
+        showSettings ? h("div", {
+          id: "mega-settings-panel",
+          role: "tabpanel",
+          "aria-labelledby": "mega-settings-tab"
+        }, h(MegaSettings, {
+          snapshot: visibleSnapshot,
+          t,
+          run: action.run,
+          pending: action.pending,
+          createCommandId: () => globalThis.crypto.randomUUID(),
+          formatDate,
+          locale: localeSnapshot.active
+        })) : null
       );
     }
     return { MegaBoard, PanelIcon };

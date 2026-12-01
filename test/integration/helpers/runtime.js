@@ -42,7 +42,7 @@ export async function createMegaRuntime(t, adapter, config = {}) {
   ctx.effect(() => ctx.typert.register(TYPERT))
   await ctx.plugin({ apply: mountMegaHost, inject: megaHostInject, Config: MegaHostConfig }, {
     maxDepth: 2, maxChildren: 16, maxAgents: 64, maxConcurrent: 4,
-    maxAttempts: 3, taskTimeoutMs: 10000, tokenBudget: 500000,
+    maxAttempts: 3, taskTimeoutMs: 10000,
     allowNestedAdmins: false, ...limits,
   })
   const service = ctx.get('megaBoard')

@@ -133,6 +133,7 @@ export class Scheduler {
   #timers;
   #idGenerator;
   #autoStart;
+  #treeBudget;
   #onError;
   #queue = Promise.resolve();
   #active = new Map();
@@ -149,6 +150,7 @@ export class Scheduler {
     timers = globalThis,
     idGenerator = () => randomUUID(),
     autoStart = false,
+    treeBudget,
     onError,
   } = {}) {
     if (typeof executor?.execute !== 'function') {
@@ -160,6 +162,7 @@ export class Scheduler {
     this.#timers = timers;
     this.#idGenerator = idGenerator;
     this.#autoStart = autoStart;
+    this.#treeBudget = treeBudget ?? (() => this.#limits.budget.limit);
     this.#onError = onError;
     const globalBudget = limits.budget ?? {};
     this.#limits = {
@@ -176,6 +179,22 @@ export class Scheduler {
     if (this.#limits.budget.limit !== null) {
       nonNegative(this.#limits.budget.limit, 'limits.budget.limit');
     }
+    if (typeof this.#treeBudget !== 'function') {
+      throw new ValidationError('invalid_tree_budget', 'treeBudget must resolve a non-negative safe integer or null');
+    }
+  }
+
+  async #treeBudgetLimit(sessionId) {
+    const limit = await this.#treeBudget(sessionId);
+    if (limit === null || limit === undefined) return null;
+    if (!Number.isSafeInteger(limit) || limit < 0) {
+      throw new ValidationError('invalid_tree_budget', 'Tree budget must be a non-negative safe integer or null');
+    }
+    return limit;
+  }
+
+  #treeTasks(tasks, sessionId) {
+    return tasks.filter((task) => task.sessionId === sessionId);
   }
 
   #now() {
@@ -653,22 +672,22 @@ export class Scheduler {
   async #startTask(task, allTasks) {
     if (task.container) return { started: false, changed: false };
     const reserve = task.budget.reserve;
-    const usage = this.#budgetUsage(allTasks);
-    const globalLimit = this.#limits.budget.limit;
+    const usage = this.#budgetUsage(this.#treeTasks(allTasks, task.sessionId));
+    const treeLimit = await this.#treeBudgetLimit(task.sessionId);
     const taskExceeded = task.budget.limit !== null && task.budget.used + reserve > task.budget.limit;
-    const globalExceeded = globalLimit !== null && usage.used + usage.reserved + reserve > globalLimit;
-    if (taskExceeded || globalExceeded) {
+    const treeExceeded = treeLimit !== null && usage.used + usage.reserved + reserve > treeLimit;
+    if (taskExceeded || treeExceeded) {
       const from = task.status;
       task.status = 'failed';
       task.finishedAt = this.#now();
       task.availableAt = null;
       task.error = {
         code: 'budget_exhausted',
-        message: taskExceeded ? 'Task budget is exhausted' : 'Global budget is exhausted',
+        message: taskExceeded ? 'Task budget is exhausted' : 'Tree budget is exhausted',
         retryable: false,
-        details: { reserve, taskBudget: task.budget, globalBudget: { ...usage, limit: globalLimit } },
+        details: { reserve, taskBudget: task.budget, treeBudget: { ...usage, limit: treeLimit } },
       };
-      await this.#commit(task, task.revision, 'budget_exhausted', { from, scope: taskExceeded ? 'task' : 'global' });
+      await this.#commit(task, task.revision, 'budget_exhausted', { from, scope: taskExceeded ? 'task' : 'tree' });
       return { started: false, changed: true };
     }
     const from = task.status;
@@ -811,13 +830,15 @@ export class Scheduler {
         reserved: Math.max(0, item.budget.reserved - active.reserve),
       },
     } : item);
-    const total = this.#budgetUsage(projected);
+    const total = this.#budgetUsage(this.#treeTasks(projected, task.sessionId));
+    const treeLimit = await this.#treeBudgetLimit(task.sessionId);
     if ((task.budget.limit !== null && task.budget.used + usage > task.budget.limit)
-      || (this.#limits.budget.limit !== null && total.used + total.reserved > this.#limits.budget.limit)) {
+      || (treeLimit !== null && total.used + total.reserved > treeLimit)) {
       return this.#failLoaded(task, active, {
         code: 'budget_exhausted',
-        message: 'Execution exceeded its reserved budget',
+        message: 'Execution exceeded the task or tree budget',
         retryable: false,
+        details: { taskBudget: task.budget, treeBudget: { ...total, limit: treeLimit } },
         usage: { amount: usage },
       });
     }

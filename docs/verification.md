@@ -6,8 +6,8 @@ The final local commands are run without installing or triggering Mega in the us
 
 | Command | Result | Meaning |
 | --- | --- | --- |
-| `pnpm test` | **49 passed, 0 failed** | Deterministic scheduler, native parent replacement, result-semantics, Session filtering, archive recovery and UI pure-function unit tests |
-| `pnpm run test:integration` | **15 passed, 0 failed** | Real Cordis/AgentLoop/Session/Subagent/Remote runtime with scripted models, including nonblocking Boss interactivity, cross-fiber injection, native Admin replacement and supervision presentation |
+| `pnpm test` | **55 passed, 0 failed** | Deterministic scheduler, per-tree hot budgets, native parent replacement, result-semantics, Session filtering, archive recovery and UI pure-function unit tests |
+| `pnpm run test:integration` | **16 passed, 0 failed** | Real Cordis/AgentLoop/Session/Subagent/Remote runtime with scripted models, including nonblocking Boss interactivity, persisted budget settings, cross-fiber injection, native Admin replacement and supervision presentation |
 | `pnpm run build` | Browser bundle generated successfully | `client.js` is rebuilt from `src/client.js` and UI modules |
 | `pnpm run check` | Syntax and target-version checks passed | Host, Client source, scripts and tests |
 | `npm pack --dry-run --json` | Package dry run succeeded | Host/Client/core/UI/docs included; nothing published |
@@ -18,16 +18,18 @@ Integration coverage:
 2. Orthogonal binding: Standard remains selected while Mega is toggled on/off before the first turn; selection alone creates no task or child.
 3. First-turn lock: an already-started ordinary Session cannot be converted to Mega.
 4. Mega activation: real tool calls dynamically create Boss container → Admin → two Workers.
-3. Real parallel execution: both Worker model calls reach an explicit barrier before either proceeds.
-4. Multi-tree isolation: two user-created Boss Sessions produce independent durable trees and board roots.
-5. Native identity: Admin and Worker headers have `origin: subagent`, expected parent Session and absolute depths 1/2.
-6. Results: structured output, evidence, artifacts and actual Session usage reach the same board snapshot.
-7. Invalid Worker output: bounded replacement with a new native execution ID; no false overall success.
-8. Worker timeout: deadline fires, a replacement completes, and execution history preserves the timeout.
-9. Recursive cancellation: all descendants become cancelled and the board converges to native inactivity.
-10. Restart: a second DSH Context restores the same persisted tree with no fake running Activation.
-11. Host Remote: strict unary input, idempotent action replay and initial/incremental snapshots.
-12. Client Remote: official `$mount` creates a callable `megaBoard` namespace through an explicitly labelled in-process test carrier.
+5. Real parallel execution: both Worker model calls reach an explicit barrier before either proceeds.
+6. Multi-tree isolation: two user-created Boss Sessions produce independent durable trees and board roots.
+7. Native identity: Admin and Worker headers have `origin: subagent`, expected parent Session and absolute depths 1/2.
+8. Results: structured output, evidence, artifacts and actual Session usage reach the same board snapshot.
+9. Invalid Worker output: bounded replacement with a new native execution ID; no false overall success.
+10. Worker timeout: deadline fires, a replacement completes, and execution history preserves the timeout.
+11. Recursive cancellation: all descendants become cancelled and the board converges to native inactivity.
+12. Restart: a second DSH Context restores the same persisted tree with no fake running Activation.
+13. Admin replacement: a failed Worker is re-dispatched under the current native Admin and its durable parentSession is verified.
+14. Nonblocking Boss: a second user message receives a fresh response while a Worker is still running.
+15. Host Remote and budget settings: strict input, idempotent replay, snapshots, default/tree overrides and restart persistence.
+16. Client Remote and supervision: official `$mount`, a labelled in-process carrier, and corrective steering classified as a non-user Mega notice.
 
 The integration model is **scripted**, not an actual model provider. It verifies native DSH runtime behavior, not model planning quality. The test carrier is not presented as browser proof.
 
@@ -55,12 +57,16 @@ After the user accepted the all-Sessions-Tab fallback, the Bundle remove/install
 
 The Session view filters by exact Boss Session ID, ordinary Sessions receive an explicit empty/off state, and the global return action uses public `uiWorkspace.openSession()` with the Boss ID only. This is registration evidence, not a substitute for visual review.
 
+### Mega settings and per-tree hot budgets
+
+The current Profile had no active Mega execution before reload. Bundle remove/install returned `application: applied`, Host and tool fibers were active, and the Client `main` Mega occupant remained active. Live Config inspection showed the current Host schema has no `tokenBudget` property or legacy 500000 default. Budget defaults and overrides are durable per-tree settings; the UI offers Board and Budget settings tabs. This verifies installation and API registration, not visual quality or a user-run settings click.
+
 ## Not executed
 
-- No real-model E2E was run and no provider cost was incurred for final acceptance.
+- No controlled real-model E2E signoff was performed. User-run Sessions were inspected as diagnostic evidence, not represented as an acceptance pass.
 - No final browser visual/interaction pass was completed. The direct unauthenticated GUI URL returned HTTP 401, and no browser automation dependency was available.
 - No genuine board screenshot or recording is supplied.
-- No final visual/interaction assertions were made beyond live Slot activation; the user later requested installation, so the final source is currently installed but no model-driven task was started.
+- The latest installation was not used to start another user task; live Slot activation is not visual or model-quality proof.
 
 ## Reproducible native example
 

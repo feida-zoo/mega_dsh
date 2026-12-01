@@ -5,7 +5,8 @@ A native DSH **0.2.2-rc.1** plugin for dynamic **Boss—Admin—Worker** organiz
 - Keep Standard/PTC/Minimal as the base Preset and independently enable **Mega dynamic organization** before a root Session's first message.
 - Boss and Admin dynamically decide the actual child tasks; no fixed team size or fixed SOP.
 - Admin/Worker execute as native spawn Subagents and never render as ordinary sidebar Sessions.
-- Dependency-aware parallel execution, bounded retries, token budgets, cancellation, recovery, structured evidence and artifacts.
+- Dependency-aware parallel execution, bounded retries, cancellation, recovery, structured evidence and artifacts.
+- Independent per-Boss-tree token budgets, unlimited by default, with live default and per-tree overrides in **Mega settings**.
 - One authoritative Host state drives both model tools and the Web board.
 
 ## Documentation
@@ -26,4 +27,4 @@ pnpm test
 pnpm run test:integration
 ```
 
-The corrected implementation passes **49 unit tests + 15 isolated native integration tests**. Integration uses scripted models and is not represented as real-model or browser E2E. See the verification record for live installation evidence and its exact boundary.
+The corrected implementation passes **55 unit tests + 16 isolated native integration tests**. Integration uses scripted models and is not represented as real-model or browser E2E. See the verification record for live installation evidence and its exact boundary.

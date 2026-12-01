@@ -34,8 +34,14 @@ The Host service owns one scheduler across all trees:
 - Every child gets a stable task ID and a pre-reserved native child ID. Reserving before publication prevents tool-availability races.
 - The scheduler maintains `pending`, `ready`, `running`, `blocked`, `succeeded`, `failed`, and `cancelled`, with parent/child relations, dependency DAG, retries, execution history, artifacts and event history.
 - Independent ready tasks enter the executor concurrently up to `maxConcurrent`; dependencies must succeed first.
-- Depth, direct children, total Agents, attempts, reservations and consumed tokens are bounded.
+- Depth, direct children, total Agents and attempts are bounded. Tokens are accounted per tree; optional limits are configured independently.
 - A parent Agent is always the exact live calling Agent from `ToolRunContext.agent`; a caller-supplied ID cannot substitute for it.
+
+## Tree budgets and live settings
+
+Budget accounting is scoped by the Boss `sessionId`, so all Admin/Worker attempts in one tree share its usage while other trees are unaffected. There is no default budget ceiling. The durable settings tables hold a default tree budget and per-tree overrides; an absent override inherits the default, while an explicit `null` override means unlimited.
+
+The global **Mega settings** panel edits both values through the same Typert action API. Changes persist, publish a new snapshot, and rescan ready work without restarting DSH. Updated limits apply immediately to admission and settlement. Existing model calls are not forcibly interrupted by a budget edit; cancellation remains a separate explicit action. Failed tasks are never retried merely because a limit increased.
 
 ## Reporting and final delivery
 
