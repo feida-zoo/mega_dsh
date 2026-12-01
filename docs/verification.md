@@ -6,8 +6,8 @@ The final local commands are run without installing or triggering Mega in the us
 
 | Command | Result | Meaning |
 | --- | --- | --- |
-| `pnpm test` | **45 passed, 0 failed** | Deterministic scheduler, result-semantics, Session filtering, archive recovery and UI pure-function unit tests |
-| `pnpm run test:integration` | **13 passed, 0 failed** | Real Cordis/AgentLoop/Session/Subagent/Remote runtime with scripted models, including cross-fiber injection and supervision presentation |
+| `pnpm test` | **48 passed, 0 failed** | Deterministic scheduler, native parent replacement, result-semantics, Session filtering, archive recovery and UI pure-function unit tests |
+| `pnpm run test:integration` | **14 passed, 0 failed** | Real Cordis/AgentLoop/Session/Subagent/Remote runtime with scripted models, including cross-fiber injection, native Admin replacement and supervision presentation |
 | `pnpm run build` | Browser bundle generated successfully | `client.js` is rebuilt from `src/client.js` and UI modules |
 | `pnpm run check` | Syntax and target-version checks passed | Host, Client source, scripts and tests |
 | `npm pack --dry-run --json` | Package dry run succeeded | Host/Client/core/UI/docs included; nothing published |

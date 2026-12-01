@@ -45,6 +45,8 @@ export class MegaService extends TypertRemoteService {
     this.listeners = new Set()
     this.taskByAgent = new Map()
     this.executionById = new Map()
+    this.executionHistory = new Map()
+    this.executionListeners = new Set()
     this.turnNudges = new Map()
     this.promptDisposers = new Map()
     this.revision = 0
@@ -114,6 +116,8 @@ export class MegaService extends TypertRemoteService {
     for (const task of tasks.filter(task => task.parentId === null && !terminal.has(task.status))) {
       await this.scheduler.pause(task.id, { recursive: true, reason: 'Mega plugin unloading' }).catch(error => this.logError('unload', error))
     }
+    for (const listener of this.executionListeners) listener({ closed: true })
+    this.executionListeners.clear()
     for (const listener of this.listeners) listener(undefined)
     this.listeners.clear()
     for (const dispose of this.promptDisposers.values()) dispose()
@@ -519,9 +523,64 @@ export class MegaService extends TypertRemoteService {
 
   publish(snapshot) { for (const listener of this.listeners) listener(snapshot) }
 
+  async resolveParentAgent(task, signal) {
+    signal?.throwIfAborted()
+    const parentTask = task.parentId
+      ? await this.scheduler.getTask(task.parentId).catch(() => null)
+      : null
+    const currentNativeId = parentTask
+      ? [...parentTask.progressReports].reverse().find(report => report.data?.kind === 'native_execution')?.data?.childId
+      : undefined
+    const current = this.hostCtx.agents.get(currentNativeId ?? task.metadata?.parentAgentId)
+    if (current) return current
+    if (parentTask?.status === 'running' && parentTask.executionId) {
+      return this.waitForParentAgent(parentTask.id, parentTask.executionId, signal)
+    }
+    throw new Error(`Parent Agent for ${task.id} is not live; escalate for replanning`)
+  }
+
+  waitForParentAgent(taskId, executionId, signal) {
+    signal?.throwIfAborted()
+    return new Promise((resolve, reject) => {
+      const listener = record => {
+        if (record?.closed) {
+          cleanup()
+          reject(new Error(`Parent execution ${executionId} is unavailable because Mega is closing`))
+          return
+        }
+        if (!record || record.taskId !== taskId || record.executionId !== executionId) return
+        if (record.ended) {
+          cleanup()
+          reject(new Error(`Parent execution ${executionId} ended before admitting the child`))
+          return
+        }
+        const agent = this.hostCtx.agents.get(record.childId)
+        if (!record.activation || !agent) return
+        cleanup()
+        resolve(agent)
+      }
+      const cleanup = () => {
+        this.executionListeners.delete(listener)
+        signal?.removeEventListener('abort', abort)
+      }
+      const abort = () => {
+        cleanup()
+        reject(signal.reason ?? new Error('Parent admission cancelled'))
+      }
+      this.executionListeners.add(listener)
+      signal?.addEventListener('abort', abort, { once: true })
+      // The parent task lookup above is asynchronous. Check the last event as
+      // well as the live map so a bind/end racing that read cannot be missed.
+      const current = this.executionById.get(executionId) ?? this.executionHistory.get(executionId)
+      if (current) listener(current)
+    })
+  }
+
   bindExecution(record) {
     this.executionById.set(record.executionId, record)
+    this.executionHistory.set(record.executionId, record)
     this.taskByAgent.set(record.childId, record.taskId)
+    for (const listener of this.executionListeners) listener(record)
     void this.scheduler.recordProgress(record.taskId, {
       id: `native:${record.executionId}`,
       summary: 'Native Subagent execution published',
@@ -535,7 +594,9 @@ export class MegaService extends TypertRemoteService {
   unbindExecution(executionId) {
     const record = this.executionById.get(executionId)
     this.executionById.delete(executionId)
+    if (record) this.executionHistory.set(executionId, { ...record, ended: true })
     if (record && !record.activation) this.taskByAgent.delete(record.childId)
+    for (const listener of this.executionListeners) listener({ ...record, ended: true })
     this.stateChanged()
   }
 

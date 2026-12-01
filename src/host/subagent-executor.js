@@ -35,8 +35,14 @@ export class SubagentExecutor {
     if (task.container || task.role === 'boss') {
       throw failure('invalid_root_execution', 'The existing root Boss Agent must not be spawned by the executor', false)
     }
-    const parent = this.ctx.agents.get(task.metadata?.parentAgentId)
-    if (!parent) throw failure('parent_unavailable', `Parent Agent for ${task.id} is not live; escalate for replanning`, false)
+    let parent
+    try {
+      parent = await this.host.resolveParentAgent(task, signal)
+    } catch (error) {
+      error.code ??= 'parent_unavailable'
+      error.retryable ??= false
+      throw error
+    }
     const dependencies = await Promise.all(task.dependsOn.map(id => this.host.scheduler.getTask(id)))
 
     const prompt = this.taskPrompt(task, executionId, attempt, dependencies)

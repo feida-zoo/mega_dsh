@@ -82,12 +82,20 @@ Removing the old Mega Preset also removed its role prompt. The corrected impleme
 
 The original corrective steering used `source.kind: user`, so DSH correctly rendered it as a user bubble. Mega now uses the native non-user `mega` source with `form: notice` and a one-line status summary. The model still receives the corrective content, but Chat presents a collapsed context notice instead of attributing internal rules to the user. The durable content remains auditable; no DOM/CSS hiding or renderer change is used.
 
+### Replacement-native parent and event-race repair
+
+A follow-up inspection found two running replacement Admins whose three Workers still targeted the disposed creation Admin. Their durable errors were `parent_unavailable`; the root was blocked by incomplete descendants. This was an actual parent-identity defect, not only a stale board.
+
+The adapter now resolves the parent task's latest native execution rather than permanently using its creation parent. If the Admin is being replaced, admission waits for the real execution event. An in-memory latest-event tombstone covers a bind/end racing the asynchronous parent-task read, so a late listener rejects instead of waiting forever.
+
+A real native integration test replaced a running Admin, re-dispatched its failed Worker, and verified that the new Worker's durable `parentSession` equals the new Admin ID. No automatic retry was applied to the user's historical tree. After applying the fix, that old tree settled as `descendant_failed`: both Admins had exhausted their three attempts after timeouts, and all Workers retained explicit failure records. There is no active execution; use a fresh Mega Session for clean acceptance.
+
 ## Regression evidence
 
 Final local results:
 
-- **43 unit tests, 0 failures**.
-- **13 isolated native integration tests, 0 failures**, including native supervision-source classification.
+- **48 unit tests, 0 failures**.
+- **14 isolated native integration tests, 0 failures**, including native supervision-source classification and Worker re-dispatch under a replacement Admin.
 - Coverage includes cross-fiber access, ordinary-mode isolation, first-turn lock, native Boss→Admin→Worker execution, real parallel Workers, explicit result errors, terminal consistency, retries, timeout, cancellation, restart recovery, Host Remote and Client mounting.
 
 These tests do not prove that the already-running old Host module has been replaced, and do not replace the required real-browser visual/interaction pass. No screenshot or real-model success claim is made.

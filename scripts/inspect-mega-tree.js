@@ -1,0 +1,79 @@
+import { readFile, readdir } from 'node:fs/promises'
+import { Context } from '@deepseek-ai/cordis'
+import * as JsonlPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
+import { storageKey } from '../src/host/repository.js'
+
+const sessionId = process.argv[2]
+if (!sessionId) throw new Error('Usage: node scripts/inspect-mega-tree.js <bossSessionId>')
+const storeRoot = process.env.DSH_STORAGE_ROOT ?? '/Users/zoo/.dsh/storages/mega_dsh'
+const sessionRoot = process.env.DSH_SESSION_ROOT ?? '/Users/zoo/.dsh/sessions'
+const record = async (table, id) => JSON.parse(await readFile(`${storeRoot}/${table}/${storageKey(id)}.json`, 'utf8')).record
+const root = await record('tasks', `boss:${sessionId}`)
+const mode = await record('mode_bindings', sessionId)
+const tasks = []
+for (const file of await readdir(`${storeRoot}/tasks`)) {
+  if (!file.endsWith('.json')) continue
+  const task = JSON.parse(await readFile(`${storeRoot}/tasks/${file}`, 'utf8')).record
+  if (task.sessionId === sessionId) tasks.push(task)
+}
+tasks.sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id))
+
+const ctx = new Context()
+await JsonlPersistence.apply(ctx, { root: sessionRoot })
+const clip = (value, length = 600) => typeof value === 'string' && value.length > length ? `${value.slice(0, length)}…` : value
+const textOf = content => (content ?? []).filter(block => block?.type === 'text').map(block => block.text).join('\n')
+async function nativeState(id) {
+  if (!id) return null
+  const handle = await ctx.sessionPersistence.open(id, 'read')
+  const events = []
+  let offset = 0
+  for (;;) {
+    const page = await handle.read(offset, 10000)
+    events.push(...page.events)
+    if (!page.events.length) break
+    offset += page.events.length
+  }
+  await handle.close()
+  const turns = events.filter(event => event.type === 'turn/end')
+  const assistants = events.filter(event => event.type === 'assistant/message')
+  const errors = events.filter(event => event.type === 'turn/end' && event.data.reason?.kind === 'error' || event.type === 'tool/result' && (event.data.error || event.data.message?.isError))
+  return {
+    id,
+    origin: handle.header.origin,
+    parentSession: handle.header.parentSession,
+    depth: handle.header.delegationDepth,
+    eventCount: events.length,
+    lastEvent: events.at(-1) && { type: events.at(-1).type, time: events.at(-1).time },
+    lastTurnEnd: turns.at(-1)?.data ?? null,
+    lastAssistant: assistants.at(-1) ? clip(textOf(assistants.at(-1).data.message.content), 400) : null,
+    errors: errors.slice(-3).map(event => ({ type: event.type, data: event.type === 'tool/result' ? clip(textOf(event.data.message.content), 500) : event.data.reason })),
+  }
+}
+
+try {
+  console.log(JSON.stringify({
+    inspectedAt: new Date().toISOString(),
+    sessionId,
+    mode,
+    root: {
+      id: root.id, status: root.status, paused: root.paused, revision: root.revision,
+      childIds: root.childIds, blockedReasons: root.blockedReasons,
+      executionId: root.executionId, result: root.result,
+      error: root.error, recentEvents: root.events.slice(-12),
+    },
+    tasks: await Promise.all(tasks.map(async task => {
+      const nativeId = [...task.progressReports].reverse().find(report => report.data?.childId)?.data?.childId
+      return {
+        id: task.id, role: task.role, parentId: task.parentId,
+        status: task.status, paused: task.paused, revision: task.revision,
+        dependsOn: task.dependsOn, childIds: task.childIds,
+        executionId: task.executionId, attempt: task.attempt,
+        error: task.error, result: task.result && { ok: task.result.ok, summary: clip(task.result.summary) },
+        latestProgress: task.progressReports.at(-1)?.summary,
+        native: await nativeState(nativeId),
+      }
+    })),
+  }, null, 2))
+} finally {
+  await ctx.fiber.dispose()
+}

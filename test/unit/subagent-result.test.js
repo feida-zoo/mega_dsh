@@ -23,6 +23,7 @@ function fixture(structured) {
   }
   const host = {
     config: { maxDepth: 2 },
+    resolveParentAgent: async () => ctx.agents.get('root'),
     scheduler: { getTask: async () => null },
     bindExecution() {}, unbindExecution() {}, logError() {},
   }

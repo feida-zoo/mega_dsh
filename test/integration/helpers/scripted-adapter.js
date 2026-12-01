@@ -8,13 +8,15 @@ function deferred() {
 
 /** A deterministic model script; execution beneath it is the real DSH loop. */
 export class OrganizationAdapter extends LlmAdapter {
-  constructor({ workerParallelism = 2, workerCount = 2, invalidOutputOnce = false, stall = 'never' } = {}) {
+  constructor({ workerParallelism = 2, workerCount = 2, invalidOutputOnce = false, stall = 'never', holdUntilRelease = false } = {}) {
     super()
     this.workerCount = workerCount
     this.invalidOutputOnce = invalidOutputOnce
     this.invalidated = false
     this.invalidTargets = new Set()
     this.stall = stall
+    this.holdUntilRelease = holdUntilRelease
+    this.releaseDeferred = deferred()
     this.stalled = false
     this.startWaiters = new Map()
     this.roles = new Map()
@@ -51,6 +53,10 @@ export class OrganizationAdapter extends LlmAdapter {
     return gate.promise
   }
 
+  releaseWork() {
+    this.releaseDeferred.resolve()
+  }
+
   async route(role, sessionId, signal) {
     const service = this.service
     const agent = service.ctx.agents.get(sessionId)
@@ -63,6 +69,7 @@ export class OrganizationAdapter extends LlmAdapter {
       try {
         // Both real Worker model calls must arrive before either can proceed.
         await abortable(this.workerGate.promise, signal)
+        if (this.holdUntilRelease) await abortable(this.releaseDeferred.promise, signal)
         if (this.stall === 'all' || (this.stall === 'first' && !this.stalled)) {
           this.stalled = true
           await abortable(new Promise(() => {}), signal)
