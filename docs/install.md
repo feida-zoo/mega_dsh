@@ -50,6 +50,8 @@ Leaving the switch off preserves ordinary DSH behavior with the selected base Pr
 
 After the Client plugin activates, use the global **Mega 看板 / Mega board** entry in the left panel navigation. It opens the independent `mega` main panel. The global selected-tree `↗` action opens the corresponding Boss Session's Conversation.
 
+The global board reads DSH's native `archivedSessionIds` and omits archived Boss trees by default. Unarchiving restores the same durable task tree; archiving never deletes Mega execution history.
+
 Each Session also has a **Mega** view after Trajectory. It shows only the current Boss Session's tree. Under the accepted fallback, ordinary Sessions show an empty/off state; a compact Mega badge appears in the Session utilities only when the authoritative executionMode binding is Mega.
 
 The global header has no routine “start scheduler” button. **恢复调度 / Resume interrupted work** appears only when startup found interrupted executions. Successfully starting the recovery scan clears that one-shot prompt; paused tasks continue through their ordinary Resume action.

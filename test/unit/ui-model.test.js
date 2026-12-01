@@ -9,6 +9,7 @@ import {
   deliveryArtifacts,
   dependencyViews,
   errorMessage,
+  filterArchivedTrees,
   groupTasksByStatus,
   isMegaSession,
   organizationRows,
@@ -251,4 +252,16 @@ test('Session views filter exact Boss IDs and Mega badges use authoritative bind
   assert.equal(isMegaSession(snapshot, 'missing'), false)
   assert.equal(bossSessionTarget(first), 'session-a')
   assert.equal(bossSessionTarget({ id: 'tree-a', executionEntityId: 'child-should-not-open' }), null)
+})
+
+test('archived Boss trees leave the global board and recover without deleting task data', () => {
+  const archived = makeTree([makeTask('root-a')], { id: 'tree-a', bossSessionId: 'session-a' })
+  const active = makeTree([makeTask('root-b')], { id: 'tree-b', bossSessionId: 'session-b' })
+  const snapshot = { trees: [archived, active], bindings: [] }
+  const filtered = filterArchivedTrees(snapshot, ['session-a'])
+  assert.deepEqual(filtered.trees, [active])
+  assert.equal(snapshot.trees.length, 2, 'the authoritative snapshot is not mutated or erased')
+  assert.equal(filtered.bindings, snapshot.bindings)
+  assert.deepEqual(filterArchivedTrees(snapshot, []).trees, [archived, active])
+  assert.equal(filterArchivedTrees(null, ['session-a']), null)
 })

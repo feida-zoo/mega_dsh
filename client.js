@@ -14774,6 +14774,14 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
   function rootTask(tree) {
     return tree?.tasks?.find((task) => task.id === tree.rootTaskId) ?? tree?.tasks?.find((task) => task.parentId === null) ?? null;
   }
+  function filterArchivedTrees(snapshot, archivedSessionIds = []) {
+    if (!snapshot) return snapshot;
+    const archived = new Set(archivedSessionIds);
+    return {
+      ...snapshot,
+      trees: (snapshot.trees ?? []).filter((tree) => !archived.has(tree.bossSessionId))
+    };
+  }
   function treesForSession(snapshot, sessionId) {
     if (typeof sessionId !== "string" || sessionId.length === 0) return [];
     return (snapshot?.trees ?? []).filter((tree) => tree.bossSessionId === sessionId);
@@ -16450,17 +16458,20 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
         )))
       );
     }
-    function MegaBoard({ sessionId } = {}) {
+    function MegaBoard({ sessionId, useWorkspaces } = {}) {
       const subscribeLocale = React.useCallback((callback) => locale.subscribe(callback), [locale]);
       const getLocale = React.useCallback(() => locale.getSnapshot(), [locale]);
       const localeSnapshot = React.useSyncExternalStore(subscribeLocale, getLocale, getLocale);
       const t = React.useMemo(() => locale.bind(NS), [locale]);
       const board = useBoardSnapshot(remote);
+      const workspaces = useWorkspaces?.((snapshot) => snapshot);
+      const archivedSessionIds = workspaces?.archivedSessionIds ?? [];
       const sessionScoped = typeof sessionId === "string" && sessionId.length > 0;
       const visibleSnapshot = React.useMemo(() => {
-        if (!sessionScoped || !board.snapshot) return board.snapshot;
-        return { ...board.snapshot, trees: treesForSession(board.snapshot, sessionId) };
-      }, [board.snapshot, sessionId, sessionScoped]);
+        if (!board.snapshot) return board.snapshot;
+        const active = sessionScoped ? board.snapshot : filterArchivedTrees(board.snapshot, archivedSessionIds);
+        return sessionScoped ? { ...active, trees: treesForSession(active, sessionId) } : active;
+      }, [board.snapshot, archivedSessionIds, sessionId, sessionScoped]);
       const sessionBinding = sessionScoped ? board.snapshot?.bindings?.find((binding) => binding.sessionId === sessionId) : null;
       const action = useActionRunner(remote);
       const [selectedTreeId, setSelectedTreeId] = React.useState(null);

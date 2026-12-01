@@ -20,6 +20,15 @@ export function rootTask(tree) {
     ?? null
 }
 
+export function filterArchivedTrees(snapshot, archivedSessionIds = []) {
+  if (!snapshot) return snapshot
+  const archived = new Set(archivedSessionIds)
+  return {
+    ...snapshot,
+    trees: (snapshot.trees ?? []).filter(tree => !archived.has(tree.bossSessionId)),
+  }
+}
+
 export function treesForSession(snapshot, sessionId) {
   if (typeof sessionId !== 'string' || sessionId.length === 0) return []
   return (snapshot?.trees ?? []).filter(tree => tree.bossSessionId === sessionId)

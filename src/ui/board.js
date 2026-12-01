@@ -4,6 +4,7 @@ import { createDetailViews } from './details.js'
 import { NS } from './locale.js'
 import {
   canAction,
+  filterArchivedTrees,
   resolveTask,
   resolveTree,
   rootTask,
@@ -89,17 +90,20 @@ export function createMegaBoard(React, remote, locale, navigation = null) {
           h('span', null, `${t('blockedCount')} ${candidate.blocked}`))))))
   }
 
-  function MegaBoard({ sessionId } = {}) {
+  function MegaBoard({ sessionId, useWorkspaces } = {}) {
     const subscribeLocale = React.useCallback(callback => locale.subscribe(callback), [locale])
     const getLocale = React.useCallback(() => locale.getSnapshot(), [locale])
     const localeSnapshot = React.useSyncExternalStore(subscribeLocale, getLocale, getLocale)
     const t = React.useMemo(() => locale.bind(NS), [locale])
     const board = useBoardSnapshot(remote)
+    const workspaces = useWorkspaces?.(snapshot => snapshot)
+    const archivedSessionIds = workspaces?.archivedSessionIds ?? []
     const sessionScoped = typeof sessionId === 'string' && sessionId.length > 0
     const visibleSnapshot = React.useMemo(() => {
-      if (!sessionScoped || !board.snapshot) return board.snapshot
-      return { ...board.snapshot, trees: treesForSession(board.snapshot, sessionId) }
-    }, [board.snapshot, sessionId, sessionScoped])
+      if (!board.snapshot) return board.snapshot
+      const active = sessionScoped ? board.snapshot : filterArchivedTrees(board.snapshot, archivedSessionIds)
+      return sessionScoped ? { ...active, trees: treesForSession(active, sessionId) } : active
+    }, [board.snapshot, archivedSessionIds, sessionId, sessionScoped])
     const sessionBinding = sessionScoped
       ? board.snapshot?.bindings?.find(binding => binding.sessionId === sessionId)
       : null
