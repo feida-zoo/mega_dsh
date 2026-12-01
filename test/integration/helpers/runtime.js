@@ -47,7 +47,8 @@ export async function createMegaRuntime(t, adapter, config = {}) {
   })
   const service = ctx.get('megaBoard')
   adapter.service = service
-  installMegaTools(ctx)
+  // Match the installed Loader: Host service and tools live in separate fibers.
+  await ctx.plugin({ inject: ['tools', 'megaBoard'], apply: installMegaTools })
   const boss = resumeBoss
     ? (await ctx.agents.resume({ resumeSessionId: sessionId, agentOptions: { provider: 'mock', model: 'mock' } })).agent
     : await ctx.agentLoop.create(sessionId, { provider: 'mock', model: 'mock' }, { cwd: process.cwd() })

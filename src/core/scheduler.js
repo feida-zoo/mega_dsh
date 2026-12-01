@@ -539,7 +539,8 @@ export class Scheduler {
         && task.blockedReasons.some((reason) => reason.type === 'children')) {
         const descendants = this.#descendants(task.id, byId).filter((item) => item.id !== task.id);
         const failed = descendants.filter((item) => item.status === 'failed' || item.status === 'cancelled');
-        if (failed.length > 0) {
+        const unsettled = descendants.filter((item) => !TERMINAL.has(item.status));
+        if (failed.length > 0 && unsettled.length === 0) {
           task.status = 'failed';
           task.error = {
             code: 'descendant_failed',
@@ -552,7 +553,7 @@ export class Scheduler {
             failedTaskIds: failed.map((item) => item.id),
           });
           changed = true;
-        } else if (descendants.every((item) => item.status === 'succeeded')) {
+        } else if (failed.length === 0 && descendants.every((item) => item.status === 'succeeded')) {
           task.status = 'succeeded';
           task.blockedReasons = [];
           task.finishedAt = this.#now();
@@ -1154,6 +1155,12 @@ export class Scheduler {
       const tasks = await this.#repository.listTasks();
       const byId = new Map(tasks.map((item) => [item.id, item]));
       const descendants = this.#descendants(task.id, byId).filter((item) => item.id !== task.id);
+      const unsettled = descendants.filter((item) => !TERMINAL.has(item.status));
+      if (unsettled.length > 0) {
+        throw new InvalidStateError('descendants_incomplete', 'All descendants must settle before finalize', {
+          taskIds: unsettled.map((item) => item.id),
+        });
+      }
       const failed = descendants.filter((item) => item.status === 'failed' || item.status === 'cancelled'
         || item.result?.ok === false);
       if (failed.length > 0 || aggregateResult && failureFromResult(aggregateResult)) {

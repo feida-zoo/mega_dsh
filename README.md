@@ -14,6 +14,7 @@ A native DSH **0.2.2-rc.1** plugin for dynamic **Boss—Admin—Worker** organiz
 - [Install, configure, use, and uninstall](docs/install.md)
 - [Verification results and limitations](docs/verification.md)
 - [Official API evidence](docs/api-evidence.md)
+- [2026-12-01 UX and Session runtime analysis](docs/session-analysis-2026-12-01.md)
 
 ## Quick development check
 
@@ -25,4 +26,4 @@ pnpm test
 pnpm run test:integration
 ```
 
-The orthogonal implementation passes **39 unit tests + 11 isolated native integration tests**. Integration uses scripted models and is not represented as real-model or browser E2E. See the verification record for live installation evidence and its exact boundary.
+The corrected implementation passes **43 unit tests + 12 isolated native integration tests**. Integration uses scripted models and is not represented as real-model or browser E2E. See the verification record for live installation evidence and its exact boundary.

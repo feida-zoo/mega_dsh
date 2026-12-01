@@ -32,6 +32,9 @@ test('ordinary mode remains a plain DSH turn with no Mega task or child', { time
   assert.equal(service.currentSnapshot().trees.length, 0)
   const assistant = boss.session.snapshotEvents().filter(event => event.type === 'assistant/message').at(-1)
   assert.equal(assistant.data.message.content[0].text, 'ordinary response')
+  const systemText = boss.session.snapshotEvents().filter(event => event.type === 'system/message')
+    .flatMap(event => event.data.message.content ?? []).filter(block => block.type === 'text').map(block => block.text).join('\n')
+  assert.doesNotMatch(systemText, /Mega dynamic organization/)
 })
 
 test('two user-created Boss sessions grow independent trees and board roots', { timeout: 30000 }, async t => {

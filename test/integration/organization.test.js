@@ -31,12 +31,15 @@ test('real DSH spawn executes Boss → Admin → two parallel Workers with durab
   assert.equal(root.result.data.failures.length, 0)
 
   const nativeOf = task => task.progressReports.find(report => report.data?.kind === 'native_execution')?.data?.childId
+  const promptText = events => events.filter(event => event.type === 'system/message')
+    .flatMap(event => event.data.message.content ?? []).filter(block => block.type === 'text').map(block => block.text).join('\n')
   const adminId = nativeOf(admins[0])
   assert.ok(adminId)
   const adminHandle = await ctx.sessionPersistence.open(adminId, 'read')
   assert.equal(adminHandle.header.origin, 'subagent')
   assert.equal(adminHandle.header.parentSession, boss.id)
   assert.equal(adminHandle.header.delegationDepth, 1)
+  assert.match(promptText((await adminHandle.read(0, 10000)).events), /Admin in a Mega dynamic organization/)
   await adminHandle.close()
   for (const worker of workers) {
     const childId = nativeOf(worker)
@@ -46,6 +49,7 @@ test('real DSH spawn executes Boss → Admin → two parallel Workers with durab
     assert.equal(handle.header.origin, 'subagent')
     assert.equal(handle.header.parentSession, adminId)
     assert.equal(handle.header.delegationDepth, 2)
+    assert.match(promptText((await handle.read(0, 10000)).events), /Worker in a Mega dynamic organization/)
     assert.ok(worker.result.summary.includes('Completed bounded work'))
     assert.equal(worker.artifacts.length, 1)
     await handle.close()
@@ -55,4 +59,5 @@ test('real DSH spawn executes Boss → Admin → two parallel Workers with durab
   assert.equal(board.trees[0].tasks.length, 4)
   assert.equal(board.trees[0].finalResult.summary, 'Verified the complete dynamic organization result')
   assert.ok(board.trees[0].budget > 0, 'real DSH assistant usage was captured into the token budget')
+  assert.match(promptText(boss.session.snapshotEvents()), /Boss in a Mega dynamic organization/)
 })

@@ -93,6 +93,15 @@ export class SubagentExecutor {
       if (typeof structured.summary !== 'string' || structured.summary.trim().length === 0) {
         throw failure('invalid_output', 'Structured result summary must be non-empty', true, { childId })
       }
+      const reportedError = typeof structured.error === 'string' ? structured.error.trim() : ''
+      const unresolved = Array.isArray(structured.unresolved)
+        ? structured.unresolved.filter(item => typeof item === 'string' && item.trim().length > 0)
+        : []
+      if (reportedError || unresolved.length > 0) {
+        throw failure('execution_incomplete', 'Subagent explicitly reported an error or unresolved work', true, {
+          childId, error: reportedError || null, unresolved,
+        })
+      }
       const usage = this.tokenUsage.get(childId) ?? 0
       return {
         summary: structured.summary,

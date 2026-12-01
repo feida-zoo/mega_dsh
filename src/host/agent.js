@@ -28,11 +28,7 @@ const taskSpecProperties = {
 }
 
 function liveAgent(service, exec) {
-  const agent = exec.agent
-  if (!agent || service.ctx.agents.get(agent.id) !== agent) {
-    throw new Error('Mega tools require the exact live calling Agent')
-  }
-  return agent
+  return service.assertLiveAgent(exec.agent)
 }
 
 function defineDelegate(service) {

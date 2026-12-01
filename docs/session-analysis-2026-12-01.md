@@ -1,0 +1,87 @@
+# Mega UX and Session runtime analysis — 2026-12-01
+
+## Method
+
+Read the two user-named Sessions through the official JSONL Session persistence API, in a separate Cordis Context with read-only handles. Inspect Mega's JSON storage records. No model request, task creation, DSH core modification, or current-session intervention was used.
+
+## UX findings
+
+The New Session switch alone does not provide continuing evidence inside an existing Session. The global board requires users to leave the conversation and manually associate tasks with the Session.
+
+Recommended model:
+
+- Keep the independent base Preset × executionMode choice.
+- Add a Session-scoped **Mega** view after Chat and Trajectory using the public `conversation.view` Slot (`order: 20`; Chat is 0 and Trajectory 10).
+- Filter only with exact `tree.bossSessionId === props.sessionId`; unknown or ordinary Sessions must never fall back to the first global tree.
+- Reuse the same Remote watch/snapshot and scheduler; do not create a second task state.
+- Add a compact global-board action that calls public `ctx.uiWorkspace.openSession(tree.bossSessionId)`. Never pass a child executionEntityId.
+- `openSession` opens the Conversation but has no view parameter. It may restore that Session's previous view; do not misuse data-assembly activation as a Chat-tab switch.
+
+Native Slot registration caveat: `conversation.view` contributions are globally registered even though their rendering scope is a Session. A component returning `null` for ordinary Sessions does not remove the Tab itself. If the product requirement is that ordinary Sessions have no extra Tab at all, conditional registration must be verified separately; it must not be simulated with CSS hiding.
+
+## Session `bd838b3f-605f-4a89-8790-13fc94900595`
+
+Observed evidence:
+
+- 235 Session events, 18 steps, 70 tool calls/results.
+- Two `spawn_teammate` calls were rejected by Mega's intentional out-of-band delegation guard.
+- `mega_delegate` failed with `cannot get property "agents" without inject`.
+- Two subsequent native `subagent` calls were rejected by the same guard.
+- The model therefore completed the repository review serially; this was not a successful dynamic Mega organization.
+- The persisted tree has only a revision-1 Boss container with `status: pending`, `childIds: []`, no result and no execution ID.
+- The root Turn ultimately ended `aborted` with `kind: user`.
+
+Additional probes in that Session exposed two semantic defects in the then-running code:
+
+1. A structured result with non-empty `error` and `unresolved` could still persist as `succeeded` with `result.ok: true`.
+2. Finalization could produce a failed parent while another descendant was still running, leaving a tree whose root could no longer be cancelled through the normal terminal-state controls.
+
+## Session `19323ca2-46a0-406a-98c7-a0ab231398a6`
+
+Observed evidence:
+
+- The user objective was simply `回复ok`, with Standard as the base Preset and Mega enabled independently.
+- `mega_status` failed once with `cannot get property "agents" without inject`.
+- `mega_finalize` failed twice with the same error.
+- The model eventually explained that the actual response was complete but Mega finalization remained unresolved.
+- The native Turn ended `completed`; there was no perpetual native execution.
+- The persisted tree has only a revision-1 Boss container with `status: pending`, `childIds: []`, no result and no execution ID.
+
+The observed “cannot stop Mega” is therefore a finalization/UX failure: a pending root plus repeated corrective attempts. It is not evidence of hidden Admin/Worker processes still running.
+
+## Root causes and local corrections
+
+### Cross-fiber Cordis context narrowing
+
+The isolated harness originally mounted the Host service and tools in one Context. Production loads them as separate plugin fibers. Reading `service.ctx` from the consumer narrows the Context to that consumer's injections, causing the observed `agents` error.
+
+Correction:
+
+- Capture the authoritative Host Context during Host plugin construction.
+- Never use a consumer-facing `service.ctx` for native Agent/Session access.
+- Validate exact live callers through a Host service method using the captured Context.
+- Run the integration harness with separate Host and tool fibers.
+
+A minimal cross-fiber test reproduced the exact production error before the correction and passes afterwards.
+
+### Result semantics
+
+The native result adapter now rejects `execution_incomplete` when a structured result has a non-empty error or unresolved item. It does not turn explicit failure into success.
+
+### Parent terminal consistency
+
+A parent cannot enter `failed` or `succeeded` while any descendant is unsettled. `finalize` rejects early while a descendant is running or otherwise nonterminal. A failed descendant is propagated only after all descendants reach terminal states.
+
+### Scoped role guidance
+
+Removing the old Mega Preset also removed its role prompt. The corrected implementation adds a Mega policy section through `agent.ctx.systemPrompt.section()` only for bound Mega Agents. It tells Boss/Admin to use `mega_delegate` rather than unrelated native team/delegation tools, without changing ordinary Session prompts.
+
+## Regression evidence
+
+Final local results:
+
+- **43 unit tests, 0 failures**.
+- **12 isolated native integration tests, 0 failures**.
+- Coverage includes cross-fiber access, ordinary-mode isolation, first-turn lock, native Boss→Admin→Worker execution, real parallel Workers, explicit result errors, terminal consistency, retries, timeout, cancellation, restart recovery, Host Remote and Client mounting.
+
+These tests do not prove that the already-running old Host module has been replaced, and do not replace the required real-browser visual/interaction pass. No screenshot or real-model success claim is made.

@@ -25,10 +25,13 @@ const terminal = new Set(['succeeded', 'failed', 'cancelled'])
 
 /** One authoritative Host service shared by model tools and the board. */
 export class MegaService extends TypertRemoteService {
-  static inject = ['storageDomain', 'agents', 'sessions', 'subagents']
+  static inject = ['storageDomain', 'agents', 'sessions', 'subagents', 'systemPrompt']
 
   constructor(ctx, config = {}) {
     super(ctx, 'megaBoard')
+    // Cordis narrows service.ctx to a consuming plugin's injection list when
+    // accessed across fibers. Retain the authoritative Host Context explicitly.
+    this.hostCtx = ctx
     this.config = {
       maxDepth: config.maxDepth ?? 2,
       maxChildren: config.maxChildren ?? 16,
@@ -43,6 +46,7 @@ export class MegaService extends TypertRemoteService {
     this.taskByAgent = new Map()
     this.executionById = new Map()
     this.turnNudges = new Map()
+    this.promptDisposers = new Map()
     this.revision = 0
     this.closed = false
     markRemote(this, 'snapshot')
@@ -53,10 +57,10 @@ export class MegaService extends TypertRemoteService {
   }
 
   async [Service.init]() {
-    this.domain = await this.ctx.storageDomain.open(domainSpec)
+    this.domain = await this.hostCtx.storageDomain.open(domainSpec)
     this.repository = new DshTaskRepository(this.domain)
     this.recoveredBatches = await this.repository.recoverBatches()
-    this.executor = new SubagentExecutor(this.ctx, this)
+    this.executor = new SubagentExecutor(this.hostCtx, this)
     this.scheduler = new Scheduler({
       repository: this.repository,
       executor: this.executor,
@@ -78,11 +82,12 @@ export class MegaService extends TypertRemoteService {
       retryInterrupted: true, start: false,
       reason: 'DSH or the Mega plugin restarted; the previous Activation is not assumed to be running',
     })
-    this.ctx.on('session/event', (session, event) => {
+    this.hostCtx.on('session/event', (session, event) => {
       void this.onSessionEvent(session, event).catch(error => this.logError('session_event', error))
     })
-    this.ctx.on('agent/pre-step', async ({ agent, messages }, next) => {
+    this.hostCtx.on('agent/pre-step', async ({ agent, messages }, next) => {
       // Preserve the original request; only await the binding before its first model call.
+      if (await this.isMegaAgent(agent)) this.installAgentPrompt(agent)
       if (agent.session.header.origin !== 'subagent') {
         const binding = await this.lockMode(agent.session)
         if (binding.executionMode === 'mega') {
@@ -93,8 +98,12 @@ export class MegaService extends TypertRemoteService {
       }
       return next()
     })
-    this.ctx.on('agent/turn-stopping', payload => this.onTurnStopping(payload))
-    this.ctx.effect(() => () => this.close())
+    this.hostCtx.on('agent/turn-stopping', payload => this.onTurnStopping(payload))
+    this.hostCtx.on('agent/disposed', ({ agent }) => {
+      this.promptDisposers.delete(agent.id)
+      this.turnNudges.delete(agent.id)
+    })
+    this.hostCtx.effect(() => () => this.close())
   }
 
   async close() {
@@ -107,11 +116,13 @@ export class MegaService extends TypertRemoteService {
     }
     for (const listener of this.listeners) listener(undefined)
     this.listeners.clear()
+    for (const dispose of this.promptDisposers.values()) dispose()
+    this.promptDisposers.clear()
     await this.domain.close()
   }
 
   logError(scope, error) {
-    this.ctx.logger.warn(`mega:${scope}: ${String(error?.message ?? error).replace(/(?:sk|api|key|token)[-_][A-Za-z0-9_-]+/gi, '[redacted]')}`)
+    this.hostCtx.logger.warn(`mega:${scope}: ${String(error?.message ?? error).replace(/(?:sk|api|key|token)[-_][A-Za-z0-9_-]+/gi, '[redacted]')}`)
   }
 
   modeBinding(sessionId) {
@@ -120,8 +131,8 @@ export class MegaService extends TypertRemoteService {
 
   modeView(sessionId) {
     const binding = this.modeBinding(sessionId)
-    const session = this.ctx.sessions.get(sessionId)
-    const boundary = session ? this.ctx.agents.turnBoundaryOf(session) : null
+    const session = this.hostCtx.sessions.get(sessionId)
+    const boundary = session ? this.hostCtx.agents.turnBoundaryOf(session) : null
     const started = boundary ? boundary.openTurnStartSeq !== null || boundary.lastTurn > 0 : Boolean(binding?.locked)
     return {
       sessionId,
@@ -142,7 +153,7 @@ export class MegaService extends TypertRemoteService {
     const { sessionId, executionMode, commandId } = request
     if (!commandId) throw new Error('Mode selection requires a stable commandId')
     if (!['normal', 'mega'].includes(executionMode)) throw new Error('Invalid executionMode')
-    const session = this.ctx.sessions.get(sessionId)
+    const session = this.hostCtx.sessions.get(sessionId)
     if (!session || session.header.origin === 'subagent') throw new Error('Mode selection requires a live ordinary root Session')
     const previous = await this.repository.getCommand(`mode:${commandId}`)
     if (previous) return clone(previous.response)
@@ -173,8 +184,15 @@ export class MegaService extends TypertRemoteService {
     return binding
   }
 
+  assertLiveAgent(agent) {
+    if (!agent || this.hostCtx.agents.get(agent.id) !== agent) {
+      throw new Error('Mega tools require the exact live calling Agent')
+    }
+    return agent
+  }
+
   async isMegaAgent(agent) {
-    if (this.ctx.agents.get(agent.id) !== agent) return false
+    if (this.hostCtx.agents.get(agent.id) !== agent) return false
     if (agent.session.header.origin !== 'subagent') {
       return this.modeBinding(agent.id)?.executionMode === 'mega'
     }
@@ -194,7 +212,7 @@ export class MegaService extends TypertRemoteService {
     if (event.type !== 'user/message' || event.data.source.kind !== 'user') return
     if (session.header.origin === 'subagent') return
     if ((await this.lockMode(session)).executionMode !== 'mega') return
-    const agent = this.ctx.agents.get(session.id)
+    const agent = this.hostCtx.agents.get(session.id)
     if (!agent) return
     const objective = textContent(event.data.content).trim()
     if (!objective) return
@@ -245,7 +263,7 @@ export class MegaService extends TypertRemoteService {
 
   async canDelegate(agent, signal) {
     signal?.throwIfAborted()
-    if (this.ctx.agents.get(agent.id) !== agent) return false
+    if (this.hostCtx.agents.get(agent.id) !== agent) return false
     const depth = agent.session.header.delegationDepth ?? 0
     if (depth >= this.config.maxDepth) return false
     if (agent.session.header.origin !== 'subagent') {
@@ -515,6 +533,31 @@ export class MegaService extends TypertRemoteService {
     this.executionById.delete(executionId)
     if (record && !record.activation) this.taskByAgent.delete(record.childId)
     this.stateChanged()
+  }
+
+  installAgentPrompt(agent) {
+    if (this.promptDisposers.has(agent.id)) return
+    const systemPrompt = agent.ctx.get('systemPrompt') ?? this.hostCtx.get('systemPrompt')
+    if (!systemPrompt) return
+    const role = agent.session.header.origin === 'subagent'
+      ? (agent.session.header.delegationDepth === 1 ? 'Admin' : 'Worker')
+      : 'Boss'
+    const responsibility = role === 'Boss'
+      ? 'Analyze the user objective, decide whether Admins are actually needed, and use only mega_delegate for child organization. Verify evidence and use mega_finalize for final delivery.'
+      : role === 'Admin'
+        ? 'Own this bounded subdomain. Use only mega_delegate when Workers are actually needed, supervise native completion notices, and report failures without concealing them.'
+        : 'Execute only this bounded Worker task. Do not delegate. Use mega_report and then structured_output with complete evidence, artifacts, errors, and unresolved items.'
+    const disposer = systemPrompt.section({
+      name: 'mega:policy', order: 650,
+      text: `You are the ${role} in a Mega dynamic organization. ${responsibility} Use mega_status for authoritative task state. Never use unrelated subagent/workflow/team tools for Mega work. Never claim unfinished or failed work succeeded.`,
+    })
+    this.promptDisposers.set(agent.id, disposer)
+    agent.ctx.effect(() => disposer, 'mega: agent policy')
+    // Keep a Host-owned disposer as well: plugin unload does not dispose Agents.
+    this.hostCtx.effect(() => () => {
+      this.promptDisposers.delete(agent.id)
+      disposer()
+    }, 'mega: policy owner')
   }
 
   async onTurnStopping({ agent, signal }) {
