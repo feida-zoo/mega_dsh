@@ -6,6 +6,8 @@
 - Node `>=24.9.0` and pnpm 11 for development.
 - A configured model route supplied by DSH. Mega does not store API keys.
 
+Official `plugin_manager` operations change every Session in the selected Profile and require danger-full-access or an approved operation. Bundle installation invokes pnpm through the official installer; pnpm is not only a development-time tool.
+
 ## Development setup
 
 From the project directory:
@@ -32,7 +34,7 @@ Use DSH's official Bundle installation path (`plugin_manager`, action `install_b
 }
 ```
 
-The operation installs `@mega-dsh/mega`, selects the Bundle, and reports whether activation was applied. A failure or `restart-required` result is not a successful installation. After Client changes, rebuild with `pnpm run build`; if the running Host has not picked up the new patch or Preset roster, restart DSH and refresh the existing GUI page. Do not start a replacement Web server.
+The operation installs `@mega-dsh/mega`, selects the Bundle, and reports whether activation was applied. A failure or `restart-required` result is not a successful installation. After Client changes, rebuild with `pnpm run build`; if the running Host has not picked up the new patch or execution-mode switch, restart DSH and refresh the existing GUI page. Do not start a replacement Web server.
 
 To disable without removing the package, use official `set_bundle` with target `@mega-dsh/mega` and `enabled: false`.
 
@@ -41,7 +43,7 @@ To disable without removing the package, use official `set_bundle` with target `
 1. Manually create an ordinary root Session.
 2. Keep the existing **Agent Preset** as Standard, PTC, Minimal, or another base composition; Mega does not replace it.
 3. Before sending the first message, enable the separate **Mega 动态组织 / Mega dynamic organization** switch in the New Session options.
-4. Send the objective. The first pre-step locks the independent execution-mode binding and, only for Mega, creates the root Boss container.
+4. Send the objective. The first pre-step locks the independent execution-mode binding. The Boss container is created lazily only when a real Mega delegation or finalization occurs; a plain reply creates no empty task tree.
 5. The Boss decides whether the objective needs Admins. Each Admin decides whether it needs Workers.
 
 Leaving the switch off preserves ordinary DSH behavior with the selected base Preset. An already-started ordinary Session cannot be converted. To use Mega for a new objective, manually create a new root Session and enable Mega before its first message.

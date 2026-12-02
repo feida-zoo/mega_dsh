@@ -1,0 +1,15 @@
+# Test-only direct-source composition; no package installation in headless Profile.
+- insert:
+    - id: mega
+      name: '/Volumes/data/workspace/code/mega_dsh/src/host/index.js'
+      config:
+        maxDepth: 2
+        maxChildren: 16
+        maxAgents: 64
+        maxConcurrent: 4
+        maxAttempts: 3
+        taskTimeoutMs: 120000
+        allowNestedAdmins: false
+    - id: mega-agent
+      name: '/Volumes/data/workspace/code/mega_dsh/src/host/agent.js'
+      config: {}

@@ -5,6 +5,7 @@ import {
   LimitError,
   NotFoundError,
   RevisionConflictError,
+  SchedulerError,
   StaleExecutionError,
   ValidationError,
 } from './errors.js';
@@ -48,7 +49,6 @@ function integer(value, field, fallback, minimum = 0) {
 }
 
 function errorRecord(error, fallbackCode = 'execution_failed') {
-  if (isObject(error) && error.code === 'task_cancelled') return copy(error);
   const source = isObject(error) ? error : {};
   const code = typeof source.code === 'string' ? source.code : fallbackCode;
   const message = typeof source.message === 'string'
@@ -229,11 +229,28 @@ export class Scheduler {
     if (commandId === undefined || commandId === null) return operation();
     requireString(commandId, 'commandId');
     const previous = await this.#repository.getCommand(commandId);
+    if (previous?.status === 'pending') {
+      throw new SchedulerError('command_incomplete', `Command ${commandId} requires recovery review`, { commandId });
+    }
     if (previous) return copy(previous.response);
-    const response = await operation();
+    await this.#repository.saveCommand({
+      commandId, type, status: 'pending', response: null, createdAt: this.#now(),
+    });
+    let response;
+    try {
+      response = await operation();
+    } catch (error) {
+      if ([ValidationError, InvalidStateError, DependencyError, LimitError, NotFoundError, RevisionConflictError]
+        .some(ErrorType => error instanceof ErrorType)) {
+        // Deterministic pre-commit rejection has no business side effect to replay.
+        await this.#repository.deleteCommand?.(commandId);
+      }
+      throw error;
+    }
     await this.#repository.saveCommand({
       commandId,
       type,
+      status: 'completed',
       response: copy(response),
       createdAt: this.#now(),
     });
@@ -383,7 +400,12 @@ export class Scheduler {
   }
 
   #assertAcyclic(tasks) {
-    const graph = new Map(tasks.map((task) => [task.id, task.dependsOn]));
+    const graph = new Map(tasks.map((task) => [task.id, [...task.dependsOn]]));
+    // Aggregation adds a parent -> child wait edge. A child dependency back to
+    // its parent would otherwise leave both pending forever without a cycle error.
+    for (const task of tasks) {
+      if (task.parentId && graph.has(task.parentId)) graph.get(task.parentId).push(task.id);
+    }
     const visiting = new Set();
     const visited = new Set();
     const visit = (id) => {
@@ -484,6 +506,9 @@ export class Scheduler {
       if (commandId !== null) {
         requireString(commandId, 'commandId');
         const previousCommand = await this.#repository.getCommand(commandId);
+        if (previousCommand?.status === 'pending') {
+          throw new SchedulerError('command_incomplete', `Command ${commandId} requires recovery review`, { commandId });
+        }
         if (previousCommand) return copy(previousCommand.response);
       }
       const parent = await this.#requireTask(parentId);
@@ -554,14 +579,16 @@ export class Scheduler {
       // A parent whose own execution has completed waits for descendants. Each
       // child settlement re-enters this path: all success releases the block;
       // any failure makes the parent strictly failed, never falsely succeeded.
-      if (!task.paused && ['pending', 'blocked'].includes(task.status) && task.result?.ok && task.childIds.length > 0
+      if (!task.paused && ['pending', 'blocked'].includes(task.status) && task.result && task.childIds.length > 0
         && task.blockedReasons.some((reason) => reason.type === 'children')) {
         const descendants = this.#descendants(task.id, byId).filter((item) => item.id !== task.id);
         const failed = descendants.filter((item) => item.status === 'failed' || item.status === 'cancelled');
         const unsettled = descendants.filter((item) => !TERMINAL.has(item.status));
-        if (failed.length > 0 && unsettled.length === 0) {
+        if (unsettled.length > 0) continue;
+        const ownFailure = task.result.ok === false;
+        if ((failed.length > 0 || ownFailure) && unsettled.length === 0) {
           task.status = 'failed';
-          task.error = {
+          if (!ownFailure || !task.error) task.error = {
             code: 'descendant_failed',
             message: 'At least one descendant did not succeed',
             retryable: false,
@@ -588,6 +615,7 @@ export class Scheduler {
       let reasons = [];
       if (task.paused) {
         status = 'pending';
+        reasons = task.blockedReasons;
       } else if (dependencies.failed.length > 0) {
         status = 'blocked';
         reasons = [{ type: 'dependencies', taskIds: dependencies.failed, reason: 'dependency_failed' }];
@@ -671,6 +699,17 @@ export class Scheduler {
 
   async #startTask(task, allTasks) {
     if (task.container) return { started: false, changed: false };
+    if (task.attempt >= task.retry.maxAttempts) {
+      const from = task.status;
+      task.status = 'failed';
+      task.finishedAt = this.#now();
+      task.availableAt = null;
+      task.error = {
+        code: 'retry_limit', message: `Task ${task.id} has reached maxAttempts=${task.retry.maxAttempts}`, retryable: false,
+      };
+      await this.#commit(task, task.revision, 'retry_limit', { from, attempt: task.attempt });
+      return { started: false, changed: true };
+    }
     const reserve = task.budget.reserve;
     const usage = this.#budgetUsage(this.#treeTasks(allTasks, task.sessionId));
     const treeLimit = await this.#treeBudgetLimit(task.sessionId);
@@ -808,7 +847,33 @@ export class Scheduler {
     const task = await this.#requireTask(taskId);
     const active = this.#activeFor(task, executionId, false);
     if (!active) return null;
-    return this.#completeLoaded(task, active, result);
+    try {
+      return await this.#completeLoaded(task, active, result);
+    } catch (rawError) {
+      const error = errorRecord(rawError, 'result_processing_failed');
+      error.retryable = false;
+      const latest = await this.#requireTask(taskId);
+      if (latest.executionId !== executionId || TERMINAL.has(latest.status)) return copy(latest);
+      const current = this.#active.get(taskId);
+      if (latest.status === 'running' && current?.executionId === executionId) {
+        return this.#failLoaded(latest, current, error);
+      }
+      if (latest.status !== 'running') return copy(latest);
+      // releaseActive may already have run before a durable commit failed.
+      // Repair the persisted running state without charging the execution twice.
+      latest.status = 'failed';
+      latest.executionId = null;
+      latest.availableAt = null;
+      latest.finishedAt = this.#now();
+      latest.error = error;
+      const usage = nonNegative(result?.usage?.amount ?? result?.cost, 'result.usage.amount', active.reserve);
+      latest.budget.used += usage;
+      latest.budget.reserved = 0;
+      this.#finishExecution(latest, executionId, 'failed', this.#now(), error, usage);
+      await this.#commit(latest, latest.revision, 'execution_commit_failed', { error });
+      await this.#pump();
+      return copy(latest);
+    }
   }
 
   async #completeLoaded(task, active, rawResult) {
@@ -890,6 +955,34 @@ export class Scheduler {
   }
 
   async #failLoaded(task, active, rawError) {
+    try {
+      return await this.#failLoadedInternal(task, active, rawError);
+    } catch (rawFailure) {
+      const error = errorRecord(rawFailure, 'failure_processing_failed');
+      error.retryable = false;
+      const latest = await this.#requireTask(task.id);
+      if (latest.executionId !== active.executionId || TERMINAL.has(latest.status)) return copy(latest);
+      const current = this.#active.get(task.id);
+      if (latest.status === 'running' && current?.executionId === active.executionId) {
+        return this.#failLoadedInternal(latest, current, error);
+      }
+      if (latest.status !== 'running') return copy(latest);
+      latest.status = 'failed';
+      latest.executionId = null;
+      latest.availableAt = null;
+      latest.finishedAt = this.#now();
+      latest.error = error;
+      const usage = nonNegative(rawError?.usage?.amount, 'error.usage.amount', active.reserve);
+      latest.budget.used += usage;
+      latest.budget.reserved = 0;
+      this.#finishExecution(latest, active.executionId, 'failed', this.#now(), error, usage);
+      await this.#commit(latest, latest.revision, 'failure_commit_failed', { error });
+      await this.#pump();
+      return copy(latest);
+    }
+  }
+
+  async #failLoadedInternal(task, active, rawError) {
     const error = errorRecord(rawError);
     error.at = this.#now();
     error.attempt = active.attempt;
@@ -899,10 +992,20 @@ export class Scheduler {
     this.#releaseActive(task, active, error.code === 'execution_timeout' ? 'timeout' : 'failed', usage, error);
     task.executionId = null;
     task.error = error;
+    const allTasks = await this.#repository.listTasks();
+    const byId = new Map(allTasks.map((item) => [item.id, item]));
+    const descendants = this.#descendants(task.id, byId).filter((item) => item.id !== task.id);
+    const unsettled = descendants.filter((item) => !TERMINAL.has(item.status));
     const retryable = error.retryable !== false && error.code !== 'budget_exhausted';
     const retry = retryable && task.attempt < task.retry.maxAttempts;
     const from = task.status;
-    if (retry) {
+    if (unsettled.length > 0) {
+      task.status = 'pending';
+      task.availableAt = null;
+      task.finishedAt = null;
+      task.result = { ok: false, summary: error.message, data: null, completedAt: this.#now() };
+      task.blockedReasons = [{ type: 'children', taskIds: unsettled.map((item) => item.id), reason: 'children_incomplete' }];
+    } else if (retry) {
       task.status = 'pending';
       task.availableAt = this.#now() + this.#retryDelay(task);
       task.finishedAt = null;
@@ -1275,6 +1378,27 @@ export class Scheduler {
           retryAt: task.availableAt,
         });
         interrupted.push(task.id);
+      }
+      for (const taskId of interrupted) {
+        const task = tasks.find((item) => item.id === taskId);
+        if (!task) continue;
+        const byId = new Map(tasks.map((item) => [item.id, item]));
+        const descendants = this.#descendants(task.id, byId).filter((item) => item.id !== task.id);
+        const unsettled = descendants.filter((item) => !TERMINAL.has(item.status));
+        if (unsettled.length === 0) continue;
+        task.status = 'pending';
+        task.availableAt = null;
+        task.finishedAt = null;
+        task.result = {
+          ok: false,
+          summary: task.error?.message ?? reason,
+          data: null,
+          completedAt: this.#now(),
+        };
+        task.blockedReasons = [{ type: 'children', taskIds: unsettled.map((item) => item.id), reason: 'children_incomplete' }];
+        await this.#commit(task, task.revision, 'execution_interrupted_waiting', {
+          taskIds: unsettled.map((item) => item.id),
+        });
       }
       await this.#refresh(tasks);
       if (start) await this.#pump();

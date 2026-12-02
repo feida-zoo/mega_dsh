@@ -98,7 +98,7 @@ The original global lifetime token cap caused the three Admin failures: actual u
 
 Final local results:
 
-- **57 unit tests, 0 failures**.
+- **68 unit tests, 0 failures**.
 - **19 isolated native integration tests, 0 failures**, including Admin survival across Worker timeout/replacement, no-child direct delivery without corrective notices, strict Host and Client budget-action payloads, isolated hot tree budgets, persisted settings, Boss interactivity while descendants run, native supervision-source classification and Worker re-dispatch under a replacement Admin.
 - Coverage includes cross-fiber access, ordinary-mode isolation, first-turn lock, native Boss→Admin→Worker execution, real parallel Workers, explicit result errors, terminal consistency, retries, timeout, cancellation, restart recovery, Host Remote and Client mounting.
 

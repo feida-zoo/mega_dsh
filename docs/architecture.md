@@ -24,7 +24,7 @@ A Mega-only `ctx.tools.guard()` prevents the base Preset's unrelated `subagent`,
 4. A normal root records and locks `normal`, then calls unchanged `next()`. No Mega task, child Agent, or additional model request is created.
 5. A Session with an open/completed turn cannot change execution mode; the Host rejects late conversion even if the Client state changes. No child is created at Session creation or selection time.
 
-The root Boss container never enters the native executor. This prevents accidentally starting a second Boss under the same user Session.
+The first pre-step locks the mode without creating a root. `mega_delegate` and `mega_finalize` lazily adopt the current user objective into the root Boss container. Plain answers and clarification questions therefore create no empty Mega task and no corrective context noise. The root Boss container never enters the native executor, preventing a second Boss under the same user Session.
 
 ## Dynamic scheduling
 

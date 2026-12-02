@@ -158,6 +158,7 @@ export class SubagentExecutor {
         ? 'Decide from the actual objective whether to create Workers with mega_delegate. Supervise their results, replace failures when useful, and do not report completion while necessary work is unfinished.'
         : 'Execute only this bounded task. You cannot create more Agents. Use authorized tools as needed and preserve concrete evidence.',
       'Before finishing, call mega_report with a complete self-contained summary, evidence, artifacts and unresolved issues. Then call structured_output with the same complete result.',
+      'For review/audit tasks, put discovered project defects in findings, not unresolved. unresolved means only work remaining in your own task.',
       'Never claim success for missing, failed, or incomplete work. Do not include credentials in reports.',
     ].filter(Boolean).join('\n\n')
   }
@@ -181,6 +182,7 @@ export const nativeResultSchema = {
       },
     },
     unresolved: { type: 'array', items: { type: 'string' } },
+    findings: { type: 'array', items: { type: 'string' } },
     error: { type: 'string' },
   },
   required: ['summary', 'evidence', 'artifacts', 'unresolved', 'error'],

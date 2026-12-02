@@ -52,7 +52,7 @@ test('non-empty unresolved work rejects success instead of being silently discar
 
 test('a complete structured result still preserves evidence and artifacts', async () => {
   const executor = fixture({
-    ...valid, artifacts: [{ name: 'report', uri: 'https://example.test/report', description: 'Evidence' }],
+    ...valid, findings: ['Project issue discovered'], artifacts: [{ name: 'report', uri: 'https://example.test/report', description: 'Evidence' }],
   })
   const result = await executor.execute({
     task: task(), executionId: 'execution-valid', attempt: 1, signal: new AbortController().signal,
@@ -60,4 +60,5 @@ test('a complete structured result still preserves evidence and artifacts', asyn
   assert.equal(result.summary, 'Concrete result')
   assert.equal(result.artifacts.length, 1)
   assert.equal(result.data.evidence[0], 'observed')
+  assert.deepEqual(result.data.findings, ['Project issue discovered'])
 })

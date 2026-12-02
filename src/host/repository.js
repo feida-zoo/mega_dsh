@@ -98,11 +98,15 @@ export class DshTaskRepository {
   async getCommand(commandId) { return clone(this.commands.get(storageKey(commandId))) ?? null }
 
   async saveCommand(command) {
-    if (this.commands.get(storageKey(command.commandId)) !== undefined) {
+    const current = this.commands.get(storageKey(command.commandId))
+    const completingPending = current?.status === 'pending' && command.status === 'completed'
+    if (current !== undefined && !completingPending) {
       throw new SchedulerError('command_exists', `Command ${command.commandId} already exists`)
     }
     await this.commands.put(storageKey(command.commandId), clone(command))
   }
+
+  async deleteCommand(commandId) { return this.commands.delete(storageKey(commandId)) }
 
   snapshot() {
     return clone({

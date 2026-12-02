@@ -66,7 +66,8 @@ function defineReport(service) {
           },
         },
       },
-      unresolved: { type: 'array', required: true, items: { type: 'string' }, description: 'Every unresolved issue; empty only when none remain.' },
+      unresolved: { type: 'array', required: true, items: { type: 'string' }, description: 'Work remaining in this task only; empty when your own work is done. Project defects belong in findings.' },
+      findings: { type: 'array', items: { type: 'string' }, description: 'Optional discoveries about the reviewed system, separate from unfinished task work.' },
       error: { type: 'string', required: true, description: 'Empty string on success; otherwise the concrete error.' },
     },
     output,
@@ -99,7 +100,7 @@ function defineFinalize(service) {
       verified: { type: 'boolean', required: true, description: 'True only after every completion criterion has been checked against evidence.' },
     },
     output,
-    execute: (args, exec) => service.finalize(liveAgent(service, exec), args, exec.signal),
+    execute: (args, exec) => service.finalize(liveAgent(service, exec), args, exec.signal, exec),
   })
 }
 

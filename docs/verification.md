@@ -6,7 +6,7 @@ The final local commands are run without installing or triggering Mega in the us
 
 | Command | Result | Meaning |
 | --- | --- | --- |
-| `pnpm test` | **57 passed, 0 failed** | Deterministic scheduler, per-tree hot budgets, native parent replacement, result-semantics, Session filtering, archive recovery and UI pure-function unit tests |
+| `pnpm test` | **68 passed, 0 failed** | Deterministic scheduler, per-tree hot budgets, native parent replacement, result-semantics, Session filtering, archive recovery and UI pure-function unit tests |
 | `pnpm run test:integration` | **19 passed, 0 failed** | Real Cordis/AgentLoop/Session/Subagent/Remote runtime with scripted models, including nonblocking Boss interactivity, persisted budget settings, cross-fiber injection, native Admin replacement and supervision presentation |
 | `pnpm run build` | Browser bundle generated successfully | `client.js` is rebuilt from `src/client.js` and UI modules |
 | `pnpm run check` | Syntax and target-version checks passed | Host, Client source, scripts and tests |
@@ -75,6 +75,12 @@ The user-run simple Session showed that the Boss answered first, then displayed 
 ### Admin coordination timeout
 
 A real user Session showed two Admins exhausting three attempts after 120-second execution timeouts, with Workers subsequently aborted or failing with an unavailable parent. The default Admin timeout is now null because it coordinates an open-ended native subtree; Workers keep `taskTimeoutMs`. Version 0.1.3 was applied after the old tree had no active execution. The new integration test proves a Worker timeout and successful replacement while the original Admin survives and final delivery succeeds. Historical task deadlines are not rewritten.
+
+### Lazy delivery and scheduler hardening
+
+Version 0.1.4 removes the unsafe assistant-text auto-finalization experiment. Mega adopts its Boss only on actual delegation/finalization, so a plain answer or clarification question creates no task and no internal corrective notice. When a visible response already exists in the same Turn, successful finalization uses the official ToolRunContext `concludeTurn()` action instead of producing a duplicate answer.
+
+Regression tests now cover mixed parent/dependency cycles, parent failure with running descendants, pause/resume and recovery aggregation, invalid result and completion/failure commit failures with real usage preservation, deterministic same-key retries, native cancellation metadata, and maxAttempts guards.
 
 ## Not executed
 

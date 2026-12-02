@@ -19,7 +19,7 @@ for (const file of await readdir(`${storeRoot}/tasks`)) {
 tasks.sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id))
 
 const ctx = new Context()
-await JsonlPersistence.apply(ctx, { root: sessionRoot })
+await JsonlPersistence.apply(ctx, { root: sessionRoot, compression: process.env.DSH_SESSION_COMPRESSION })
 const clip = (value, length = 600) => typeof value === 'string' && value.length > length ? `${value.slice(0, length)}…` : value
 const textOf = content => (content ?? []).filter(block => block?.type === 'text').map(block => block.text).join('\n')
 async function nativeState(id) {

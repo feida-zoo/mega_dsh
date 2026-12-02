@@ -95,12 +95,7 @@ export class MegaService extends TypertRemoteService {
       // Preserve the original request; only await the binding before its first model call.
       if (await this.isMegaAgent(agent)) this.installAgentPrompt(agent)
       if (agent.session.header.origin !== 'subagent') {
-        const binding = await this.lockMode(agent.session)
-        if (binding.executionMode === 'mega') {
-          const objective = messages.filter(message => message.source.kind === 'user')
-            .map(message => textContent(message.content)).join('\n').trim()
-          if (objective) await this.ensureBoss(agent, objective)
-        }
+        await this.lockMode(agent.session)
       }
       return next()
     })
@@ -219,16 +214,7 @@ export class MegaService extends TypertRemoteService {
     this.executor.observeSessionEvent(session, event)
     if (event.type !== 'user/message' || event.data.source.kind !== 'user') return
     if (session.header.origin === 'subagent') return
-    if ((await this.lockMode(session)).executionMode !== 'mega') return
-    const agent = this.hostCtx.agents.get(session.id)
-    if (!agent) return
-    const objective = textContent(event.data.content).trim()
-    if (!objective) return
-    try {
-      await this.ensureBoss(agent, objective)
-    } catch (error) {
-      this.logError('boss_binding', error)
-    }
+    await this.lockMode(session)
   }
 
   async ensureBoss(agent, objective) {
@@ -250,6 +236,16 @@ export class MegaService extends TypertRemoteService {
     })
     this.stateChanged()
     return root
+  }
+
+  async ensureBossForAgent(agent) {
+    const existing = await this.rootForAgent(agent)
+    if (existing) return existing
+    const objective = [...agent.session.snapshotEvents()].reverse()
+      .find(event => event.type === 'user/message' && event.data.source.kind === 'user')
+    const text = objective ? textContent(objective.data.content).trim() : ''
+    if (!text) throw new Error('Mega requires an actual user objective before creating its Boss task')
+    return this.ensureBoss(agent, text)
   }
 
   async rootForAgent(agent) {
@@ -284,8 +280,7 @@ export class MegaService extends TypertRemoteService {
   async delegate(agent, args, signal) {
     signal.throwIfAborted()
     if (!await this.canDelegate(agent, signal)) throw new Error('Delegation is denied at this role/depth')
-    const root = await this.rootForAgent(agent)
-    if (!root) throw new Error('No Mega Boss binding exists for this Agent')
+    const root = await this.ensureBossForAgent(agent)
     const parent = agent.session.header.origin === 'subagent'
       ? await this.taskForAgent(agent)
       : root
@@ -341,6 +336,7 @@ export class MegaService extends TypertRemoteService {
       data: {
         ...(args.data && typeof args.data === 'object' ? args.data : {}),
         unresolved: args.unresolved,
+        findings: args.findings ?? [],
         error: args.error,
       },
       evidence: args.evidence,
@@ -380,13 +376,12 @@ export class MegaService extends TypertRemoteService {
     return { bound: true, rootTaskId: root.id, tasks: tasks.map(task => this.taskView(task)) }
   }
 
-  async finalize(agent, args, signal) {
+  async finalize(agent, args, signal, toolExec) {
     signal.throwIfAborted()
     if (agent.session.header.origin === 'subagent') throw new Error('Only the root Boss can finalize a Mega tree')
     if (this.modeBinding(agent.id)?.executionMode !== 'mega') throw new Error('The current Session is not Mega')
     if (args.verified !== true) throw new Error('Finalization requires verified=true after checking all completion criteria')
-    const root = await this.rootForAgent(agent)
-    if (!root) throw new Error('No Mega root task exists')
+    const root = await this.ensureBossForAgent(agent)
     const tasks = await this.scheduler.listTasks({ sessionId: root.sessionId })
     const descendants = tasks.filter(task => task.id !== root.id)
     const artifacts = [...(args.artifacts ?? [])]
@@ -409,6 +404,11 @@ export class MegaService extends TypertRemoteService {
       metadata: { verified: true, verifiedBy: agent.id },
       usage: { amount: 0 },
     }, { commandId: `finalize:${root.id}:${args.idempotencyKey}` })
+    const currentTurn = [...agent.session.snapshotEvents()].reverse()
+      .find(event => event.type === 'turn/start')?.data?.turn
+    const hasVisibleResponse = agent.session.snapshotEvents().some(event => event.type === 'assistant/message'
+      && event.data.turn === currentTurn && textContent(event.data.message.content).trim().length > 0)
+    if (result.status === 'succeeded' && hasVisibleResponse) toolExec?.concludeTurn()
     return {
       ok: result.status === 'succeeded',
       taskId: result.id,

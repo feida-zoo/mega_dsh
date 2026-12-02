@@ -82,7 +82,9 @@ export class MemoryTaskRepository {
   }
 
   async saveCommand(command) {
-    if (this.#commands.has(command.commandId)) {
+    const current = this.#commands.get(command.commandId);
+    const completingPending = current?.status === 'pending' && command.status === 'completed';
+    if (current && !completingPending) {
       throw new SchedulerError(
         'command_exists',
         `Command ${command.commandId} already exists`,
@@ -90,6 +92,10 @@ export class MemoryTaskRepository {
       );
     }
     this.#commands.set(command.commandId, copy(command));
+  }
+
+  async deleteCommand(commandId) {
+    this.#commands.delete(commandId);
   }
 
   snapshot() {

@@ -3,5 +3,7 @@ node_modules/
 coverage/
 .dsh-test/
 artifacts/test-*
+artifacts/real-e2e/
+scripts/e2e/*.local.patch.yml
 *.log
 .DS_Store

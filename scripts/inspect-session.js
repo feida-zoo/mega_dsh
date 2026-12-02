@@ -26,7 +26,7 @@ const compactEvent = event => {
 }
 
 try {
-  await JsonlPersistence.apply(ctx, { root })
+  await JsonlPersistence.apply(ctx, { root, compression: process.env.DSH_SESSION_COMPRESSION })
   for (const id of ids) {
     const handle = await ctx.sessionPersistence.open(id, 'read')
     const events = []

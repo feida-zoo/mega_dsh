@@ -1,0 +1,10 @@
+# Test-only overlay: redirect all durable execution state for one isolated run.
+- id: session-persistence-jsonl
+  name: '@deepseek-ai/dsh-session-persistence-jsonl'
+  config:
+    root: !!js process.env.MEGA_E2E_ROOT + '/sessions'
+    compression: none
+- id: storage-json
+  name: '@deepseek-ai/dsh-storage-json'
+  config:
+    root: !!js process.env.MEGA_E2E_ROOT + '/storage'
