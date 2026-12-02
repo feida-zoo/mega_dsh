@@ -281,7 +281,7 @@ test('retry cannot bypass a finite per-task budget', async () => {
     retry: { maxAttempts: 2, backoffMs: 0 },
   }));
   await scheduler.start();
-  executor.fail('root', new Error('retry me'));
+  executor.fail('root', Object.assign(new Error('retry me'), { usage: { amount: 2 } }));
   await scheduler.whenIdle();
 
   const task = await scheduler.getTask('root');

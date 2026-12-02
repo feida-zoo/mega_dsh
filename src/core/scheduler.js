@@ -688,7 +688,7 @@ export class Scheduler {
     }
   }
 
-  #releaseActive(task, active, outcome, usage = active.reserve, error = null) {
+  #releaseActive(task, active, outcome, usage = 0, error = null) {
     this.#timers.clearTimeout(active.timer);
     this.#active.delete(task.id);
     task.budget.reserved = Math.max(0, task.budget.reserved - active.reserve);
@@ -796,11 +796,27 @@ export class Scheduler {
     return { started: true, changed: true };
   }
 
+  #occupiedSlots(tasks) {
+    const byId = new Map(tasks.map((task) => [task.id, task]));
+    let occupied = 0;
+    for (const taskId of this.#active.keys()) {
+      const task = byId.get(taskId);
+      if (!task) continue;
+      const descendants = this.#descendants(task.id, byId).filter((item) => item.id !== task.id);
+      // A coordinator waiting on live descendants must not starve those same
+      // descendants. Its native ownership remains active; only the scheduling
+      // capacity accounting changes.
+      if (descendants.some((item) => !TERMINAL.has(item.status))) continue;
+      occupied += 1;
+    }
+    return occupied;
+  }
+
   async #pump() {
     let tasks = await this.#repository.listTasks();
     for (let pass = 0; pass <= tasks.length; pass += 1) {
       const refreshed = await this.#refresh(tasks);
-      const capacity = this.#limits.maxConcurrent - this.#active.size;
+      const capacity = this.#limits.maxConcurrent - this.#occupiedSlots(tasks);
       if (capacity <= 0) break;
       const ready = tasks
         .filter((task) => task.status === 'ready' && !task.container && !this.#active.has(task.id))
@@ -816,7 +832,7 @@ export class Scheduler {
       for (const task of ready.slice(0, capacity)) {
         const result = await this.#startTask(task, tasks);
         progressed ||= result.changed;
-        if (this.#active.size >= this.#limits.maxConcurrent) break;
+        if (this.#occupiedSlots(tasks) >= this.#limits.maxConcurrent) break;
       }
       if (!progressed) break;
       tasks = await this.#repository.listTasks();
@@ -866,7 +882,7 @@ export class Scheduler {
       latest.availableAt = null;
       latest.finishedAt = this.#now();
       latest.error = error;
-      const usage = nonNegative(result?.usage?.amount ?? result?.cost, 'result.usage.amount', active.reserve);
+      const usage = nonNegative(result?.usage?.amount ?? result?.cost, 'result.usage.amount', 0);
       latest.budget.used += usage;
       latest.budget.reserved = 0;
       this.#finishExecution(latest, executionId, 'failed', this.#now(), error, usage);
@@ -972,7 +988,7 @@ export class Scheduler {
       latest.availableAt = null;
       latest.finishedAt = this.#now();
       latest.error = error;
-      const usage = nonNegative(rawError?.usage?.amount, 'error.usage.amount', active.reserve);
+      const usage = nonNegative(rawError?.usage?.amount, 'error.usage.amount', 0);
       latest.budget.used += usage;
       latest.budget.reserved = 0;
       this.#finishExecution(latest, active.executionId, 'failed', this.#now(), error, usage);
@@ -987,7 +1003,7 @@ export class Scheduler {
     error.at = this.#now();
     error.attempt = active.attempt;
     error.executionId = active.executionId;
-    const usage = nonNegative(rawError?.usage?.amount, 'error.usage.amount', active.reserve);
+    const usage = nonNegative(rawError?.usage?.amount, 'error.usage.amount', 0);
     active.controller.abort(error);
     this.#releaseActive(task, active, error.code === 'execution_timeout' ? 'timeout' : 'failed', usage, error);
     task.executionId = null;
@@ -1354,7 +1370,6 @@ export class Scheduler {
           this.#active.delete(task.id);
         }
         const reserved = task.budget.reserved;
-        task.budget.used += reserved;
         task.budget.reserved = 0;
         const error = {
           code: 'execution_interrupted',

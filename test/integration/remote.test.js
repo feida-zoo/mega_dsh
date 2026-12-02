@@ -37,6 +37,15 @@ test('strict Host Remote invokes actions and streams authoritative snapshots', {
     },
   })
   assert.equal(replayed.value.revision, paused.value.revision)
+  const appended = await ctx.typertGateway.invoke({
+    ...base, namespace: 'megaBoard', method: 'action', args: {
+      request: {
+        type: 'add_task', parentId: root.id, commandId: 'remote-paused-admin',
+        objective: 'Admin appended while paused', completionCriteria: [],
+      },
+    },
+  })
+  assert.equal(appended.value[0].timeoutMs, null)
 
   const stream = await ctx.typertGateway.stream({
     ...base, namespace: 'megaBoard', method: 'watch', args: {},
@@ -48,7 +57,12 @@ test('strict Host Remote invokes actions and streams authoritative snapshots', {
       request: { type: 'resume', taskId: root.id, commandId: 'remote-resume' },
     },
   })
-  assert.equal((await iterator.next()).value.trees[0].tasks[0].paused, false)
+  let resumed
+  for (let index = 0; index < 10; index += 1) {
+    resumed = (await iterator.next()).value
+    if (!resumed.trees[0].tasks[0].paused) break
+  }
+  assert.equal(resumed.trees[0].tasks[0].paused, false)
   await iterator.return()
 
   await assert.rejects(() => ctx.typertGateway.invoke({
@@ -136,6 +150,8 @@ test('official Client $mount installs callable megaBoard namespace', { timeout: 
   assert.equal(budget.ok, true, JSON.stringify(budget))
   const custom = await client.remote.megaBoard.action({ type: 'set_default_budget', commandId: 'client-custom-budget', limit: 500000 })
   assert.equal(custom.ok, true, JSON.stringify(custom))
+  const customTree = await client.remote.megaBoard.action({ type: 'set_tree_budget', commandId: 'client-custom-tree', sessionId: boss.id, limit: 250 })
+  assert.equal(customTree.ok, true, JSON.stringify(customTree))
   const tree = await client.remote.megaBoard.action({ type: 'set_tree_budget', commandId: 'client-null-tree', sessionId: boss.id, limit: null })
   assert.equal(tree.ok, true, JSON.stringify(tree))
   const clear = await client.remote.megaBoard.action({ type: 'clear_tree_budget', commandId: 'client-clear-tree', sessionId: boss.id })

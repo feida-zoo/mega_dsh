@@ -210,3 +210,15 @@ test('a failure-record commit failure also repairs running state and usage', asy
   assert.equal((await scheduler.stats()).active, 0)
   await scheduler.whenIdle()
 })
+
+test('pause releases reservations without inventing unobserved token usage', async () => {
+  const executor = new MockExecutor()
+  const scheduler = new Scheduler({ executor, autoStart: true })
+  await scheduler.createTask(spec('reserved', { budget: { reserve: 4000, limit: null } }))
+  await executor.waitForStart('reserved')
+  await scheduler.pause('reserved', { recursive: false })
+  const task = await scheduler.getTask('reserved')
+  assert.equal(task.budget.used, 0)
+  assert.equal(task.budget.reserved, 0)
+  await scheduler.whenIdle()
+})

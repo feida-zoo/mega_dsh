@@ -20,6 +20,7 @@ export class SubagentExecutor {
     this.ctx = ctx
     this.host = host
     this.activations = new Map()
+    this.pendingStarts = new Map()
     this.tokenUsage = new Map()
   }
 
@@ -53,7 +54,7 @@ export class SubagentExecutor {
     this.host.bindExecution(pending)
     let activation
     try {
-      activation = await this.ctx.subagents.startActivation({
+      const starting = this.ctx.subagents.startActivation({
         provider: 'spawn', childId,
         label: `${task.role}:${task.objective.slice(0, 80)}`,
         delivery: 'parent',
@@ -67,7 +68,10 @@ export class SubagentExecutor {
           outputSchema: nativeResultSchema,
         },
       })
+      this.pendingStarts.set(executionId, starting)
+      activation = await starting
     } catch (error) {
+      this.pendingStarts.delete(executionId)
       this.host.unbindExecution(executionId)
       throw error
     }
@@ -75,6 +79,7 @@ export class SubagentExecutor {
     const record = { ...pending, activation }
     this.activations.set(executionId, record)
     this.host.bindExecution(record)
+    this.pendingStarts.delete(executionId)
     const onAbort = () => {
       void activation.dispose().catch(error => this.host.logError('subagent_dispose', error))
     }
@@ -83,12 +88,14 @@ export class SubagentExecutor {
     try {
       const result = await activation.result
       if (result.stopReason !== 'completed') {
-        throw failure(
+        const error = failure(
           `subagent_${result.stopReason}`,
           result.diagnostic || `Subagent stopped: ${result.stopReason}`,
           result.stopReason !== 'aborted',
           { childId, stopReason: result.stopReason },
         )
+        error.usage = { amount: this.tokenUsage.get(childId) ?? 0 }
+        throw error
       }
       if (!result.structured || typeof result.structured !== 'object') {
         throw failure('invalid_output', 'Subagent did not submit the required structured result', true, {
@@ -134,9 +141,15 @@ export class SubagentExecutor {
     }
   }
 
-  async whenSettled() {
+  async whenSettled(executionIds = undefined) {
+    const selected = executionIds ? new Set(executionIds) : null
     const active = [...this.activations.values()]
-    await Promise.allSettled(active.map(record => record.activation.result))
+      .filter(record => !selected || selected.has(record.executionId))
+      .map(record => record.activation.result)
+    const starting = [...this.pendingStarts.entries()]
+      .filter(([executionId]) => !selected || selected.has(executionId))
+      .map(([, promise]) => promise.then(activation => activation.result))
+    await Promise.allSettled([...active, ...starting])
     // Activation settlement resolves before the adapter's own finally callback;
     // cross one event-loop boundary so executionById is actually cleaned up.
     await new Promise(resolve => setImmediate(resolve))

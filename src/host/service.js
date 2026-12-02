@@ -483,10 +483,27 @@ export class MegaService extends TypertRemoteService {
     return response
   }
 
+  async executionIdsForTree(taskId) {
+    const tasks = await this.scheduler.listTasks()
+    const byId = new Map(tasks.map(task => [task.id, task]))
+    const ids = new Set()
+    const queue = [taskId]
+    while (queue.length) {
+      const id = queue.shift()
+      if (ids.has(id)) continue
+      ids.add(id)
+      for (const childId of byId.get(id)?.childIds ?? []) queue.push(childId)
+    }
+    return tasks.filter(task => ids.has(task.id) && task.executionId).map(task => task.executionId)
+  }
+
   async action(request, signal) {
     signal.throwIfAborted()
     if (!request.commandId) throw new Error('Every board operation requires a stable commandId')
     const command = { ...request, commandId: `board:${request.commandId}` }
+    const settlementIds = request.type === 'cancel' || request.type === 'pause'
+      ? await this.executionIdsForTree(request.taskId)
+      : null
     let value
     switch (request.type) {
       case 'pause': case 'resume': case 'cancel': case 'retry':
@@ -521,7 +538,7 @@ export class MegaService extends TypertRemoteService {
           objective: request.objective,
           input: request.input ?? null,
           completionCriteria: request.completionCriteria ?? [],
-          timeoutMs: this.config.taskTimeoutMs,
+          timeoutMs: null,
           budget: { reserve: 4000, unit: 'tokens' },
           metadata: { parentAgentId: parent.sessionId, requestedBy: 'board' },
         }], command)
@@ -529,7 +546,9 @@ export class MegaService extends TypertRemoteService {
       }
       default: throw new Error(`Unsupported Mega action: ${request.type}`)
     }
-    if (request.type === 'cancel' || request.type === 'pause') await this.executor.whenSettled()
+    if (request.type === 'cancel' || request.type === 'pause') {
+      await this.executor.whenSettled(settlementIds)
+    }
     this.stateChanged()
     return { accepted: true, value: clone(value) }
   }
