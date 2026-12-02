@@ -81,7 +81,7 @@ Defaults in `cordis.patch.yml`:
 | `maxAgents` | 64 | Global persisted non-cancelled task/Agent ceiling |
 | `maxConcurrent` | 4 | Global concurrent native executions |
 | `maxAttempts` | 3 | Total attempts per task, including the first |
-| `taskTimeoutMs` | 120000 | Default execution deadline |
+| `taskTimeoutMs` | 120000 | Default Worker execution deadline; Admin coordination has no total subtree deadline by default |
 | `allowNestedAdmins` | false | Reserved deeper-Admin extension; disabled by default |
 
 Change these through the plugin's normal Config editor or an explicit user-owned patch. Changes are global to the Profile. Lowering a limit does not fabricate completion of existing work.

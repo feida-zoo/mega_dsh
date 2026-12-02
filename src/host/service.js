@@ -304,7 +304,9 @@ export class MegaService extends TypertRemoteService {
       completionCriteria: spec.completionCriteria,
       dependsOn: (spec.dependsOn ?? []).map(dependency => ids.get(dependency) ?? dependency),
       priority: spec.priority ?? 0,
-      timeoutMs: spec.timeoutMs ?? this.config.taskTimeoutMs,
+      // Admins coordinate native descendants; a Worker-style total deadline
+      // would abort healthy children while they are still executing.
+      timeoutMs: spec.timeoutMs ?? (parent.role === 'boss' ? null : this.config.taskTimeoutMs),
       budget: { reserve: spec.budget?.reserve ?? 4000, limit: spec.budget?.limit ?? null, unit: 'tokens' },
       metadata: {
         key: spec.key ?? null,

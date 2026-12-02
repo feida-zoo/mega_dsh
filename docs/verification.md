@@ -7,7 +7,7 @@ The final local commands are run without installing or triggering Mega in the us
 | Command | Result | Meaning |
 | --- | --- | --- |
 | `pnpm test` | **57 passed, 0 failed** | Deterministic scheduler, per-tree hot budgets, native parent replacement, result-semantics, Session filtering, archive recovery and UI pure-function unit tests |
-| `pnpm run test:integration` | **18 passed, 0 failed** | Real Cordis/AgentLoop/Session/Subagent/Remote runtime with scripted models, including nonblocking Boss interactivity, persisted budget settings, cross-fiber injection, native Admin replacement and supervision presentation |
+| `pnpm run test:integration` | **19 passed, 0 failed** | Real Cordis/AgentLoop/Session/Subagent/Remote runtime with scripted models, including nonblocking Boss interactivity, persisted budget settings, cross-fiber injection, native Admin replacement and supervision presentation |
 | `pnpm run build` | Browser bundle generated successfully | `client.js` is rebuilt from `src/client.js` and UI modules |
 | `pnpm run check` | Syntax and target-version checks passed | Host, Client source, scripts and tests |
 | `npm pack --dry-run --json` | Package dry run succeeded | Host/Client/core/UI/docs included; nothing published |
@@ -32,6 +32,7 @@ Integration coverage:
 16. Client Remote and supervision: official `$mount`, a labelled in-process carrier, and corrective steering classified as a non-user Mega notice.
 17. Strict budget actions: exact UI payloads for default/tree limits, explicit null and clear-override pass both Host and Client Typert boundaries.
 18. Direct delivery: a no-child Boss calls finalize before its final answer, emits zero Mega corrective notices, and receives only a concise tool result.
+19. Admin/Worker timeout separation: a Worker times out and succeeds on replacement while the same Admin remains alive and the tree succeeds.
 
 The integration model is **scripted**, not an actual model provider. It verifies native DSH runtime behavior, not model planning quality. The test carrier is not presented as browser proof.
 
@@ -70,6 +71,10 @@ After the user screenshot showed `wire field "request" failed boundary validatio
 ### Direct no-child delivery
 
 The user-run simple Session showed that the Boss answered first, then displayed a corrective Mega notice and a redundant summary. Version 0.1.2 changes the scoped Boss guidance to finalize directly when no children are needed, and reduces the finalize tool result to taskId/status/summary/error instead of returning the complete task tree. A real AgentLoop test verifies a final `ok` answer with zero corrective notices. Existing historical messages remain unchanged; a fresh user-model run is still separate from this scripted native test.
+
+### Admin coordination timeout
+
+A real user Session showed two Admins exhausting three attempts after 120-second execution timeouts, with Workers subsequently aborted or failing with an unavailable parent. The default Admin timeout is now null because it coordinates an open-ended native subtree; Workers keep `taskTimeoutMs`. Version 0.1.3 was applied after the old tree had no active execution. The new integration test proves a Worker timeout and successful replacement while the original Admin survives and final delivery succeeds. Historical task deadlines are not rewritten.
 
 ## Not executed
 

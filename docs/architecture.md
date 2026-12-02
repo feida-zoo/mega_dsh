@@ -33,7 +33,7 @@ The Host service owns one scheduler across all trees:
 - `mega_delegate` supplies model-decided task goals, optional plan-local keys, sibling dependencies, completion criteria, deadlines and token reservations. The number of tasks is not fixed.
 - Every child gets a stable task ID and a pre-reserved native child ID. Reserving before publication prevents tool-availability races.
 - The scheduler maintains `pending`, `ready`, `running`, `blocked`, `succeeded`, `failed`, and `cancelled`, with parent/child relations, dependency DAG, retries, execution history, artifacts and event history.
-- Independent ready tasks enter the executor concurrently up to `maxConcurrent`; dependencies must succeed first.
+- Independent ready tasks enter the executor concurrently up to `maxConcurrent`; dependencies must succeed first. Admin coordination has no total subtree deadline by default, while Workers retain their configured per-task timeout.
 - Depth, direct children, total Agents and attempts are bounded. Tokens are accounted per tree; optional limits are configured independently.
 - A parent Agent is always the exact live calling Agent from `ToolRunContext.agent`; a caller-supplied ID cannot substitute for it.
 
