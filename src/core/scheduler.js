@@ -1380,7 +1380,7 @@ export class Scheduler {
           attempt: task.attempt,
         };
         if (task.executionId) {
-          this.#finishExecution(task, task.executionId, 'interrupted', this.#now(), error, reserved);
+          this.#finishExecution(task, task.executionId, 'interrupted', this.#now(), error, 0);
         }
         task.executionId = null;
         task.error = error;

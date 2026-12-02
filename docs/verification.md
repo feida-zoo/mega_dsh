@@ -29,7 +29,7 @@ Integration coverage:
 13. Admin replacement: a failed Worker is re-dispatched under the current native Admin and its durable parentSession is verified.
 14. Nonblocking Boss: a second user message receives a fresh response while a Worker is still running.
 15. Host Remote and budget settings: strict input, idempotent replay, snapshots, default/tree overrides and restart persistence.
-16. Client Remote and supervision: official `$mount`, a labelled in-process carrier, and corrective steering classified as a non-user Mega notice.
+16. Client Remote and lazy delivery: official `$mount`, a labelled in-process carrier, and same-Turn finalization with zero internal notices and no duplicate visible answer.
 17. Strict budget actions: exact UI payloads for default/tree limits, explicit null and clear-override pass both Host and Client Typert boundaries.
 18. Direct delivery: a no-child Boss calls finalize before its final answer, emits zero Mega corrective notices, and receives only a concise tool result.
 19. Admin/Worker timeout separation: a Worker times out and succeeds on replacement while the same Admin remains alive and the tree succeeds.
@@ -85,6 +85,15 @@ Regression tests now cover mixed parent/dependency cycles, parent failure with r
 ### Coordinator capacity and settlement
 
 A real review exposed single-slot starvation: an Admin waiting for its Worker consumed `maxConcurrent=1`. The scheduler now excludes coordinators with unsettled descendants from Worker admission capacity while retaining native ownership. A real native integration test completes Boss→Admin→Worker at that setting. Pending `startActivation()` promises are included in pause/cancel settlement, filtered to the affected subtree, and unobserved reservations are no longer charged as actual token usage. Board-appended Admins now use the same unlimited coordination timeout as model-created Admins.
+
+### Real-model self-test with the two original prompts
+
+The original prompts were run through official `dsh headless` using the existing `blue-region / moonshot/kimi-k3.1-pro` route and isolated Session/Mega roots. Raw events and summaries are retained under `artifacts/real-e2e/run-cHlbC1/` (ignored by Git).
+
+- “回复ok” completed with exactly one `ok`, no corrective notices and no task tree. This is the intended plain-response path, not an artificial successful Mega result.
+- The original repository-review prompt completed and delivered a report without an internal corrective notice. In that run the model chose not to create a Mega tree, so this is evidence of real prompt completion, **not** evidence of a successful dynamic Boss→Admin→Worker run. Dynamic organization is covered separately by the native integration suite.
+
+These real runs used version 0.1.6. Version 0.1.7 additionally corrects interrupted-execution history so an unobserved reservation is not displayed as actual usage; the targeted recovery regression covers that final change.
 
 ## Not executed
 

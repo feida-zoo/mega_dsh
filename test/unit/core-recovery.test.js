@@ -21,7 +21,7 @@ test('recovery marks persisted running work interrupted instead of pretending it
   const repository = new MemoryTaskRepository();
   const originalExecutor = new MockExecutor();
   const original = new Scheduler({ repository, executor: originalExecutor, idGenerator: ids() });
-  await original.createTask(spec('root', { retry: { maxAttempts: 1 } }));
+  await original.createTask(spec('root', { retry: { maxAttempts: 1 }, budget: { reserve: 4000, limit: null } }));
   await original.start();
   const executionId = (await repository.getTask('root')).executionId;
   assert.equal((await repository.getTask('root')).status, 'running');
@@ -36,6 +36,8 @@ test('recovery marks persisted running work interrupted instead of pretending it
   assert.equal(task.error.code, 'execution_interrupted');
   assert.equal(task.error.executionId, executionId);
   assert.equal(task.executions[0].outcome, 'interrupted');
+  assert.equal(task.executions[0].usage.amount, 0);
+  assert.equal(task.budget.used, 0);
   assert.equal((await restored.stats()).active, 0);
   assert.equal(restoredExecutor.starts.length, 0);
 });

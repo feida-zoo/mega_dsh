@@ -20,7 +20,7 @@ A Mega-only `ctx.tools.guard()` prevents the base Preset's unrelated `subagent`,
 
 1. An additive `conversation.hero.options` control exposes **Mega 动态组织** beside, not inside, the existing base-Preset selector.
 2. Before the first turn, `megaBoard.selectMode()` durably records `{ executionMode: 'normal' | 'mega', locked: false }` under the root Session ID. The choice is independent of `agent-preset/selected`.
-3. Mega's awaited `agent/pre-step` listener locks that binding, without rewriting the prompt. For a Mega root it adopts a non-executing Boss container before `next()`.
+3. Mega's awaited `agent/pre-step` listener locks that binding, without rewriting the prompt. It does not create a Boss before knowing whether actual Mega work is requested.
 4. A normal root records and locks `normal`, then calls unchanged `next()`. No Mega task, child Agent, or additional model request is created.
 5. A Session with an open/completed turn cannot change execution mode; the Host rejects late conversion even if the Client state changes. No child is created at Session creation or selection time.
 
