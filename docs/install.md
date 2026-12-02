@@ -81,9 +81,9 @@ Defaults in `cordis.patch.yml`:
 | `maxDepth` | 2 | Boss 0 → Admin 1 → Worker 2 |
 | `maxChildren` | 16 | Direct children per task |
 | `maxAgents` | 64 | Global persisted non-cancelled task/Agent ceiling |
-| `maxConcurrent` | 4 | Global concurrent native executions |
+| `maxConcurrent` | 4 | Worker admission capacity; coordinators waiting on descendants do not consume those slots |
 | `maxAttempts` | 3 | Total attempts per task, including the first |
-| `taskTimeoutMs` | 120000 | Default Worker execution deadline; Admin coordination has no total subtree deadline by default |
+| `taskTimeoutMs` | 600000 | Default Worker execution deadline; Admin coordination has no total subtree deadline by default |
 | `allowNestedAdmins` | false | Reserved deeper-Admin extension; disabled by default |
 
 Change these through the plugin's normal Config editor or an explicit user-owned patch. Changes are global to the Profile. Lowering a limit does not fabricate completion of existing work.

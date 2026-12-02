@@ -32,6 +32,11 @@ export class SubagentExecutor {
     this.tokenUsage.set(session.id, (this.tokenUsage.get(session.id) ?? 0) + amount)
   }
 
+  withUsage(error, childId) {
+    error.usage = { amount: this.tokenUsage.get(childId) ?? 0 }
+    return error
+  }
+
   async execute({ task, executionId, attempt, signal }) {
     if (task.container || task.role === 'boss') {
       throw failure('invalid_root_execution', 'The existing root Boss Agent must not be spawned by the executor', false)
@@ -98,22 +103,22 @@ export class SubagentExecutor {
         throw error
       }
       if (!result.structured || typeof result.structured !== 'object') {
-        throw failure('invalid_output', 'Subagent did not submit the required structured result', true, {
+        throw this.withUsage(failure('invalid_output', 'Subagent did not submit the required structured result', true, {
           childId, output: contentText(result.output).slice(0, 2000),
-        })
+        }), childId)
       }
       const structured = result.structured
       if (typeof structured.summary !== 'string' || structured.summary.trim().length === 0) {
-        throw failure('invalid_output', 'Structured result summary must be non-empty', true, { childId })
+        throw this.withUsage(failure('invalid_output', 'Structured result summary must be non-empty', true, { childId }), childId)
       }
       const reportedError = typeof structured.error === 'string' ? structured.error.trim() : ''
       const unresolved = Array.isArray(structured.unresolved)
         ? structured.unresolved.filter(item => typeof item === 'string' && item.trim().length > 0)
         : []
       if (reportedError || unresolved.length > 0) {
-        throw failure('execution_incomplete', 'Subagent explicitly reported an error or unresolved work', true, {
+        throw this.withUsage(failure('execution_incomplete', 'Subagent explicitly reported an error or unresolved work', true, {
           childId, error: reportedError || null, unresolved,
-        })
+        }), childId)
       }
       const usage = this.tokenUsage.get(childId) ?? 0
       return {

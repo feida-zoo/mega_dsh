@@ -39,7 +39,7 @@ export class MegaService extends TypertRemoteService {
       maxAgents: config.maxAgents ?? 64,
       maxConcurrent: config.maxConcurrent ?? 4,
       maxAttempts: config.maxAttempts ?? 3,
-      taskTimeoutMs: config.taskTimeoutMs ?? 120000,
+      taskTimeoutMs: config.taskTimeoutMs ?? 600000,
       tokenBudget: config.tokenBudget ?? null,
       allowNestedAdmins: config.allowNestedAdmins ?? false,
     }

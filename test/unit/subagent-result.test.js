@@ -62,3 +62,32 @@ test('a complete structured result still preserves evidence and artifacts', asyn
   assert.equal(result.data.evidence[0], 'observed')
   assert.deepEqual(result.data.findings, ['Project issue discovered'])
 })
+
+test('failed structured results preserve observed native token usage', async () => {
+  let resolveResult
+  const result = new Promise(resolve => { resolveResult = resolve })
+  const parent = { id: 'root', session: { header: { origin: undefined } } }
+  let nativeSessionId
+  const ctx = {
+    agents: { get: () => parent },
+    subagents: { startActivation: async spec => {
+      nativeSessionId = spec.childId
+      return { childId: spec.childId, result, dispose: async () => {} }
+    } },
+  }
+  const host = {
+    config: { maxDepth: 2 }, resolveParentAgent: async () => parent,
+    scheduler: { getTask: async () => null }, bindExecution() {}, unbindExecution() {}, logError() {},
+  }
+  const executor = new SubagentExecutor(ctx, host)
+  const executing = executor.execute({ task: task(), executionId: 'usage-failure', attempt: 1, signal: new AbortController().signal })
+  await new Promise(resolve => setImmediate(resolve))
+  executor.observeSessionEvent({ id: nativeSessionId }, {
+    type: 'assistant/message', data: { usage: { totalTokens: 123 } },
+  })
+  resolveResult({
+    stopReason: 'completed', output: [],
+    structured: { ...valid, unresolved: ['Still unfinished'] },
+  })
+  await assert.rejects(executing, error => error.code === 'execution_incomplete' && error.usage?.amount === 123)
+})

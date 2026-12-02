@@ -8,7 +8,7 @@
         maxAgents: 64
         maxConcurrent: 4
         maxAttempts: 3
-        taskTimeoutMs: 120000
+        taskTimeoutMs: 600000
         allowNestedAdmins: false
     - id: mega-agent
       name: '/Volumes/data/workspace/code/mega_dsh/src/host/agent.js'
