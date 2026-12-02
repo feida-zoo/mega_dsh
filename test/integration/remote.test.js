@@ -56,6 +56,21 @@ test('strict Host Remote invokes actions and streams authoritative snapshots', {
   }), error => error.code === 'gateway/input-invalid')
 })
 
+test('UI budget payloads pass the strict Host Typert boundary', { timeout: 15000 }, async t => {
+  const { ctx, service, boss } = await createMegaRuntime(t, new OrganizationAdapter())
+  await service.ensureBoss(boss, 'Strict budget boundary')
+  const base = { peer: ownerPeer(ctx, t.signal), signal: t.signal }
+  const invoke = request => ctx.typertGateway.invoke({
+    ...base, namespace: 'megaBoard', method: 'action', args: { request },
+  })
+  await invoke({ type: 'set_default_budget', commandId: 'strict-null-default', limit: null })
+  await invoke({ type: 'set_default_budget', commandId: 'strict-custom-default', limit: 500000 })
+  await invoke({ type: 'set_tree_budget', commandId: 'strict-custom-tree', sessionId: boss.id, limit: 250 })
+  await invoke({ type: 'set_tree_budget', commandId: 'strict-null-tree', sessionId: boss.id, limit: null })
+  await invoke({ type: 'clear_tree_budget', commandId: 'strict-clear-tree', sessionId: boss.id })
+  assert.equal(service.currentSnapshot().trees[0].budgetLimit, 500000)
+})
+
 test('budget defaults and per-tree overrides are idempotent and survive restart', { timeout: 15000 }, async t => {
   const { ctx, service, boss, root: storageRoot } = await createMegaRuntime(t, new OrganizationAdapter())
   await service.ensureBoss(boss, 'Budget settings persistence')
@@ -117,5 +132,13 @@ test('official Client $mount installs callable megaBoard namespace', { timeout: 
   const action = await client.remote.megaBoard.action({ type: 'pause', taskId: root.id, commandId: 'client-pause' })
   assert.equal(action.ok, true)
   assert.equal(action.value.value.paused, true)
+  const budget = await client.remote.megaBoard.action({ type: 'set_default_budget', commandId: 'client-null-budget', limit: null })
+  assert.equal(budget.ok, true, JSON.stringify(budget))
+  const custom = await client.remote.megaBoard.action({ type: 'set_default_budget', commandId: 'client-custom-budget', limit: 500000 })
+  assert.equal(custom.ok, true, JSON.stringify(custom))
+  const tree = await client.remote.megaBoard.action({ type: 'set_tree_budget', commandId: 'client-null-tree', sessionId: boss.id, limit: null })
+  assert.equal(tree.ok, true, JSON.stringify(tree))
+  const clear = await client.remote.megaBoard.action({ type: 'clear_tree_budget', commandId: 'client-clear-tree', sessionId: boss.id })
+  assert.equal(clear.ok, true, JSON.stringify(clear))
   await unmount()
 })
