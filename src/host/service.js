@@ -407,7 +407,13 @@ export class MegaService extends TypertRemoteService {
       metadata: { verified: true, verifiedBy: agent.id },
       usage: { amount: 0 },
     }, { commandId: `finalize:${root.id}:${args.idempotencyKey}` })
-    return { ok: result.status === 'succeeded', task: this.taskView(result) }
+    return {
+      ok: result.status === 'succeeded',
+      taskId: result.id,
+      status: result.status,
+      summary: result.result?.summary ?? null,
+      error: result.error ? clone(result.error) : null,
+    }
   }
 
   async retry(agent, args, signal) {
@@ -672,7 +678,7 @@ export class MegaService extends TypertRemoteService {
       ? (agent.session.header.delegationDepth === 1 ? 'Admin' : 'Worker')
       : 'Boss'
     const responsibility = role === 'Boss'
-      ? 'Analyze the user objective, decide whether Admins are actually needed, and use only mega_delegate for child organization. Verify evidence and use mega_finalize for final delivery.'
+      ? 'Analyze the user objective, decide whether Admins are actually needed, and use only mega_delegate for child organization. When the objective is ready to deliver, call mega_finalize with verified=true before the final response; if no children are needed, do this directly in the first turn. Keep the final response limited to what the user requested, without a separate process summary.'
       : role === 'Admin'
         ? 'Own this bounded subdomain. Use only mega_delegate when Workers are actually needed, supervise native completion notices, and report failures without concealing them.'
         : 'Execute only this bounded Worker task. Do not delegate. Use mega_report and then structured_output with complete evidence, artifacts, errors, and unresolved items.'
