@@ -128,7 +128,7 @@ The same two prompts were re-run through `dsh headless` with `blue-region / moon
 - “回复ok”: exit 0, root task succeeded, exactly one visible `ok`, zero corrective notices, no child Agents.
 - The repository-review prompt: exit 0, a real Boss → 2 Admins → 4 Workers tree formed and **every task succeeded** (`rootStatus: succeeded`, zero corrective notices). Worker usage was 715,580–1,444,192 tokens and each Admin 4.2M–5.8M, 14,675,943 tokens in the tree, with no budget limit and no overrun — the exact per-task 24,000-token guess that failed the earlier GUI session would have failed all six executions under the old settlement check.
 
-Evidence is retained under the ignored `artifacts/real-e2e/run-DWQSix/` (review, full tree) and the following simple run directory. The tree's own review also reported three residual, separately reproducible issues: `assigneeId` still does not change native routing, a rejected Activation can lose observed token usage, and same-name null-URI artifacts collapse during aggregation. Those are recorded as known gaps, not fixed here.
+The review prompt was repeated on the next committed build (`c335e84`): it formed a Boss → 3 Admins → 3 Workers tree, again with every task succeeded, zero corrective notices and no failed or running task. Evidence is retained under the ignored `artifacts/real-e2e/run-DWQSix/` (first review tree), `artifacts/real-e2e/run-6SDjVp/` (repeat review tree) and `artifacts/real-e2e/run-z03dcw/` (simple prompt). Those trees' own reviews also reported residual, separately reproducible gaps that this version does not fix: `assigneeId` does not change native routing, a rejected Activation can lose observed token usage, and same-name null-URI artifacts collapse during aggregation.
 
 ## Not executed
 
