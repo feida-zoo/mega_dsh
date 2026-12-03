@@ -50,6 +50,7 @@ export class MegaService extends TypertRemoteService {
     this.executionListeners = new Set()
     this.turnNudges = new Map()
     this.promptDisposers = new Map()
+    this.toolRestrictions = new Map()
     this.revision = 0
     this.closed = false
     markRemote(this, 'snapshot')
@@ -91,9 +92,12 @@ export class MegaService extends TypertRemoteService {
     this.hostCtx.on('session/event', (session, event) => {
       void this.onSessionEvent(session, event).catch(error => this.logError('session_event', error))
     })
+    this.hostCtx.on('agent/created', ({ agent }) => {
+      void this.prepareAgent(agent).catch(error => this.logError('agent_prepare', error))
+    })
     this.hostCtx.on('agent/pre-step', async ({ agent, messages }, next) => {
       // Preserve the original request; only await the binding before its first model call.
-      if (await this.isMegaAgent(agent)) this.installAgentPrompt(agent)
+      await this.prepareAgent(agent)
       if (agent.session.header.origin !== 'subagent') {
         await this.lockMode(agent.session)
       }
@@ -102,6 +106,7 @@ export class MegaService extends TypertRemoteService {
     this.hostCtx.on('agent/turn-stopping', payload => this.onTurnStopping(payload))
     this.hostCtx.on('agent/disposed', ({ agent }) => {
       this.promptDisposers.delete(agent.id)
+      this.toolRestrictions.delete(agent.id)
       this.turnNudges.delete(agent.id)
     })
     this.hostCtx.effect(() => () => this.close())
@@ -121,6 +126,8 @@ export class MegaService extends TypertRemoteService {
     this.listeners.clear()
     for (const dispose of this.promptDisposers.values()) dispose()
     this.promptDisposers.clear()
+    for (const dispose of this.toolRestrictions.values()) dispose()
+    this.toolRestrictions.clear()
     await this.domain.close()
   }
 
@@ -689,6 +696,26 @@ export class MegaService extends TypertRemoteService {
     if (record && !record.activation) this.taskByAgent.delete(record.childId)
     for (const listener of this.executionListeners) listener({ ...record, ended: true })
     this.stateChanged()
+  }
+
+  async prepareAgent(agent) {
+    if (!await this.isMegaAgent(agent)) return
+    this.installAgentPrompt(agent)
+    this.restrictMegaTools(agent)
+  }
+
+  restrictMegaTools(agent) {
+    if (this.toolRestrictions.has(agent.id)) return
+    const unrelated = ['subagent', 'subagent_fork', 'workflow', 'spawn_teammate']
+      .filter(name => agent.ctx.tools.get(name) !== undefined)
+    if (unrelated.length === 0) return
+    const disposer = agent.ctx.tools.restrict({ deny: unrelated })
+    this.toolRestrictions.set(agent.id, disposer)
+    agent.ctx.effect(() => disposer, 'mega: scoped tool restriction')
+    this.hostCtx.effect(() => () => {
+      this.toolRestrictions.delete(agent.id)
+      disposer()
+    }, 'mega: tool restriction owner')
   }
 
   installAgentPrompt(agent) {

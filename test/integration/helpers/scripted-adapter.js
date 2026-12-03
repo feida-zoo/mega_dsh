@@ -28,10 +28,12 @@ export class OrganizationAdapter extends LlmAdapter {
     this.activeWorkers = new Set()
     this.maxConcurrentWorkers = 0
     this.calls = []
+    this.toolNamesBySession = new Map()
   }
 
   async *stream(options) {
     const sessionId = options.sessionId
+    this.toolNamesBySession.set(sessionId, (options.tools ?? []).map(tool => tool.name))
     const allText = options.messages.map(message => (message.content ?? [])
       .filter(block => block.type === 'text').map(block => block.text).join('\n')).join('\n')
     if (allText.includes('You are the ADMIN for a bounded Mega task')) this.roles.set(sessionId, 'admin')

@@ -7,7 +7,7 @@ The final local commands are run without installing or triggering Mega in the us
 | Command | Result | Meaning |
 | --- | --- | --- |
 | `pnpm test` | **71 passed, 0 failed** | Deterministic scheduler, per-tree hot budgets, native parent replacement, result-semantics, Session filtering, archive recovery and UI pure-function unit tests |
-| `pnpm run test:integration` | **20 passed, 0 failed** | Real Cordis/AgentLoop/Session/Subagent/Remote runtime with scripted models, including nonblocking Boss interactivity, persisted budget settings, cross-fiber injection, native Admin replacement and supervision presentation |
+| `pnpm run test:integration` | **21 passed, 0 failed** | Real Cordis/AgentLoop/Session/Subagent/Remote runtime with scripted models, including nonblocking Boss interactivity, persisted budget settings, cross-fiber injection, native Admin replacement and supervision presentation |
 | `pnpm run build` | Browser bundle generated successfully | `client.js` is rebuilt from `src/client.js` and UI modules |
 | `pnpm run check` | Syntax and target-version checks passed | Host, Client source, scripts and tests |
 | `npm pack --dry-run --json` | Package dry run succeeded | Host/Client/core/UI/docs included; nothing published |
@@ -33,6 +33,8 @@ Integration coverage:
 17. Strict budget actions: exact UI payloads for default/tree limits, explicit null and clear-override pass both Host and Client Typert boundaries.
 18. Direct delivery: a no-child Boss calls finalize before its final answer, emits zero Mega corrective notices, and receives only a concise tool result.
 19. Admin/Worker timeout separation: a Worker times out and succeeds on replacement while the same Admin remains alive and the tree succeeds.
+20. Single-slot coordination: an Admin waiting on its Worker does not consume the only Worker-admission slot.
+21. Scoped tools: unrelated native delegation tools are removed from the Mega model schema while ordinary Sessions retain them.
 
 The integration model is **scripted**, not an actual model provider. It verifies native DSH runtime behavior, not model planning quality. The test carrier is not presented as browser proof.
 

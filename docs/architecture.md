@@ -14,7 +14,7 @@ Mega targets DSH **0.2.2-rc.1**. It is a persistent Host + Web Client bundle, no
 
 Mega has **no entry in the Agent Preset roster**. The existing Standard/PTC/Minimal selector remains independent. Native spawn inherits the parent's actual base Preset revision, while Mega's tools are conditionally exposed by the persisted execution-mode binding and native origin/depth. The Host repeats authorization checks during execution.
 
-A Mega-only `ctx.tools.guard()` prevents the base Preset's unrelated `subagent`, `subagent_fork`, `workflow`, or `spawn_teammate` tools from bypassing the scheduler. The guard does not affect ordinary Sessions.
+Mega-scoped `ctx.tools.restrict()` removes unrelated `subagent`, `subagent_fork`, `workflow`, and `spawn_teammate` tools from the model-facing set. A Mega-only `ctx.tools.guard()` remains the final bypass backstop. Ordinary Sessions retain their native tools.
 
 ## First-turn binding
 

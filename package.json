@@ -1,6 +1,6 @@
 {
   "name": "@mega-dsh/mega",
-  "version": "0.1.7",
+  "version": "0.1.8",
   "description": "Dynamic Boss—Admin—Worker organization for DeepSeek Harness",
   "private": true,
   "type": "module",

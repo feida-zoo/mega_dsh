@@ -99,7 +99,7 @@ The original global lifetime token cap caused the three Admin failures: actual u
 Final local results:
 
 - **71 unit tests, 0 failures**.
-- **20 isolated native integration tests, 0 failures**, including single-slot Admin→Worker coordination.
+- **21 isolated native integration tests, 0 failures**, including Mega-scoped tool restriction and single-slot Admin→Worker coordination.
 - Coverage includes cross-fiber access, ordinary-mode isolation, first-turn lock, native Boss→Admin→Worker execution, real parallel Workers, explicit result errors, terminal consistency, retries, timeout, cancellation, restart recovery, Host Remote and Client mounting.
 
 These tests do not prove that an already-running old Host module has been replaced. Real-model self-test evidence is recorded separately and still does not replace browser visual/interaction verification.
