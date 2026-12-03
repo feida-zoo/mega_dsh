@@ -300,6 +300,19 @@ export class MegaService extends TypertRemoteService {
       ? await this.taskForAgent(agent)
       : root
     if (!parent) throw new Error('The calling Agent has no current task assignment')
+    // A Mega Session owns one Boss tree. Once that tree is terminal it cannot be
+    // expanded again; answer via the model instead of failing with an opaque
+    // parent_terminal error bubble.
+    if (parent.role === 'boss' && terminal.has(parent.status)) {
+      return {
+        ok: false,
+        parentTaskId: parent.id,
+        error: {
+          code: 'session_objective_finished', retryable: false,
+          message: 'This Mega Session already finished its Boss tree, so it cannot create new Admins or Workers. Answer the user directly or ask them to start a new Session for a new objective.',
+        },
+      }
+    }
     const parentDepth = parent.depth
     const ids = new Map()
     const specs = args.tasks.map((spec, index) => {

@@ -7,7 +7,7 @@ The final local commands are run without installing or triggering Mega in the us
 | Command | Result | Meaning |
 | --- | --- | --- |
 | `pnpm test` | **75 passed, 0 failed** | Deterministic scheduler, per-tree hot budgets, native parent replacement, result-semantics, Session filtering, archive recovery and UI pure-function unit tests |
-| `pnpm run test:integration` | **23 passed, 0 failed** | Real Cordis/AgentLoop/Session/Subagent/Remote runtime with scripted models, including nonblocking Boss interactivity, persisted budget settings, cross-fiber injection, native Admin replacement and supervision presentation |
+| `pnpm run test:integration` | **24 passed, 0 failed** | Real Cordis/AgentLoop/Session/Subagent/Remote runtime with scripted models, including nonblocking Boss interactivity, persisted budget settings, cross-fiber injection, native Admin replacement and supervision presentation |
 | `pnpm run build` | Browser bundle generated successfully | `client.js` is rebuilt from `src/client.js` and UI modules |
 | `pnpm run check` | Syntax and target-version checks passed | Host, Client source, scripts and tests |
 | `npm pack --dry-run --json` | Package dry run succeeded | Host/Client/core/UI/docs included; nothing published |
@@ -37,6 +37,7 @@ Integration coverage:
 21. Scoped tools: unrelated native delegation tools are removed from the Mega model schema while ordinary Sessions retain them.
 22. Budgets: no per-task token knob exists in the `mega_delegate` schema and a direct caller-supplied budget is ignored.
 23. Blocked liveness: a failed Admin plus a dependency-blocked Admin steers the Boss once, finalizes the tree as `descendant_failed`, and never runs the blocked task.
+24. Finished Sessions: a terminal Boss tree refuses further delegation with `session_objective_finished` and creates no task.
 
 The integration model is **scripted**, not an actual model provider. It verifies native DSH runtime behavior, not model planning quality. The test carrier is not presented as browser proof.
 
@@ -107,6 +108,10 @@ A real-model review tree independently reproduced a second admission defect: `#o
 ### Supervision follows the same settlement rule
 
 The scheduler change alone was not enough: `onTurnStopping` still treated a `blocked` descendant as live work, so a Boss whose tree contained a failed Admin and a dependency-blocked Admin ended its turn with no correction and stayed `pending` forever. Supervision now uses the same rule as aggregation, so the Boss receives one bounded note listing the failed/blocked tasks; a real native integration test proves the tree reaches `descendant_failed` with the blocked task at attempt 0, and that the test hangs when the rule is removed.
+
+### Finished Sessions answer instead of erroring
+
+A Mega Session owns one Boss tree, and `addSubtasks` rejects a terminal parent. A later request in the same Session therefore reached the model as a raw `parent_terminal` failure bubble. `mega_delegate` now returns a structured, non-error `session_objective_finished` result that names the situation and tells the model to answer directly or ask for a new Session; an integration test proves the refusal and that no task is created.
 
 ### Configured attempt ceiling
 

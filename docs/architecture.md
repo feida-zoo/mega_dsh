@@ -66,6 +66,10 @@ Per-task token budgets are not model-settable. `mega_delegate` accepts no budget
 - Running work found after restart is marked interrupted. Native Activations are process-local and are never shown as still running without a live handle.
 - Accepted-but-unlogged native input and unknown external side effects are not assumed replayable. They require explicit review/retry rather than blind exactly-once claims.
 
+## Objective lifecycle
+
+A Mega Session owns exactly one Boss tree. Once that root reaches a terminal status (`succeeded`, `failed`, `cancelled`), the tree is closed: `mega_delegate` cannot expand a terminal parent, and a later request in the same Session is answered directly or with an explicit `session_objective_finished` result instead of an opaque persistence error. New Admins/Workers require a new Session. This is a deliberate one-tree-per-Session identity choice, not a per-message generation scheme; historical results are never rewritten to admit new work.
+
 ## Nonblocking aggregation
 
 Normal descendant progress is **pending**, not blocked. Containers present “waiting for children” while descendants run and “ready to aggregate” after they succeed. `blocked` is reserved for actionable causes such as failed dependencies. The root Session remains interactive: a native integration test submits a second user message while a Worker is held running and receives a fresh Boss response. Child completion events drive later aggregation; there is no polling loop that occupies the root Session.

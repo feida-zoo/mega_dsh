@@ -60,6 +60,8 @@ Budgets are independent per Boss tree and unlimited by default. In **预算设�
 
 Budgets gate admission. A completed task whose spend crossed the limit keeps its verified result and is flagged as over budget, and that tree admits no further work until the limit is raised. Agents cannot set per-task token budgets, because a guessed limit used to fail otherwise successful executions.
 
+A Mega Session owns one Boss tree. After that tree finishes (succeeded or failed) the Session can still answer normally, but it cannot create new Admins or Workers; start a new Session for a new objective. Historical trees are never rewritten or reopened.
+
 The global header has no routine “start scheduler” button. **恢复调度 / Resume interrupted work** appears only when startup found interrupted executions. Successfully starting the recovery scan clears that one-shot prompt; paused tasks continue through their ordinary Resume action.
 
 The board provides:
