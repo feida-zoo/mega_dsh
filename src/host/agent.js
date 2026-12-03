@@ -18,13 +18,6 @@ const taskSpecProperties = {
   dependsOn: { type: 'array', items: { type: 'string' }, description: 'IDs of sibling tasks that must succeed first.' },
   priority: { type: 'number', description: 'Higher values run first when capacity is available.' },
   timeoutMs: { type: 'number', description: 'Positive execution deadline in milliseconds.' },
-  budget: {
-    type: 'object', additionalProperties: false,
-    properties: {
-      reserve: { type: 'number', description: 'Tokens to reserve before execution.' },
-      limit: { type: 'number', description: 'Maximum tokens this task may consume.' },
-    },
-  },
 }
 
 function liveAgent(service, exec) {
@@ -34,7 +27,7 @@ function liveAgent(service, exec) {
 function defineDelegate(service) {
   return defineTool({
     name: 'mega_delegate',
-    description: 'Dynamically create bounded child tasks. Boss calls create Admins; Admin calls create Workers. The number and goals must come from the actual user objective, never a fixed team template. Independent tasks execute in parallel. Reuse one idempotencyKey when retrying the same plan call.',
+    description: 'Dynamically create bounded child tasks. Boss calls create Admins; Admin calls create Workers. The number and goals must come from the actual user objective, never a fixed team template. Independent tasks execute in parallel. Reuse one idempotencyKey when retrying the same plan call. Do not specify token budgets per task; the tree budget is configured by the user in Mega settings.',
     parameters: {
       idempotencyKey: { type: 'string', required: true, description: 'Stable unique key for this delegation decision.' },
       tasks: {
@@ -107,7 +100,7 @@ function defineFinalize(service) {
 function defineRetry(service) {
   return defineTool({
     name: 'mega_retry',
-    description: 'Request a bounded retry/replacement of a failed or interrupted direct child. The same retry decision must reuse idempotencyKey; configured attempt and budget limits remain enforced.',
+    description: 'Request a bounded retry/replacement of a failed or interrupted direct child. The same retry decision must reuse idempotencyKey; configured attempt limits and remaining budget are checked before the new execution starts.',
     parameters: {
       taskId: { type: 'string', required: true },
       idempotencyKey: { type: 'string', required: true },

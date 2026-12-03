@@ -9,7 +9,7 @@ function spec(id, sessionId) {
   }
 }
 
-test('tree budgets are isolated, unlimited by default, and hot updates affect live settlement', async () => {
+test('tree budgets gate admission while a completed execution keeps its result', async () => {
   const executor = new MockExecutor()
   const budgets = { 'tree-a': 10, 'tree-b': null }
   const scheduler = new Scheduler({
@@ -22,28 +22,61 @@ test('tree budgets are isolated, unlimited by default, and hot updates affect li
   await executor.waitForStart('a1')
   executor.complete('a1', { summary: 'Over tree A', data: {}, artifacts: [], usage: { amount: 20 } })
   await scheduler.whenIdle()
-  const failedA = await scheduler.getTask('a1')
-  assert.equal(failedA.status, 'failed', JSON.stringify(failedA))
-  assert.equal(failedA.error.details.treeBudget.limit, 10)
+  const completed = await scheduler.getTask('a1')
+  assert.equal(completed.status, 'succeeded', JSON.stringify(completed))
+  assert.equal(completed.result.summary, 'Over tree A')
+  assert.equal(completed.budget.overrun.scope, 'tree')
+  assert.equal(completed.budget.overrun.limit, 10)
 
+  // The tree is over its limit, so no further execution may start there.
+  await scheduler.createTask(spec('a2', 'tree-a'))
+  await scheduler.whenIdle()
+  const rejected = await scheduler.getTask('a2')
+  assert.equal(rejected.status, 'failed')
+  assert.equal(rejected.error.code, 'budget_exhausted')
+  assert.equal(executor.starts.filter(start => start.taskId === 'a2').length, 0)
+
+  // Independent trees keep their own budget.
+  budgets['tree-b'] = 50
   await scheduler.createTask(spec('b1', 'tree-b'))
   await executor.waitForStart('b1')
-  budgets['tree-b'] = 50
-  executor.complete('b1', { summary: 'Changed while running', data: {}, artifacts: [], usage: { amount: 1000 } })
+  executor.complete('b1', { summary: 'Isolated tree B', data: {}, artifacts: [], usage: { amount: 1000 } })
   await scheduler.whenIdle()
-  assert.equal((await scheduler.getTask('b1')).status, 'failed')
+  const isolated = await scheduler.getTask('b1')
+  assert.equal(isolated.status, 'succeeded')
+  assert.equal(isolated.budget.overrun.scope, 'tree')
+  assert.equal(isolated.budget.overrun.limit, 50)
+})
 
-  budgets['tree-b'] = null
-  await scheduler.retry('b1')
-  await executor.waitForStart('b1')
-  executor.complete('b1', { summary: 'Unlimited after hot update', data: {}, artifacts: [], usage: { amount: 1000 } })
-  await scheduler.whenIdle()
-  assert.equal((await scheduler.getTask('b1')).status, 'succeeded')
+test('raising a tree budget admits new work without silently retrying failures', async () => {
+  const executor = new MockExecutor()
+  const budgets = { 'tree-c': null }
+  const scheduler = new Scheduler({
+    repository: new MemoryTaskRepository(), executor, autoStart: true,
+    limits: { budget: { unit: 'tokens', limit: null } },
+    treeBudget: sessionId => budgets[sessionId],
+  })
 
-  budgets['tree-a'] = null
-  await scheduler.createTask(spec('a2', 'tree-a'))
-  await executor.waitForStart('a2')
-  executor.complete('a2', { summary: 'Independent tree A', data: {}, artifacts: [], usage: { amount: 5000 } })
+  await scheduler.createTask(spec('c1', 'tree-c'))
+  await executor.waitForStart('c1')
+  // A limit lowered mid-execution cannot rewrite the already valid result.
+  budgets['tree-c'] = 5
+  executor.complete('c1', { summary: 'Changed while running', data: {}, artifacts: [], usage: { amount: 1000 } })
   await scheduler.whenIdle()
-  assert.equal((await scheduler.getTask('a2')).status, 'succeeded')
+  const live = await scheduler.getTask('c1')
+  assert.equal(live.status, 'succeeded')
+  assert.equal(live.budget.overrun.limit, 5)
+
+  await scheduler.createTask(spec('c2', 'tree-c'))
+  await scheduler.whenIdle()
+  assert.equal((await scheduler.getTask('c2')).error.code, 'budget_exhausted')
+
+  budgets['tree-c'] = null
+  await scheduler.retry('c2')
+  await executor.waitForStart('c2')
+  executor.complete('c2', { summary: 'Unlimited after hot update', data: {}, artifacts: [], usage: { amount: 5000 } })
+  await scheduler.whenIdle()
+  const retried = await scheduler.getTask('c2')
+  assert.equal(retried.status, 'succeeded')
+  assert.equal(retried.budget.overrun, null)
 })

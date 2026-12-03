@@ -6,8 +6,8 @@ The final local commands are run without installing or triggering Mega in the us
 
 | Command | Result | Meaning |
 | --- | --- | --- |
-| `pnpm test` | **71 passed, 0 failed** | Deterministic scheduler, per-tree hot budgets, native parent replacement, result-semantics, Session filtering, archive recovery and UI pure-function unit tests |
-| `pnpm run test:integration` | **21 passed, 0 failed** | Real Cordis/AgentLoop/Session/Subagent/Remote runtime with scripted models, including nonblocking Boss interactivity, persisted budget settings, cross-fiber injection, native Admin replacement and supervision presentation |
+| `pnpm test` | **72 passed, 0 failed** | Deterministic scheduler, per-tree hot budgets, native parent replacement, result-semantics, Session filtering, archive recovery and UI pure-function unit tests |
+| `pnpm run test:integration` | **22 passed, 0 failed** | Real Cordis/AgentLoop/Session/Subagent/Remote runtime with scripted models, including nonblocking Boss interactivity, persisted budget settings, cross-fiber injection, native Admin replacement and supervision presentation |
 | `pnpm run build` | Browser bundle generated successfully | `client.js` is rebuilt from `src/client.js` and UI modules |
 | `pnpm run check` | Syntax and target-version checks passed | Host, Client source, scripts and tests |
 | `npm pack --dry-run --json` | Package dry run succeeded | Host/Client/core/UI/docs included; nothing published |
@@ -35,6 +35,7 @@ Integration coverage:
 19. Admin/Worker timeout separation: a Worker times out and succeeds on replacement while the same Admin remains alive and the tree succeeds.
 20. Single-slot coordination: an Admin waiting on its Worker does not consume the only Worker-admission slot.
 21. Scoped tools: unrelated native delegation tools are removed from the Mega model schema while ordinary Sessions retain them.
+22. Budgets: no per-task token knob exists in the `mega_delegate` schema and a direct caller-supplied budget is ignored.
 
 The integration model is **scripted**, not an actual model provider. It verifies native DSH runtime behavior, not model planning quality. The test carrier is not presented as browser proof.
 
@@ -87,6 +88,12 @@ Regression tests now cover mixed parent/dependency cycles, parent failure with r
 ### Coordinator capacity and settlement
 
 A real review exposed single-slot starvation: an Admin waiting for its Worker consumed `maxConcurrent=1`. The scheduler now excludes coordinators with unsettled descendants from Worker admission capacity while retaining native ownership. A real native integration test completes Boss→Admin→Worker at that setting. Pending `startActivation()` promises are included in pause/cancel settlement, filtered to the affected subtree, and unobserved reservations are no longer charged as actual token usage. Board-appended Admins now use the same unlimited coordination timeout as model-created Admins.
+
+### Budget overrun no longer rewrites completed work
+
+A user-run review Session passed `budget: { limit: 24000, reserve: 2000 }` to `mega_delegate`. Both Admins and all three Workers finished their work, but the settlement check converted each completed Admin into `budget_exhausted`, and `mega_finalize` then reported `descendant_failed` for a tree that had actually delivered its report.
+
+Version 0.1.9 removes per-task token budgets from the model-facing `mega_delegate` schema, because an Agent cannot estimate its own consumption, and the Host now ignores any caller-supplied budget. Budgets remain user policy through **Mega 设置 → 预算设置**, and they gate admission only: a completed execution keeps its verified result with `budget.overrun` recorded and a visible budget flag, while the exhausted tree admits no further executions. New regression tests cover retained results, recorded overruns, blocked admission after overrun, hot limit changes, and the absent schema field.
 
 ### Real-model self-test with the two original prompts
 

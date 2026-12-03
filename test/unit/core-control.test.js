@@ -292,15 +292,16 @@ test('retry cannot bypass a finite per-task budget', async () => {
   assert.equal(executor.starts.length, 1);
 });
 
-test('reported usage above budget fails instead of accepting an over-budget success', async () => {
+test('reported usage above budget keeps the completed result and records the overrun', async () => {
   const { scheduler, executor } = setup();
   await scheduler.createTask(spec('root', { budget: { limit: 1, reserve: 1 } }));
   await scheduler.start();
   executor.complete('root', { summary: 'too expensive', usage: { amount: 2 } });
   await scheduler.whenIdle();
   const task = await scheduler.getTask('root');
-  assert.equal(task.status, 'failed');
-  assert.equal(task.error.code, 'budget_exhausted');
-  assert.equal(task.result, null);
+  assert.equal(task.status, 'succeeded');
+  assert.equal(task.result.summary, 'too expensive');
   assert.equal(task.budget.used, 2);
+  assert.equal(task.budget.overrun.scope, 'task');
+  assert.equal(task.budget.overrun.limit, 1);
 });

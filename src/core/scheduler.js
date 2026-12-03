@@ -913,17 +913,21 @@ export class Scheduler {
     } : item);
     const total = this.#budgetUsage(this.#treeTasks(projected, task.sessionId));
     const treeLimit = await this.#treeBudgetLimit(task.sessionId);
-    if ((task.budget.limit !== null && task.budget.used + usage > task.budget.limit)
-      || (treeLimit !== null && total.used + total.reserved > treeLimit)) {
-      return this.#failLoaded(task, active, {
-        code: 'budget_exhausted',
-        message: 'Execution exceeded the task or tree budget',
-        retryable: false,
-        details: { taskBudget: task.budget, treeBudget: { ...total, limit: treeLimit } },
-        usage: { amount: usage },
-      });
-    }
+    const taskExceeded = task.budget.limit !== null && task.budget.used + usage > task.budget.limit;
+    const treeExceeded = treeLimit !== null && total.used + total.reserved > treeLimit;
     this.#releaseActive(task, active, 'succeeded', usage);
+    // A budget gates admission; it must never rewrite an execution that already
+    // produced a valid result into a failure. Overshoot is recorded, and the
+    // exhausted tree can no longer admit new work because usage exceeds its limit.
+    task.budget.overrun = taskExceeded || treeExceeded
+      ? {
+        scope: taskExceeded ? 'task' : 'tree',
+        used: task.budget.used,
+        limit: taskExceeded ? task.budget.limit : treeLimit,
+        treeUsed: taskExceeded ? total.used : null,
+        at: this.#now(),
+      }
+      : null;
     task.executionId = null;
     task.result = result;
     task.artifacts.push(...artifacts);
@@ -957,6 +961,7 @@ export class Scheduler {
       to: task.status,
       executionId: active.executionId,
       usage,
+      budgetOverrun: task.budget.overrun,
       artifactIds: artifacts.map((artifact) => artifact.id),
     });
     await this.#pump();

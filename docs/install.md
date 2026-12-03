@@ -56,7 +56,9 @@ The global board reads DSH's native `archivedSessionIds` and omits archived Boss
 
 Each Session also has a **Mega** view after Trajectory. It shows only the current Boss Session's tree. Under the accepted fallback, ordinary Sessions show an empty/off state; a compact Mega badge appears in the Session utilities only when the authoritative executionMode binding is Mega.
 
-Budgets are independent per Boss tree and unlimited by default. In **预算设置**, leave the default empty for unlimited, set a positive token limit, or override one tree. Per-tree controls distinguish inherited default, custom limit, and explicit unlimited. Saves persist and take effect immediately for admission and settlement without restarting DSH; running model calls are not forcibly interrupted. Increasing a limit does not silently retry failed tasks.
+Budgets are independent per Boss tree and unlimited by default. In **预算设置**, leave the default empty for unlimited, set a positive token limit, or override one tree. Per-tree controls distinguish inherited default, custom limit, and explicit unlimited. Saves persist and take effect without restarting DSH; running model calls are not forcibly interrupted. Increasing a limit does not silently retry failed tasks.
+
+Budgets gate admission. A completed task whose spend crossed the limit keeps its verified result and is flagged as over budget, and that tree admits no further work until the limit is raised. Agents cannot set per-task token budgets, because a guessed limit used to fail otherwise successful executions.
 
 The global header has no routine “start scheduler” button. **恢复调度 / Resume interrupted work** appears only when startup found interrupted executions. Successfully starting the recovery scan clears that one-shot prompt; paused tasks continue through their ordinary Resume action.
 

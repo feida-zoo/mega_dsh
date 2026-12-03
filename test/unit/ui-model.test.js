@@ -125,6 +125,10 @@ test('budget projections distinguish warning, exhausted, exceeded, and unbounded
   assert.equal(taskBudget(makeTask('a', { budget: { used: 100, limit: 100 } })).state, 'exhausted')
   assert.equal(taskBudget(makeTask('a', { budget: { used: 101, limit: 100 } })).state, 'exceeded')
   assert.equal(taskBudget(makeTask('a', { budget: { used: 1, limit: 0 } })).ratio, Infinity)
+  // A retained result that overshot a user tree budget stays visibly flagged.
+  const overrun = makeTask('overrun', { budget: { used: 20, limit: null, overrun: { scope: 'tree', limit: 10 } } })
+  assert.equal(taskBudget(overrun).state, 'exceeded')
+  assert.equal(taskBudget(overrun).overrun.scope, 'tree')
 
   const warning = makeTask('warning', { budget: { used: 90, reserved: 5, limit: 100, unit: 'tokens' } })
   const reason = makeTask('reason', { blockedReasons: [{ type: 'budget' }] })

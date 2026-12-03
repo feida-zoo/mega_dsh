@@ -57,8 +57,10 @@ export function createTaskViews(React) {
             h('span', null, `${t('limit')}: ${budget.limit ?? t('unlimited')}`))
         : null,
       alert
-        ? h('span', { className: 'mega-flag', 'data-tone': budget.state === 'exceeded' ? 'error' : 'warning' },
-            budget.state === 'exceeded' ? t('budgetExceeded') : t('budgetWarning'))
+        ? h('span', { className: 'mega-flag', 'data-tone': 'error' },
+            budget.overrun?.scope === 'tree'
+              ? t('budgetOverrunTree')
+              : budget.state === 'exceeded' ? t('budgetExceeded') : t('budgetWarning'))
         : null)
   }
 

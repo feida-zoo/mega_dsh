@@ -41,7 +41,11 @@ The Host service owns one scheduler across all trees:
 
 Budget accounting is scoped by the Boss `sessionId`, so all Admin/Worker attempts in one tree share its usage while other trees are unaffected. There is no default budget ceiling. The durable settings tables hold a default tree budget and per-tree overrides; an absent override inherits the default, while an explicit `null` override means unlimited.
 
-The global **Mega settings** panel edits both values through the same Typert action API. Changes persist, publish a new snapshot, and rescan ready work without restarting DSH. Updated limits apply immediately to admission and settlement. Existing model calls are not forcibly interrupted by a budget edit; cancellation remains a separate explicit action. Failed tasks are never retried merely because a limit increased.
+The global **Mega settings** panel edits both values through the same Typert action API. Changes persist, publish a new snapshot, and rescan ready work without restarting DSH. Updated limits apply immediately to admission. Existing model calls are not forcibly interrupted by a budget edit; cancellation remains a separate explicit action. Failed tasks are never retried merely because a limit increased.
+
+A budget is an admission gate, never a retroactive verdict. When an execution that already produced a valid result pushes the tree past its limit, the result is retained, `budget.overrun` records the scope and limit, the task shows a budget flag, and that tree admits no further executions because its usage now exceeds the limit. Discarding finished work as `failed` would report a failure that did not happen; the earlier settlement check did exactly that.
+
+Per-task token budgets are not model-settable. `mega_delegate` accepts no budget fields, and the Host ignores any budget supplied by a caller. An Agent cannot estimate its own consumption, and a guessed limit previously marked completed Admins as `budget_exhausted`.
 
 ## Reporting and final delivery
 

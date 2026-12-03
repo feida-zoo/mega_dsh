@@ -14869,7 +14869,8 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
     const reserved = nonNegative(task?.budget?.reserved);
     const limit = finite(task?.budget?.limit) && task.budget.limit >= 0 ? task.budget.limit : null;
     const ratio = limit === null ? null : limit === 0 ? used > 0 ? Infinity : 0 : used / limit;
-    const state = limit === null ? "unbounded" : used > limit || limit === 0 && used > 0 ? "exceeded" : used === limit ? "exhausted" : ratio >= 0.8 ? "warning" : "normal";
+    const overrun = task?.budget?.overrun ?? null;
+    const state = overrun ? "exceeded" : limit === null ? "unbounded" : used > limit || limit === 0 && used > 0 ? "exceeded" : used === limit ? "exhausted" : ratio >= 0.8 ? "warning" : "normal";
     return {
       used,
       reserved,
@@ -14877,6 +14878,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
       limit,
       ratio,
       state,
+      overrun,
       unit: task?.budget?.unit ?? "tokens"
     };
   }
@@ -15233,8 +15235,8 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
         ) : null,
         alert ? h(
           "span",
-          { className: "mega-flag", "data-tone": budget.state === "exceeded" ? "error" : "warning" },
-          budget.state === "exceeded" ? t("budgetExceeded") : t("budgetWarning")
+          { className: "mega-flag", "data-tone": "error" },
+          budget.overrun?.scope === "tree" ? t("budgetOverrunTree") : budget.state === "exceeded" ? t("budgetExceeded") : t("budgetWarning")
         ) : null
       );
     }
@@ -16190,6 +16192,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
       clearOverride: "\u6E05\u9664\u8986\u76D6\u5E76\u7EE7\u627F",
       budgetWarning: "\u9884\u7B97\u63A5\u8FD1\u6216\u5DF2\u8FBE\u5230\u4E0A\u9650",
       budgetExceeded: "\u9884\u7B97\u5DF2\u8D85\u51FA\u4E0A\u9650",
+      budgetOverrunTree: "\u6811\u9884\u7B97\u5DF2\u8D85\u51FA\uFF08\u7ED3\u679C\u4FDD\u7559\uFF09",
       dependsOn: "\u4F9D\u8D56",
       missingDependency: "\u4F9D\u8D56\u4E0D\u5728\u5F53\u524D\u5FEB\u7167\u4E2D",
       blockedReasons: "\u963B\u585E\u539F\u56E0",
@@ -16373,6 +16376,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
       clearOverride: "Clear override and inherit",
       budgetWarning: "Budget is near or at its limit",
       budgetExceeded: "Budget exceeded",
+      budgetOverrunTree: "Tree budget exceeded; completed result kept",
       dependsOn: "Dependencies",
       missingDependency: "Dependency is absent from this snapshot",
       blockedReasons: "Blocked reasons",

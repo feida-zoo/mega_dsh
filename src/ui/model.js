@@ -124,15 +124,18 @@ export function taskBudget(task) {
   const reserved = nonNegative(task?.budget?.reserved)
   const limit = finite(task?.budget?.limit) && task.budget.limit >= 0 ? task.budget.limit : null
   const ratio = limit === null ? null : limit === 0 ? (used > 0 ? Infinity : 0) : used / limit
-  const state = limit === null
-    ? 'unbounded'
-    : used > limit || limit === 0 && used > 0
-      ? 'exceeded'
-      : used === limit
-        ? 'exhausted'
-        : ratio >= 0.8
-          ? 'warning'
-          : 'normal'
+  const overrun = task?.budget?.overrun ?? null
+  const state = overrun
+    ? 'exceeded'
+    : limit === null
+      ? 'unbounded'
+      : used > limit || limit === 0 && used > 0
+        ? 'exceeded'
+        : used === limit
+          ? 'exhausted'
+          : ratio >= 0.8
+            ? 'warning'
+            : 'normal'
   return {
     used,
     reserved,
@@ -140,6 +143,7 @@ export function taskBudget(task) {
     limit,
     ratio,
     state,
+    overrun,
     unit: task?.budget?.unit ?? 'tokens',
   }
 }

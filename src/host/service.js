@@ -309,7 +309,10 @@ export class MegaService extends TypertRemoteService {
       // Admins coordinate native descendants; a Worker-style total deadline
       // would abort healthy children while they are still executing.
       timeoutMs: spec.timeoutMs ?? (parent.role === 'boss' ? null : this.config.taskTimeoutMs),
-      budget: { reserve: spec.budget?.reserve ?? 4000, limit: spec.budget?.limit ?? null, unit: 'tokens' },
+      // Token budgets are user policy (Mega settings), never a per-task model
+      // guess: an Agent cannot estimate consumption and a mistaken limit used
+      // to fail an otherwise successful execution.
+      budget: { reserve: 4000, limit: null, unit: 'tokens' },
       metadata: {
         key: spec.key ?? null,
         requestedBy: agent.id,
