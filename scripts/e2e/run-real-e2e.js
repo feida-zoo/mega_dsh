@@ -88,7 +88,14 @@ for (const scenario of scenarios) {
   const passed = execution.code === 0 && (evidence.rootStatus === null || evidence.rootStatus === 'succeeded')
     && (scenario.name !== 'simple' || evidence.correctiveNotices === 0 && evidence.assistantText.length === 1 && evidence.assistantText[0] === 'ok')
     && evidence.tasks.every(task => task.status !== 'failed' && task.status !== 'running')
-  results.push({ scenario: scenario.name, sessionId, rootPath, execution: { code: execution.code, signal: execution.signal, timedOut: execution.timedOut }, passed, ...evidence })
+  results.push({
+    scenario: scenario.name, sessionId, rootPath,
+    execution: { code: execution.code, signal: execution.signal, timedOut: execution.timedOut },
+    passed, ...evidence,
+    // A review run may legitimately answer without splitting. Report whether a
+    // real multi-Agent tree actually formed instead of implying it did.
+    dynamicOrganization: evidence.tasks.length > 1,
+  })
   await writeFile(path.join(base, `${scenario.name}-summary.json`), JSON.stringify(results.at(-1), null, 2))
 }
 await writeFile(path.join(base, 'summary.json'), JSON.stringify({ base, results }, null, 2))
