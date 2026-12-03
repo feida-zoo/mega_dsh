@@ -6,7 +6,7 @@ The final local commands are run without installing or triggering Mega in the us
 
 | Command | Result | Meaning |
 | --- | --- | --- |
-| `pnpm test` | **72 passed, 0 failed** | Deterministic scheduler, per-tree hot budgets, native parent replacement, result-semantics, Session filtering, archive recovery and UI pure-function unit tests |
+| `pnpm test` | **73 passed, 0 failed** | Deterministic scheduler, per-tree hot budgets, native parent replacement, result-semantics, Session filtering, archive recovery and UI pure-function unit tests |
 | `pnpm run test:integration` | **22 passed, 0 failed** | Real Cordis/AgentLoop/Session/Subagent/Remote runtime with scripted models, including nonblocking Boss interactivity, persisted budget settings, cross-fiber injection, native Admin replacement and supervision presentation |
 | `pnpm run build` | Browser bundle generated successfully | `client.js` is rebuilt from `src/client.js` and UI modules |
 | `pnpm run check` | Syntax and target-version checks passed | Host, Client source, scripts and tests |
@@ -94,6 +94,10 @@ A real review exposed single-slot starvation: an Admin waiting for its Worker co
 A user-run review Session passed `budget: { limit: 24000, reserve: 2000 }` to `mega_delegate`. Both Admins and all three Workers finished their work, but the settlement check converted each completed Admin into `budget_exhausted`, and `mega_finalize` then reported `descendant_failed` for a tree that had actually delivered its report.
 
 Version 0.1.9 removes per-task token budgets from the model-facing `mega_delegate` schema, because an Agent cannot estimate its own consumption, and the Host now ignores any caller-supplied budget. Budgets remain user policy through **Mega 设置 → 预算设置**, and they gate admission only: a completed execution keeps its verified result with `budget.overrun` recorded and a visible budget flag, while the exhausted tree admits no further executions. New regression tests cover retained results, recorded overruns, blocked admission after overrun, hot limit changes, and the absent schema field.
+
+### Dependency-blocked descendants no longer hang the tree
+
+A dependent whose dependency failed stays `blocked` so it can be retried explicitly after the dependency is fixed, but it never runs on its own. Aggregation treated every non-terminal status as live work, so such a blocked descendant kept its parent pending forever and `mega_finalize` answered `descendants_incomplete` indefinitely. Parents, recovery and finalize now treat a dependency-blocked descendant as settled-but-failed: the parent resolves to `descendant_failed` with the blocked and failed task IDs instead of waiting. A unit regression covers the parent, the blocked descendant and finalize.
 
 ### Real-model self-test with the two original prompts
 

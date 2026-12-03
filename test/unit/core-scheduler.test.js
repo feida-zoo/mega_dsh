@@ -164,6 +164,32 @@ test('failed dependencies permanently block dependents instead of executing them
   assert.equal(executor.starts.filter((start) => start.taskId === 'dependent').length, 0);
 });
 
+test('a dependency-blocked descendant fails its parent instead of blocking finalize forever', async () => {
+  const { scheduler, executor } = setup();
+  await scheduler.createTask(spec('root', { role: 'admin', retry: { maxAttempts: 1 } }));
+  await scheduler.addSubtasks('root', [
+    spec('dep', { retry: { maxAttempts: 1 } }),
+    spec('blocked-dependent', { dependsOn: ['dep'] }),
+  ]);
+  await scheduler.start();
+  await executor.waitForStart('root');
+  executor.complete('root', { summary: 'coordinated' });
+  await executor.waitForStart('dep');
+  executor.fail('dep', Object.assign(new Error('no'), { code: 'bad_input', retryable: false }));
+  await scheduler.whenIdle();
+
+  const dependent = await scheduler.getTask('blocked-dependent');
+  assert.equal(dependent.status, 'blocked');
+  const root = await scheduler.getTask('root');
+  assert.equal(root.status, 'failed', JSON.stringify(root.blockedReasons));
+  assert.equal(root.error.code, 'descendant_failed');
+  assert.deepEqual(root.error.details.taskIds.sort(), ['blocked-dependent', 'dep']);
+
+  // Finalize answers with the real failed tree instead of descendants_incomplete.
+  const finalized = await scheduler.finalize('root');
+  assert.equal(finalized.status, 'failed');
+});
+
 test('bulk dynamic expansion supports internal DAGs and rejects missing dependencies and cycles', async () => {
   const { scheduler } = setup();
   await scheduler.createTask(spec('root', { role: 'admin' }));

@@ -568,6 +568,25 @@ export class Scheduler {
     return { failed, waiting };
   }
 
+  /**
+   * A dependent whose dependency already failed stays `blocked` for an explicit
+   * retry, but it can never run on its own. Aggregation must treat it as settled
+   * or the parent would wait forever and finalize would keep answering
+   * `descendants_incomplete`.
+   */
+  #unresolvable(task) {
+    return task.status === 'blocked'
+      && (task.blockedReasons ?? []).some((reason) => reason.type === 'dependencies' && reason.reason === 'dependency_failed');
+  }
+
+  #settled(task) {
+    return TERMINAL.has(task.status) || this.#unresolvable(task);
+  }
+
+  #unsettledDescendants(descendants) {
+    return descendants.filter((item) => !this.#settled(item));
+  }
+
   async #refresh(tasks) {
     const byId = new Map(tasks.map((task) => [task.id, task]));
     let changed = false;
@@ -582,8 +601,8 @@ export class Scheduler {
       if (!task.paused && ['pending', 'blocked'].includes(task.status) && task.result && task.childIds.length > 0
         && task.blockedReasons.some((reason) => reason.type === 'children')) {
         const descendants = this.#descendants(task.id, byId).filter((item) => item.id !== task.id);
-        const failed = descendants.filter((item) => item.status === 'failed' || item.status === 'cancelled');
-        const unsettled = descendants.filter((item) => !TERMINAL.has(item.status));
+        const failed = descendants.filter((item) => item.status === 'failed' || item.status === 'cancelled' || this.#unresolvable(item));
+        const unsettled = this.#unsettledDescendants(descendants);
         if (unsettled.length > 0) continue;
         const ownFailure = task.result.ok === false;
         if ((failed.length > 0 || ownFailure) && unsettled.length === 0) {
@@ -935,10 +954,10 @@ export class Scheduler {
     task.availableAt = null;
     const byId = new Map(allTasks.map((item) => [item.id, item]));
     const descendants = this.#descendants(task.id, byId).filter((item) => item.id !== task.id);
-    const failedChildren = descendants.filter((item) => item.status === 'failed' || item.status === 'cancelled');
+    const failedChildren = descendants.filter((item) => item.status === 'failed' || item.status === 'cancelled' || this.#unresolvable(item));
     const waitingChildren = descendants.filter((item) => item.status !== 'succeeded');
     const from = task.status;
-    const unsettledChildren = descendants.filter((item) => !TERMINAL.has(item.status));
+    const unsettledChildren = this.#unsettledDescendants(descendants);
     if (unsettledChildren.length > 0) {
       task.status = 'pending';
       task.blockedReasons = [{ type: 'children', taskIds: waitingChildren.map((item) => item.id), reason: 'children_incomplete' }];
@@ -1016,7 +1035,7 @@ export class Scheduler {
     const allTasks = await this.#repository.listTasks();
     const byId = new Map(allTasks.map((item) => [item.id, item]));
     const descendants = this.#descendants(task.id, byId).filter((item) => item.id !== task.id);
-    const unsettled = descendants.filter((item) => !TERMINAL.has(item.status));
+    const unsettled = this.#unsettledDescendants(descendants);
     const retryable = error.retryable !== false && error.code !== 'budget_exhausted';
     const retry = retryable && task.attempt < task.retry.maxAttempts;
     const from = task.status;
@@ -1302,14 +1321,14 @@ export class Scheduler {
       const tasks = await this.#repository.listTasks();
       const byId = new Map(tasks.map((item) => [item.id, item]));
       const descendants = this.#descendants(task.id, byId).filter((item) => item.id !== task.id);
-      const unsettled = descendants.filter((item) => !TERMINAL.has(item.status));
+      const unsettled = this.#unsettledDescendants(descendants);
       if (unsettled.length > 0) {
         throw new InvalidStateError('descendants_incomplete', 'All descendants must settle before finalize', {
           taskIds: unsettled.map((item) => item.id),
         });
       }
       const failed = descendants.filter((item) => item.status === 'failed' || item.status === 'cancelled'
-        || item.result?.ok === false);
+        || item.result?.ok === false || this.#unresolvable(item));
       if (failed.length > 0 || aggregateResult && failureFromResult(aggregateResult)) {
         const ownFailure = aggregateResult ? failureFromResult(aggregateResult) : null;
         task.status = 'failed';
@@ -1335,7 +1354,7 @@ export class Scheduler {
       if (task.status === 'failed') {
         throw new InvalidStateError('task_failed', 'A failed task cannot be reopened by finalize');
       }
-      const incomplete = descendants.filter((item) => item.status !== 'succeeded');
+      const incomplete = descendants.filter((item) => item.status !== 'succeeded' && !this.#unresolvable(item));
       if (incomplete.length > 0) {
         throw new InvalidStateError('descendants_incomplete', 'All descendants must finish before finalize', {
           taskIds: incomplete.map((item) => item.id),
@@ -1404,7 +1423,7 @@ export class Scheduler {
         if (!task) continue;
         const byId = new Map(tasks.map((item) => [item.id, item]));
         const descendants = this.#descendants(task.id, byId).filter((item) => item.id !== task.id);
-        const unsettled = descendants.filter((item) => !TERMINAL.has(item.status));
+        const unsettled = this.#unsettledDescendants(descendants);
         if (unsettled.length === 0) continue;
         task.status = 'pending';
         task.availableAt = null;
