@@ -6,7 +6,7 @@ The final local commands are run without installing or triggering Mega in the us
 
 | Command | Result | Meaning |
 | --- | --- | --- |
-| `pnpm test` | **73 passed, 0 failed** | Deterministic scheduler, per-tree hot budgets, native parent replacement, result-semantics, Session filtering, archive recovery and UI pure-function unit tests |
+| `pnpm test` | **74 passed, 0 failed** | Deterministic scheduler, per-tree hot budgets, native parent replacement, result-semantics, Session filtering, archive recovery and UI pure-function unit tests |
 | `pnpm run test:integration` | **22 passed, 0 failed** | Real Cordis/AgentLoop/Session/Subagent/Remote runtime with scripted models, including nonblocking Boss interactivity, persisted budget settings, cross-fiber injection, native Admin replacement and supervision presentation |
 | `pnpm run build` | Browser bundle generated successfully | `client.js` is rebuilt from `src/client.js` and UI modules |
 | `pnpm run check` | Syntax and target-version checks passed | Host, Client source, scripts and tests |
@@ -99,6 +99,10 @@ Version 0.1.9 removes per-task token budgets from the model-facing `mega_delegat
 
 A dependent whose dependency failed stays `blocked` so it can be retried explicitly after the dependency is fixed, but it never runs on its own. Aggregation treated every non-terminal status as live work, so such a blocked descendant kept its parent pending forever and `mega_finalize` answered `descendants_incomplete` indefinitely. Parents, recovery and finalize now treat a dependency-blocked descendant as settled-but-failed: the parent resolves to `descendant_failed` with the blocked and failed task IDs instead of waiting. A unit regression covers the parent, the blocked descendant and finalize.
 
+### Pre-expanded coordination no longer stalls at one admission slot
+
+A real-model review tree independently reproduced a second admission defect: `#occupiedSlots()` exempts a coordinating parent from the Worker slot count, but `#pump()` still ended a pass on raw active executions. With a parent and child expanded before the first pass at `maxConcurrent=1`, only the parent started and the child stayed `ready` until an unrelated event. The pass now ends on the same occupancy definition it admits with, and a unit test proves the parent and child both start in one pass; the same test fails against the previous condition.
+
 ### Real-model self-test with the two original prompts
 
 The original prompts were run through official `dsh headless` using the existing `blue-region / moonshot/kimi-k3.1-pro` route and isolated Session/Mega roots. Raw events and summaries are retained under `artifacts/real-e2e/run-cHlbC1/` (ignored by Git).
@@ -107,6 +111,15 @@ The original prompts were run through official `dsh headless` using the existing
 - The original repository-review prompt completed and delivered a report without an internal corrective notice. In that run the model chose not to create a Mega tree, so this is evidence of real prompt completion, **not** evidence of a successful dynamic Boss→Admin→Worker run. Dynamic organization is covered separately by the native integration suite.
 
 These real runs used version 0.1.6. Version 0.1.7 additionally corrects interrupted-execution history so an unobserved reservation is not displayed as actual usage; the targeted recovery regression covers that final change.
+
+### Real-model self-test of the budget fix (0.1.9)
+
+The same two prompts were re-run through `dsh headless` with `blue-region / moonshot/kimi-k3.1-pro` and isolated roots after the budget change.
+
+- “回复ok”: exit 0, root task succeeded, exactly one visible `ok`, zero corrective notices, no child Agents.
+- The repository-review prompt: exit 0, a real Boss → 2 Admins → 4 Workers tree formed and **every task succeeded** (`rootStatus: succeeded`, zero corrective notices). Worker usage was 715,580–1,444,192 tokens and each Admin 4.2M–5.8M, 14,675,943 tokens in the tree, with no budget limit and no overrun — the exact per-task 24,000-token guess that failed the earlier GUI session would have failed all six executions under the old settlement check.
+
+Evidence is retained under the ignored `artifacts/real-e2e/run-DWQSix/` (review, full tree) and the following simple run directory. The tree's own review also reported three residual, separately reproducible issues: `assigneeId` still does not change native routing, a rejected Activation can lose observed token usage, and same-name null-URI artifacts collapse during aggregation. Those are recorded as known gaps, not fixed here.
 
 ## Not executed
 

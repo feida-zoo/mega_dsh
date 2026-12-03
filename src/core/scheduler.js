@@ -855,7 +855,10 @@ export class Scheduler {
       }
       if (!progressed) break;
       tasks = await this.#repository.listTasks();
-      if (this.#active.size >= this.#limits.maxConcurrent) break;
+      // Capacity is defined by Worker admission slots, not by raw active
+      // executions: a coordinating parent must not end the pass while a ready
+      // child still has an admission slot.
+      if (this.#occupiedSlots(tasks) >= this.#limits.maxConcurrent) break;
     }
     this.#scheduleWake(tasks);
     this.#notifyActivity();

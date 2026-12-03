@@ -149,6 +149,19 @@ test('MockExecutor controls completion order and DAG dependencies gate execution
   assert.equal((await scheduler.getTask('c')).status, 'succeeded');
 });
 
+test('a pre-expanded coordinating parent does not stall its ready child at one slot', async () => {
+  const { scheduler, executor } = setup({ limits: { maxConcurrent: 1 } });
+  await scheduler.createTask(spec('parent', { role: 'admin', priority: 10 }));
+  await scheduler.addSubtasks('parent', [spec('child', { priority: 1 })]);
+  await scheduler.start();
+
+  // One pass must admit both: the parent owns native coordination, so it does
+  // not consume the single Worker admission slot its child needs.
+  assert.equal((await scheduler.getTask('parent')).status, 'running');
+  assert.equal((await scheduler.getTask('child')).status, 'running');
+  assert.deepEqual(executor.starts.map(start => start.taskId).sort(), ['child', 'parent']);
+});
+
 test('failed dependencies permanently block dependents instead of executing them', async () => {
   const { scheduler, executor } = setup();
   await scheduler.createTask(spec('a', { retry: { maxAttempts: 1 } }));
