@@ -316,10 +316,12 @@ export class Scheduler {
       throw new ValidationError('invalid_role', 'role must be boss, admin, or worker');
     }
     const retry = spec.retry ?? {};
+    // The unspecific default must respect the configured ceiling: a Host that
+    // allows fewer than three attempts could otherwise never create a task.
     const maxAttempts = retry.maxAttempts
       ?? (spec.maxRetries === undefined ? undefined : spec.maxRetries + 1)
       ?? spec.maxAttempts
-      ?? 3;
+      ?? Math.min(3, this.#limits.maxAttempts);
     integer(maxAttempts, 'task.retry.maxAttempts', 3, 1);
     if (maxAttempts > this.#limits.maxAttempts) {
       throw new LimitError('retry_limit', `maxAttempts cannot exceed ${this.#limits.maxAttempts}`);

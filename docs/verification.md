@@ -6,8 +6,8 @@ The final local commands are run without installing or triggering Mega in the us
 
 | Command | Result | Meaning |
 | --- | --- | --- |
-| `pnpm test` | **74 passed, 0 failed** | Deterministic scheduler, per-tree hot budgets, native parent replacement, result-semantics, Session filtering, archive recovery and UI pure-function unit tests |
-| `pnpm run test:integration` | **22 passed, 0 failed** | Real Cordis/AgentLoop/Session/Subagent/Remote runtime with scripted models, including nonblocking Boss interactivity, persisted budget settings, cross-fiber injection, native Admin replacement and supervision presentation |
+| `pnpm test` | **75 passed, 0 failed** | Deterministic scheduler, per-tree hot budgets, native parent replacement, result-semantics, Session filtering, archive recovery and UI pure-function unit tests |
+| `pnpm run test:integration` | **23 passed, 0 failed** | Real Cordis/AgentLoop/Session/Subagent/Remote runtime with scripted models, including nonblocking Boss interactivity, persisted budget settings, cross-fiber injection, native Admin replacement and supervision presentation |
 | `pnpm run build` | Browser bundle generated successfully | `client.js` is rebuilt from `src/client.js` and UI modules |
 | `pnpm run check` | Syntax and target-version checks passed | Host, Client source, scripts and tests |
 | `npm pack --dry-run --json` | Package dry run succeeded | Host/Client/core/UI/docs included; nothing published |
@@ -36,6 +36,7 @@ Integration coverage:
 20. Single-slot coordination: an Admin waiting on its Worker does not consume the only Worker-admission slot.
 21. Scoped tools: unrelated native delegation tools are removed from the Mega model schema while ordinary Sessions retain them.
 22. Budgets: no per-task token knob exists in the `mega_delegate` schema and a direct caller-supplied budget is ignored.
+23. Blocked liveness: a failed Admin plus a dependency-blocked Admin steers the Boss once, finalizes the tree as `descendant_failed`, and never runs the blocked task.
 
 The integration model is **scripted**, not an actual model provider. It verifies native DSH runtime behavior, not model planning quality. The test carrier is not presented as browser proof.
 
@@ -102,6 +103,14 @@ A dependent whose dependency failed stays `blocked` so it can be retried explici
 ### Pre-expanded coordination no longer stalls at one admission slot
 
 A real-model review tree independently reproduced a second admission defect: `#occupiedSlots()` exempts a coordinating parent from the Worker slot count, but `#pump()` still ended a pass on raw active executions. With a parent and child expanded before the first pass at `maxConcurrent=1`, only the parent started and the child stayed `ready` until an unrelated event. The pass now ends on the same occupancy definition it admits with, and a unit test proves the parent and child both start in one pass; the same test fails against the previous condition.
+
+### Supervision follows the same settlement rule
+
+The scheduler change alone was not enough: `onTurnStopping` still treated a `blocked` descendant as live work, so a Boss whose tree contained a failed Admin and a dependency-blocked Admin ended its turn with no correction and stayed `pending` forever. Supervision now uses the same rule as aggregation, so the Boss receives one bounded note listing the failed/blocked tasks; a real native integration test proves the tree reaches `descendant_failed` with the blocked task at attempt 0, and that the test hangs when the rule is removed.
+
+### Configured attempt ceiling
+
+The unspecific retry default was hard-coded to 3, so a Host configured with `maxAttempts` below 3 rejected every delegation with `maxAttempts cannot exceed N`. The default is now the smaller of 3 and the configured ceiling; a unit test covers `maxAttempts: 1`.
 
 ### Real-model self-test with the two original prompts
 

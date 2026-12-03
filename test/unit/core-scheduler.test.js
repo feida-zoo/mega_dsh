@@ -162,6 +162,12 @@ test('a pre-expanded coordinating parent does not stall its ready child at one s
   assert.deepEqual(executor.starts.map(start => start.taskId).sort(), ['child', 'parent']);
 });
 
+test('an unspecified attempt count respects a lower configured ceiling', async () => {
+  const { scheduler } = setup({ limits: { maxAttempts: 1 } });
+  const task = await scheduler.createTask(spec('limited'));
+  assert.equal(task.retry.maxAttempts, 1);
+});
+
 test('failed dependencies permanently block dependents instead of executing them', async () => {
   const { scheduler, executor } = setup();
   await scheduler.createTask(spec('a', { retry: { maxAttempts: 1 } }));

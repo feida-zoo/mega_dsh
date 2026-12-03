@@ -24,6 +24,14 @@ const textContent = content => typeof content === 'string'
   : (content ?? []).filter(block => block?.type === 'text').map(block => block.text).join('\n')
 const terminal = new Set(['succeeded', 'failed', 'cancelled'])
 
+/**
+ * A dependent whose dependency already failed stays `blocked` for an explicit
+ * retry but can never run on its own. Supervision and finalize must treat it as
+ * settled, exactly like the scheduler aggregation does.
+ */
+const dependencyBlocked = task => task.status === 'blocked'
+  && (task.blockedReasons ?? []).some(reason => reason.type === 'dependencies' && reason.reason === 'dependency_failed')
+
 /** One authoritative Host service shared by model tools and the board. */
 export class MegaService extends TypertRemoteService {
   static inject = ['storageDomain', 'agents', 'sessions', 'subagents', 'systemPrompt']
@@ -758,11 +766,11 @@ export class MegaService extends TypertRemoteService {
     const tasks = await this.scheduler.listTasks({ sessionId: root.sessionId })
     const children = tasks.filter(task => task.id !== root.id)
     if (children.some(task => task.status === 'running' || task.status === 'ready')) return
-    if (children.some(task => !terminal.has(task.status))) return
+    if (children.some(task => !terminal.has(task.status) && !dependencyBlocked(task))) return
     const count = this.turnNudges.get(agent.id) ?? 0
     if (count >= 2) return
     this.turnNudges.set(agent.id, count + 1)
-    const failed = children.filter(task => task.status === 'failed' || task.status === 'cancelled')
+    const failed = children.filter(task => task.status === 'failed' || task.status === 'cancelled' || dependencyBlocked(task))
     const instruction = failed.length
       ? `Mega has failed/cancelled descendants: ${failed.map(task => task.id).join(', ')}. Inspect mega_status, retry/replan where allowed, and do not report overall success.`
       : 'The Mega objective is not finalized. Verify the actual outcome and call mega_finalize with verified=true only if every completion criterion is met; otherwise state the unresolved work.'
@@ -779,7 +787,7 @@ export class MegaService extends TypertRemoteService {
     const all = await this.scheduler.listTasks({ sessionId: current.sessionId })
     const children = all.filter(task => task.parentId === current.id)
     if (children.length === 0 || children.some(task => task.status === 'running' || task.status === 'ready')) return
-    const failed = children.filter(task => task.status === 'failed' || task.status === 'cancelled')
+    const failed = children.filter(task => task.status === 'failed' || task.status === 'cancelled' || dependencyBlocked(task))
     const waiting = children.filter(task => task.status === 'pending' && !task.paused)
     if (failed.length === 0 && waiting.length === 0 && children.every(task => task.status === 'succeeded')) return
     const count = this.turnNudges.get(agent.id) ?? 0
