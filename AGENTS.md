@@ -1,0 +1,124 @@
+# AGENTS.md — mega_dsh 协作指南
+
+本文件写给在本仓库工作的 AI Agent 和开发者：先看这里，再动代码。
+面向人的完整文档在 `docs/`（架构、安装、验证、API 证据）。
+
+## 1. 项目是什么
+
+- `@mega-dsh/mega`：DeepSeek Harness **0.2.2-rc.1** 的原生插件，提供动态 **Boss—Admin—Worker** 组织、持久化调度器和独立实时看板。
+- Mega 与 Standard / PTC / Minimal 等基础 Preset **正交**，它不是 Agent Preset，不替换 Preset 选择器。
+- 当前版本 `0.1.12`；Cordis `4.1.0`；ESM JavaScript；React 来自浏览器 ModuleLoader。
+
+## 2. 红线（不可违反）
+
+- 只使用 DSH 官方 API；**不改 DSH core**；不引入第三方能力插件；不手写 Profile 下的 `package.json` / `cordis.patch.yml`（只用 `plugin_manager`）。
+- 不伪造异步、结果或运行状态；不固定团队规模或 SOP；不用 CSS 隐藏真实状态。
+- 不把脚本模型的测试说成真实模型 E2E 或浏览器验证。
+- 不在用户活跃 Session 里做破坏性实验；普通 Session 的行为必须保持不变。
+- 模型可见的工具**不暴露 token 预算**；Host 忽略调用方传入的预算。
+- Boss 必须保持可交互；内部纠偏不得显示成用户消息。
+- 不向 Session 日志追加新的 event type；不 `require` 任何 Harness Client 包（如 `@deepseek-ai/dsh-client-ui-primitives`）。
+- 样式只用 `--dsw-alias-*` 主题 token。
+- 本环境没有浏览器控制：**不得声称做过视觉验收**，也不得用 React/DOM 模拟或截图脚手架冒充验证。
+
+## 3. 常用命令
+
+```bash
+pnpm install                 # 依赖（仓库自带 .pnpm-store）
+pnpm run build               # esbuild：src/client.js → client.js（已提交，改 UI 必须重建）
+pnpm run check               # node --check 全部 src/scripts/test，并校验 engines.dsh
+pnpm test                    # 单元测试（85 个）
+pnpm run test:integration    # 集成测试（24 个，约 18 秒，脚本模型）
+
+# 文档指定的原生示例
+node --test --test-name-pattern="real DSH spawn" test/integration/organization.test.js
+
+# 真实模型 E2E：官方 dsh headless + 隔离根目录；需要 scripts/e2e/model.local.patch.yml（已 gitignore）
+node scripts/e2e/run-real-e2e.js [simple|review|all]
+
+# 读本机持久化数据（诊断用）
+node scripts/inspect-mega-tree.js <bossSessionId>
+node scripts/inspect-session.js <sessionId> [...]
+```
+
+## 4. 目录结构
+
+| 路径 | 内容 |
+| --- | --- |
+| `src/core/` | 纯调度核心：`scheduler.js`（状态机、并发、依赖、预算、重试、取消、恢复）、`repository.js`、`errors.js`、`mock-executor.js`、`index.js`。时间与执行器可注入。 |
+| `src/host/` | Host 侧：`index.js` 插件入口、`agent.js` 模型可见工具、`service.js` 快照/动作/监督/预算设置、`subagent-executor.js` 原生 spawn、`repository.js` WAL、`remote.js`。 |
+| `src/ui/` | 客户端视图：`board.js` 页面结构、`task-views.js` 组织树/看板/卡片/状态条、`details.js` 任务详情与最终交付、`settings.js` 预算设置、`mode.js` 开关与 Mega 标识、`model.js` 纯投影函数、`styles.js`、`locale.js`、`remote.js`。 |
+| `src/client.js` | 客户端入口与 Slot 注册。 |
+| `src/typert.js` | Host↔Client 远程契约。 |
+| `client.js` | 构建产物（已提交）。 |
+| `cordis.patch.yml` | Bundle 补丁（行 `mega`、`mega-agent`）。 |
+| `locale/*.json` | 仅插件元信息；界面文案在 `src/ui/locale.js`。 |
+| `test/unit/`、`test/integration/` | 单元 / 集成测试及 helpers。 |
+| `scripts/` | build、check、e2e、inspect。 |
+| `docs/` | architecture、install、verification、api-evidence、session-analysis。 |
+
+## 5. 核心语义（改代码前必须理解）
+
+- **角色与层级**：Boss = 用户根 Session（depth 0，container，永不执行）；Admin = 原生 spawn depth 1；Worker = depth 2。
+- **状态**：pending / ready / running / blocked / succeeded / failed / cancelled。`blocked` 只留给可行动的原因（如依赖失败）；依赖阻塞的后代在聚合、监督、finalize、恢复中按"已结算但失败"处理。
+- **预算**：每棵 Boss 树独立，默认不限，由用户在 Mega 设置里修改；**只做准入门槛**。已完成的有效结果不会被事后改判，超支记 `budget.overrun` 并标记；超限的树不再准入新执行。固定预留 4000 tokens。
+- **懒创建**：只有真实的委派或结算才创建 Boss 任务树；普通回答不建树、不发内部纠偏。
+- **结算**：`mega_finalize` 返回精简结果（taskId/status/summary/error）；同一 Turn 已有可见回答时使用 `concludeTurn()`。
+- **一棵 Session 一棵树**：树结束后再委派返回结构化的 `session_objective_finished`，历史树不改写。
+- **调用者身份**：以精确的 `ToolRunContext.agent` 为准。
+- **默认配置**（`cordis.patch.yml`）：`maxDepth 2`、`maxChildren 16`、`maxAgents 64`、`maxConcurrent 4`、`maxAttempts 3`、`taskTimeoutMs 600000`（仅 Worker；Admin 协调无总时限）、`allowNestedAdmins false`。
+
+## 6. UI 结构约定（改动时保持）
+
+页面自上而下：
+
+1. **单行头部**：标题与副标题在左；连接状态、快照版本、刷新在右。
+2. **任务树卡片**：标题（最多两行）+ 状态；创建/更新时间；指标带（任务、失败、阻塞、已用、上限、来源，数字带千分位）；**只显示当前真正可用的操作**，已结束的树显示"任务树已结束"。
+3. **Agent 组织树**：默认精简的自上而下架构图，可切换到详细缩进列表。
+4. **七状态看板**：标题右侧是七状态概览条；下方只为非空状态渲染分组卡片。
+5. **任务详情 / 最终交付**：左栏内容（完成条件、结果、错误、进度报告、产物），右栏操作、预算、依赖；诊断类信息默认折叠。
+
+其它约定：
+
+- Session 视图**不显示 Boss 列表**（只有一棵树）；全局看板保留。
+- Mega 标识是输入框工具行里的胶囊，注册在 `conversation.input.left`（权限控件右侧）；Session 视图注册在 `conversation.view`（id `mega`）；全局入口是 `main` + `sidebar.panellist`。
+- 长文本（进度、报告摘要、结果数据）默认截断为摘要或折叠，全文在详情里。
+- 进度文字用中性色；黄色只用于真正的警告（阻塞、预算、循环引用、父任务缺失）。
+- 状态标签、状态圆点、角色徽标是全看板共用的一套词汇。
+
+## 7. 改动流程
+
+1. 先读 `docs/architecture.md` 和相关源码，确认语义后再改。
+2. 改核心 → 补单元测试（确定性、注入计时器）；改 Host / 客户端契约 → 补集成测试。
+3. 改 UI → 运行 `pnpm run build`，并把 `client.js` 一起提交。
+4. `pnpm run check`、`pnpm test`、`pnpm run test:integration` 全部通过。
+5. 更新 `docs/verification.md`（测试数量、证据、限制）和 `README.md` 里的计数。
+6. 升 `package.json` 版本 → `plugin_manager` 先 `remove_bundle` 再 `install_bundle`（目标用绝对路径）→ 确认 `application: applied` → 提示用户刷新页面。
+7. 不 push，除非用户明确要求。
+
+## 8. 测试约定
+
+- 单元测试必须确定性，不睡真实时间。
+- 集成测试使用脚本化的 `OrganizationAdapter`，验证的是原生 DSH 运行时行为，**不代表**模型规划质量或浏览器效果。
+- 视图结构测试使用 `test/unit/helpers/view-harness.js`（元素树，不是 DOM，只证明结构）。
+- 真实模型 E2E 只能用官方 `dsh headless` 和隔离根目录，证据放在 `artifacts/real-e2e/`（已 gitignore）；不得写入用户活跃 Profile 的 Session。
+
+## 9. 安装与验证
+
+- 安装：`plugin_manager` 的 `install_bundle`，目标为项目绝对路径；卸载 `remove_bundle`；只禁用用 `set_bundle`。
+- 判断是否生效：看返回的 `application` 与 `warnings`，再用 `cordis_inspect_query` 查 Host Config 和 Client Slots。Slot 激活只是注册证据，不是视觉证明。
+- 客户端改动后需要刷新页面（未运行 `dev:web` 时 HMR 不会自动重载）；不要另起 Web 服务器。
+
+## 10. 已知限制
+
+- `assigneeId` 不改变原生路由。
+- Activation 被 reject 时可能漏记已观察到的 token 用量。
+- 同名且 URI 为空的 artifact 在聚合时会合并。
+- 一个 Mega Session 只拥有一棵 Boss 树。
+- 本环境无法做浏览器视觉验收，由用户刷新后确认。
+
+## 11. Git
+
+- 分支 `main`，远程 `origin`（`git@github.com:feida-zoo/mega_dsh.git`）；目前只有本地提交，未 push。
+- 提交信息用 Conventional Commits（`feat` / `fix` / `refactor` / `docs` / `test`）。
+- `artifacts/` 不提交。
