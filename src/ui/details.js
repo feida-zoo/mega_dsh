@@ -15,6 +15,7 @@ export function createDetailViews(React, views) {
     ArtifactList,
     BudgetLine,
     DependencyChips,
+    LongText,
     StatusBadge,
     ValuePre,
     formatDate,
@@ -187,9 +188,12 @@ export function createDetailViews(React, views) {
       key: report.id ?? index,
     },
       h('div', { className: 'mega-timeline-heading' },
-        h('strong', null, report.summary || t('progress')),
+        h('strong', null, `#${report.attempt ?? '—'}`),
         h('span', { className: 'mega-timeline-time' }, formatDate(report.createdAt, locale))),
-      h('div', { className: 'mega-timeline-data' }, `#${report.attempt ?? '—'} · ${report.executionId ?? '—'}`),
+      report.summary
+        ? h(LongText, { value: report.summary, t })
+        : h('p', { className: 'mega-value' }, t('noProgress')),
+      h('div', { className: 'mega-timeline-data' }, report.executionId ?? '—'),
       report.data !== null && report.data !== undefined ? h(ValuePre, { value: report.data }) : null,
       report.evidence?.length
         ? h('div', null, h('strong', null, t('evidence')), h(ValuePre, { value: report.evidence }))
@@ -269,7 +273,7 @@ export function createDetailViews(React, views) {
               [t('paused'), task.paused ? t('yes') : t('no')],
               [t('attempts'), `${task.attempt} / ${task.retry?.maxAttempts ?? '—'}`],
               [t('retryBackoff'), task.retry ? `${task.retry.backoffMs} ${t('milliseconds')} × ${task.retry.backoffMultiplier} · max ${task.retry.maxBackoffMs} ${t('milliseconds')}` : '—'],
-              [t('progress'), task.progress ?? t('noProgress')],
+              [t('progress'), task.progress ? h(LongText, { value: task.progress, t }) : t('noProgress')],
               [t('nativeActivity'), t(`activity.${task.nativeActivity}`)],
               [t('executionEntity'), h('code', null, task.executionEntityId)],
               [t('executionId'), h('code', null, task.executionId)],
@@ -300,7 +304,7 @@ export function createDetailViews(React, views) {
             ? h(React.Fragment, null,
                 h(DefinitionList, {
                   items: [
-                    [t('summary'), result.summary],
+                    [t('summary'), result.summary ? h(LongText, { value: result.summary, t }) : t('emptyValue')],
                     [t('completedAt'), formatDate(result.completedAt, locale)],
                     [t('used'), result.usage?.amount],
                   ],
@@ -335,7 +339,7 @@ export function createDetailViews(React, views) {
             ? h(React.Fragment, null,
                 h(DefinitionList, {
                   items: [
-                    [t('summary'), result.summary],
+                    [t('summary'), result.summary ? h(LongText, { value: result.summary, t }) : t('emptyValue')],
                     [t('completedAt'), formatDate(result.completedAt, locale)],
                     [t('used'), result.usage?.amount],
                   ],

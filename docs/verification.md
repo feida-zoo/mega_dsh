@@ -6,7 +6,7 @@ The final local commands are run without installing or triggering Mega in the us
 
 | Command | Result | Meaning |
 | --- | --- | --- |
-| `pnpm test` | **75 passed, 0 failed** | Deterministic scheduler, per-tree hot budgets, native parent replacement, result-semantics, Session filtering, archive recovery and UI pure-function unit tests |
+| `pnpm test` | **78 passed, 0 failed** | Deterministic scheduler, per-tree hot budgets, native parent replacement, result-semantics, Session filtering, archive recovery and UI pure-function unit tests |
 | `pnpm run test:integration` | **24 passed, 0 failed** | Real Cordis/AgentLoop/Session/Subagent/Remote runtime with scripted models, including nonblocking Boss interactivity, persisted budget settings, cross-fiber injection, native Admin replacement and supervision presentation |
 | `pnpm run build` | Browser bundle generated successfully | `client.js` is rebuilt from `src/client.js` and UI modules |
 | `pnpm run check` | Syntax and target-version checks passed | Host, Client source, scripts and tests |
@@ -134,6 +134,16 @@ The same two prompts were re-run through `dsh headless` with `blue-region / moon
 - The repository-review prompt: exit 0, a real Boss → 2 Admins → 4 Workers tree formed and **every task succeeded** (`rootStatus: succeeded`, zero corrective notices). Worker usage was 715,580–1,444,192 tokens and each Admin 4.2M–5.8M, 14,675,943 tokens in the tree, with no budget limit and no overrun — the exact per-task 24,000-token guess that failed the earlier GUI session would have failed all six executions under the old settlement check.
 
 The review prompt was repeated on the next committed build (`c335e84`): it formed a Boss → 3 Admins → 3 Workers tree, again with every task succeeded, zero corrective notices and no failed or running task. Evidence is retained under the ignored `artifacts/real-e2e/run-DWQSix/` (first review tree), `artifacts/real-e2e/run-6SDjVp/` (repeat review tree) and `artifacts/real-e2e/run-z03dcw/` (simple prompt). Those trees' own reviews also reported residual, separately reproducible gaps that this version does not fix: `assigneeId` does not change native routing, a rejected Activation can lose observed token usage, and same-name null-URI artifacts collapse during aggregation.
+
+### Board readability revision (0.1.10)
+
+A user-run Session completed normally, and the user reported three board defects: progress text filled most of a panel, a succeeded task's progress was rendered in warning yellow, and the organization tree's structure was hard to see.
+
+- **Progress no longer dominates a panel.** The Host projects the latest progress-report summary as `task.progress`, which is a full report (2,288–3,501 characters in that Session). Board cards and organization nodes now render only a whitespace-normalized brief (`briefText`, 120 / 100 characters) with the full text in the hover title; the details panel collapses the latest progress, every progress-report summary and the result summary behind a native `<details>` brief. Structured `<pre>` blocks are height-bounded. The authoritative text is never rewritten; unit tests prove the brief is bounded, code-point safe and non-mutating.
+- **Progress is never warning-colored.** The organization tree reused the warning style for progress text, so a succeeded task showed a yellow progress line. Progress now uses the neutral secondary label color in every view; warning color remains only for real warnings (cycle, orphan, blocked, budget).
+- **The organization tree is the primary structural view.** It moved from a narrow lower-left column to a full-width panel directly under the selected tree, above the seven-status board. Rows now carry real connectors (`guides` / `last` computed from the authoritative parent/child graph), role badges (filled Boss, outlined Admin, neutral Worker), status pills, a one-line objective and a one-line progress brief, plus a node/level/role legend. Selecting a node reveals the details panel below.
+
+This revision is verified by unit tests of the projection functions, `pnpm run build`, `pnpm run check` and live Client Slot inspection after installation. No browser screenshot or visual pass was available, so the rendered appearance in light and dark themes is not claimed as verified.
 
 ## Not executed
 

@@ -66,6 +66,11 @@ export function compareTasks(left, right) {
 /**
  * Flatten the authoritative parent/child graph for a robust, cycle-safe tree
  * view. Orphans and malformed cycles remain visible instead of disappearing.
+ *
+ * Each row also carries the connector layout a visible tree needs:
+ * `guides[i]` tells whether the ancestor at level `i` has following siblings
+ * (its vertical line continues), and `last` tells whether this node is the
+ * final child of its parent (its elbow stops at the node).
  */
 export function organizationRows(tasks = []) {
   const byId = new Map(tasks.map(task => [task.id, task]))
@@ -83,7 +88,7 @@ export function organizationRows(tasks = []) {
 
   const rows = []
   const visited = new Set()
-  const visit = (task, depth, ancestry) => {
+  const visit = (task, depth, ancestry, guides, last) => {
     if (visited.has(task.id)) return
     visited.add(task.id)
     const cyclic = ancestry.has(task.id) || task.parentId === task.id
@@ -94,21 +99,86 @@ export function organizationRows(tasks = []) {
       depth,
       cyclic,
       hasChildren: directChildren.length > 0 || (task.childIds?.length ?? 0) > 0,
+      guides,
+      last,
     })
     if (cyclic) return
-    for (const child of directChildren) {
+    directChildren.forEach((child, index) => {
       if (nextAncestry.has(child.id)) {
         const ancestor = rows.find(row => row.task.id === child.id)
         if (ancestor) ancestor.cyclic = true
       } else {
-        visit(child, depth + 1, nextAncestry)
+        visit(
+          child,
+          depth + 1,
+          nextAncestry,
+          [...guides, !last],
+          index === directChildren.length - 1,
+        )
       }
-    }
+    })
   }
-  for (const task of roots) visit(task, 0, new Set())
+  for (const task of roots) visit(task, 0, new Set(), [], true)
   // A cycle has no root, so explicitly retain every otherwise unreachable task.
-  for (const task of [...tasks].sort(compareTasks)) visit(task, 0, new Set())
+  for (const task of [...tasks].sort(compareTasks)) visit(task, 0, new Set(), [], true)
   return rows
+}
+
+export const ORG_ROLES = Object.freeze(['boss', 'admin', 'worker'])
+
+/** Role counts and authoritative depth span for the organization tree legend. */
+export function organizationSummary(tasks = []) {
+  const counts = new Map()
+  let maxDepth = 0
+  for (const task of tasks) {
+    counts.set(task.role, (counts.get(task.role) ?? 0) + 1)
+    if (finite(task.depth) && task.depth > maxDepth) maxDepth = task.depth
+  }
+  const roles = [...counts.entries()]
+    .sort(([left], [right]) => {
+      const leftIndex = ORG_ROLES.indexOf(left)
+      const rightIndex = ORG_ROLES.indexOf(right)
+      if (leftIndex === -1 && rightIndex === -1) return String(left).localeCompare(String(right))
+      if (leftIndex === -1) return 1
+      if (rightIndex === -1) return -1
+      return leftIndex - rightIndex
+    })
+    .map(([role, count]) => ({ role, count }))
+  return { total: tasks.length, levels: tasks.length ? maxDepth + 1 : 0, roles }
+}
+
+const BRIEF_ELLIPSIS = '…'
+
+/** Collapse whitespace so a dense view can show one compact line. */
+export function normalizeText(value) {
+  return typeof value === 'string' ? value.replace(/\s+/g, ' ').trim() : ''
+}
+
+/**
+ * Dense board views show only a bounded brief; the full authoritative text
+ * stays available in the task details. Slicing is code-point safe.
+ */
+export function briefText(value, limit = 140) {
+  const text = normalizeText(value)
+  const size = Number.isInteger(limit) && limit > 1 ? limit : 140
+  const points = Array.from(text)
+  if (points.length <= size) return text
+  return `${points.slice(0, size - 1).join('').trimEnd()}${BRIEF_ELLIPSIS}`
+}
+
+/** True when a text is long enough that a dense view must collapse it. */
+export function isLongText(value, limit = 140) {
+  const size = Number.isInteger(limit) && limit > 1 ? limit : 140
+  return Array.from(typeof value === 'string' ? value.trim() : '').length > size
+}
+
+/** The Host-projected latest progress summary, whitespace-normalized. */
+export function progressText(task) {
+  return normalizeText(task?.progress)
+}
+
+export function progressBrief(task, limit = 140) {
+  return briefText(task?.progress, limit)
 }
 
 export function groupTasksByStatus(tasks = []) {

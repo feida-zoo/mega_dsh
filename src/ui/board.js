@@ -151,10 +151,13 @@ export function createMegaBoard(React, remote, locale, navigation = null) {
       setAdminOpen(false)
       action.clear()
     }
-    const selectTask = id => {
+    const selectTask = (id, reveal = false) => {
       setSelectedTaskId(id)
       setDetailTab('task')
       setAdminOpen(false)
+      if (reveal) {
+        globalThis.requestAnimationFrame(() => detailRef.current?.scrollIntoView({ block: 'nearest' }))
+      }
     }
     const showDelivery = () => {
       setDetailTab('delivery')
@@ -312,34 +315,38 @@ export function createMegaBoard(React, remote, locale, navigation = null) {
                   h('p', { className: 'mega-alert-body' }, t('treeFailuresBody')))
               : null,
             h(BudgetAlerts, { tree, t }),
+            h(OrganizationTree, {
+              tree,
+              selectedTaskId: task?.id,
+              onSelect: id => selectTask(id, true),
+              t,
+            }),
             h(Kanban, { tree, selectedTaskId: task?.id, onSelect: selectTask, t }),
-            h('div', { className: 'mega-lower-grid' },
-              h(OrganizationTree, { tree, selectedTaskId: task?.id, onSelect: selectTask, t }),
-              h('section', { className: 'mega-panel', ref: detailRef, 'aria-label': t('taskDetails') },
-                h('div', { className: 'mega-panel-heading' },
-                  h('div', { className: 'mega-panel-tools', role: 'tablist', 'aria-label': t('taskDetails') },
-                    h('button', {
-                      id: 'mega-task-tab', type: 'button', className: 'mega-button', role: 'tab',
-                      'aria-controls': 'mega-detail-content',
-                      'aria-selected': detailTab === 'task',
-                      'data-active': detailTab === 'task' ? 'true' : 'false',
-                      onClick: () => { setDetailTab('task'); setAdminOpen(false) },
-                    }, t('taskDetails')),
-                    h('button', {
-                      id: 'mega-delivery-tab', type: 'button', className: 'mega-button', role: 'tab',
-                      'aria-controls': 'mega-detail-content',
-                      'aria-selected': detailTab === 'delivery',
-                      'data-active': detailTab === 'delivery' ? 'true' : 'false',
-                      onClick: () => { setDetailTab('delivery'); setAdminOpen(false) },
-                    }, t('finalDelivery')))),
-                h('div', {
-                  id: 'mega-detail-content', role: 'tabpanel',
-                  'aria-labelledby': detailTab === 'delivery' ? 'mega-delivery-tab' : 'mega-task-tab',
-                }, detailTab === 'delivery'
-                  ? h(FinalDelivery, { tree, t, locale: localeSnapshot.active })
-                  : task
-                    ? h(TaskDetails, { task, tree, t, locale: localeSnapshot.active, run: action.run, pending: action.pending })
-                    : h('div', { className: 'mega-empty' }, h('h2', null, t('noTask')), h('p', null, t('noTaskBody')))))))) : null,
+            h('section', { className: 'mega-panel', ref: detailRef, 'aria-label': t('taskDetails') },
+              h('div', { className: 'mega-panel-heading' },
+                h('div', { className: 'mega-panel-tools', role: 'tablist', 'aria-label': t('taskDetails') },
+                  h('button', {
+                    id: 'mega-task-tab', type: 'button', className: 'mega-button', role: 'tab',
+                    'aria-controls': 'mega-detail-content',
+                    'aria-selected': detailTab === 'task',
+                    'data-active': detailTab === 'task' ? 'true' : 'false',
+                    onClick: () => { setDetailTab('task'); setAdminOpen(false) },
+                  }, t('taskDetails')),
+                  h('button', {
+                    id: 'mega-delivery-tab', type: 'button', className: 'mega-button', role: 'tab',
+                    'aria-controls': 'mega-detail-content',
+                    'aria-selected': detailTab === 'delivery',
+                    'data-active': detailTab === 'delivery' ? 'true' : 'false',
+                    onClick: () => { setDetailTab('delivery'); setAdminOpen(false) },
+                  }, t('finalDelivery')))),
+              h('div', {
+                id: 'mega-detail-content', role: 'tabpanel',
+                'aria-labelledby': detailTab === 'delivery' ? 'mega-delivery-tab' : 'mega-task-tab',
+              }, detailTab === 'delivery'
+                ? h(FinalDelivery, { tree, t, locale: localeSnapshot.active })
+                : task
+                  ? h(TaskDetails, { task, tree, t, locale: localeSnapshot.active, run: action.run, pending: action.pending })
+                  : h('div', { className: 'mega-empty' }, h('h2', null, t('noTask')), h('p', null, t('noTaskBody'))))))) : null,
       showSettings
         ? h('div', {
             id: 'mega-settings-panel',

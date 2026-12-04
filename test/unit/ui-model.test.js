@@ -4,6 +4,7 @@ import {
   TASK_STATUSES,
   actionableBlockedReasons,
   adminActionRequest,
+  briefText,
   budgetAlertTasks,
   budgetOverrideRequest,
   bossSessionTarget,
@@ -14,10 +15,13 @@ import {
   errorMessage,
   filterArchivedTrees,
   groupTasksByStatus,
+  isLongText,
   isMegaSession,
   organizationRows,
+  organizationSummary,
   parseAdminForm,
   parseBudgetInput,
+  progressBrief,
   recentEvents,
   resolveTask,
   resolveTree,
@@ -104,6 +108,65 @@ test('organization rows are ordered, retain orphans, and expose cycles without r
   const cycleRows = organizationRows([cycleA, cycleB])
   assert.equal(cycleRows.length, 2)
   assert.ok(cycleRows.some(row => row.cyclic))
+})
+
+test('organization rows carry connector guides and last-child flags for a visible tree', () => {
+  const root = makeTask('root', { role: 'boss' })
+  const a = makeTask('a', { parentId: 'root', role: 'admin', metadata: { order: 1 } })
+  const b = makeTask('b', { parentId: 'root', role: 'admin', metadata: { order: 2 } })
+  const a1 = makeTask('a1', { parentId: 'a', metadata: { order: 1 } })
+  const a1x = makeTask('a1x', { parentId: 'a1', metadata: { order: 1 } })
+  const rows = organizationRows([root, a, b, a1, a1x])
+  assert.deepEqual(rows.map(row => row.task.id), ['root', 'a', 'a1', 'a1x', 'b'])
+  assert.deepEqual(rows.map(row => row.depth), [0, 1, 2, 3, 1])
+  // guides[i] is true only while the ancestor at level i still has a following sibling.
+  assert.deepEqual(rows.map(row => row.guides), [
+    [],
+    [false],
+    [false, true],
+    [false, true, false],
+    [false],
+  ])
+  assert.deepEqual(rows.map(row => row.last), [true, false, true, true, true])
+  // Every guide list is exactly as long as the depth, so connectors never misalign.
+  for (const row of rows) assert.equal(row.guides.length, row.depth)
+})
+
+test('organization summary counts roles in hierarchy order and spans authoritative depth', () => {
+  const tasks = [
+    makeTask('root', { role: 'boss', depth: 0 }),
+    makeTask('a', { role: 'admin', parentId: 'root', depth: 1 }),
+    makeTask('w1', { role: 'worker', parentId: 'a', depth: 2 }),
+    makeTask('w2', { role: 'worker', parentId: 'a', depth: 2 }),
+  ]
+  assert.deepEqual(organizationSummary(tasks), {
+    total: 4,
+    levels: 3,
+    roles: [{ role: 'boss', count: 1 }, { role: 'admin', count: 1 }, { role: 'worker', count: 2 }],
+  })
+  assert.deepEqual(organizationSummary([]), { total: 0, levels: 0, roles: [] })
+})
+
+test('dense views receive bounded briefs while the authoritative text stays untouched', () => {
+  const long = `第一行\n第二行   ${'x'.repeat(400)}`
+  const brief = briefText(long, 40)
+  assert.ok(Array.from(brief).length <= 40)
+  assert.ok(brief.endsWith('…'))
+  assert.ok(!brief.includes('\n'))
+  assert.equal(briefText('short text', 40), 'short text')
+  assert.equal(briefText('  a \n b  ', 40), 'a b')
+  assert.equal(briefText(null), '')
+  assert.equal(briefText(undefined), '')
+  assert.equal(briefText('abc', 1), 'abc', 'an unusable limit falls back to the default')
+  assert.equal(briefText('😀😀😀😀😀', 3), '😀😀…', 'slicing never splits a code point')
+
+  const task = makeTask('t', { progress: long })
+  assert.equal(progressBrief(task, 20), briefText(long, 20))
+  assert.equal(progressBrief(makeTask('t')), '')
+  assert.equal(task.progress, long, 'projection never mutates the authoritative progress')
+  assert.equal(isLongText(long, 40), true)
+  assert.equal(isLongText('short', 40), false)
+  assert.equal(isLongText(undefined), false)
 })
 
 test('seven-status grouping includes every column and sorts by priority then metadata order', () => {

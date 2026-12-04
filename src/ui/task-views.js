@@ -1,15 +1,25 @@
 import {
   TASK_STATUSES,
   actionableBlockedReasons,
+  briefText,
   budgetAlertTasks,
   dependencyViews,
   displayStatus,
   groupTasksByStatus,
+  isLongText,
   organizationRows,
+  organizationSummary,
+  progressBrief,
   safeHttpUrl,
   stringifyValue,
   taskBudget,
 } from './model.js'
+
+/** Dense views never render a whole report; the details panel keeps the full text. */
+const CARD_PROGRESS_LIMIT = 120
+const ORG_PROGRESS_LIMIT = 100
+const DETAIL_TEXT_LIMIT = 160
+const TOOLTIP_LIMIT = 500
 
 export function createTaskViews(React) {
   const h = React.createElement
@@ -33,6 +43,19 @@ export function createTaskViews(React) {
 
   function ValuePre({ value }) {
     return h('pre', null, stringifyValue(value))
+  }
+
+  /**
+   * Long authoritative text stays in the DOM but collapses to a one-line brief,
+   * so a single report can never take over a panel.
+   */
+  function LongText({ value, t, limit = DETAIL_TEXT_LIMIT }) {
+    const text = typeof value === 'string' ? value.trim() : ''
+    if (!text) return null
+    if (!isLongText(text, limit)) return h('p', { className: 'mega-longtext-body' }, text)
+    return h('details', { className: 'mega-longtext' },
+      h('summary', { className: 'mega-longtext-summary', title: t('expandText') }, briefText(text, limit)),
+      h('p', { className: 'mega-longtext-body' }, text))
   }
 
   function BudgetLine({ task, t, compact = false }) {
@@ -79,6 +102,7 @@ export function createTaskViews(React) {
     const budget = taskBudget(task)
     const budgetAlert = ['warning', 'exhausted', 'exceeded'].includes(budget.state)
     const blockedReasons = actionableBlockedReasons(task)
+    const progress = progressBrief(task, CARD_PROGRESS_LIMIT)
     return h('article', { className: 'mega-task-card', 'data-selected': selected ? 'true' : 'false' },
       h('button', {
         type: 'button',
@@ -97,7 +121,12 @@ export function createTaskViews(React) {
         h('span', { title: task.executionEntityId ?? undefined },
           `${t(`activity.${task.nativeActivity}`)}${task.executionEntityId ? ` · ${task.executionEntityId}` : ''}`)),
       h(BudgetLine, { task, t, compact: true }),
-      task.progress ? h('p', { className: 'mega-task-progress' }, `${t('progress')}: ${task.progress}`) : null,
+      progress
+        ? h('p', {
+            className: 'mega-task-progress',
+            title: `${t('progress')}: ${progressBrief(task, TOOLTIP_LIMIT)}`,
+          }, progress)
+        : null,
       h(DependencyChips, { task, tasks, t }),
       blockedReasons.length || task.error || budgetAlert
         ? h('div', { className: 'mega-task-flags' },
@@ -133,35 +162,81 @@ export function createTaskViews(React) {
             : h('p', { className: 'mega-column-empty' }, t('emptyColumn'))))))
   }
 
+  function OrgGuides({ depth, guides, last }) {
+    if (depth <= 0) return null
+    const spans = []
+    for (let index = 0; index < depth - 1; index += 1) {
+      spans.push(h('span', {
+        key: `guide-${index}`,
+        className: 'mega-org-guide',
+        'data-line': guides[index] ? 'true' : 'false',
+        'aria-hidden': true,
+      }))
+    }
+    spans.push(h('span', {
+      key: 'elbow',
+      className: 'mega-org-elbow',
+      'data-last': last ? 'true' : 'false',
+      'aria-hidden': true,
+    }))
+    return h('span', { className: 'mega-org-guides' }, spans)
+  }
+
+  function OrgRow({ row, ids, selected, onSelect, t }) {
+    const { task, depth, cyclic, guides, last } = row
+    const orphan = Boolean(task.parentId) && !ids.has(task.parentId)
+    const progress = progressBrief(task, ORG_PROGRESS_LIMIT)
+    return h('li', { className: 'mega-org-row', 'data-role': task.role, key: task.id },
+      h(OrgGuides, { depth, guides, last }),
+      h('button', {
+        type: 'button',
+        className: 'mega-org-node',
+        'data-active': selected ? 'true' : 'false',
+        'aria-pressed': selected,
+        onClick: () => onSelect(task.id),
+      },
+        h('span', { className: 'mega-org-topline' },
+          h('span', { className: 'mega-org-role' }, t(`role.${task.role}`)),
+          h(StatusBadge, { task, t }),
+          h('span', { className: 'mega-org-objective', title: task.objective }, task.objective)),
+        progress
+          ? h('span', {
+              className: 'mega-org-progress',
+              title: `${t('progress')}: ${progressBrief(task, TOOLTIP_LIMIT)}`,
+            }, progress)
+          : null,
+        cyclic || orphan
+          ? h('span', { className: 'mega-org-warning' }, cyclic ? t('cyclicReference') : t('orphanTask'))
+          : null))
+  }
+
+  /**
+   * The organization tree is the primary structural view: real connectors,
+   * role badges and one-line nodes make Boss → Admin → Worker obvious.
+   */
   function OrganizationTree({ tree, selectedTaskId, onSelect, t }) {
     const rows = organizationRows(tree.tasks)
     const ids = new Set(tree.tasks.map(task => task.id))
-    return h('section', { className: 'mega-panel', 'aria-labelledby': 'mega-organization-title' },
+    const summary = organizationSummary(tree.tasks)
+    return h('section', { className: 'mega-panel mega-org-panel', 'aria-labelledby': 'mega-organization-title' },
       h('div', { className: 'mega-panel-heading' },
-        h('h2', { id: 'mega-organization-title' }, t('organization'))),
-      h('ul', { className: 'mega-org-list' }, rows.map(({ task, depth, cyclic }) => {
-        const orphan = task.parentId && !ids.has(task.parentId)
-        return h('li', {
-          className: 'mega-org-item',
-          key: task.id,
-          style: { '--mega-depth': depth },
-        },
-          h('button', {
-            type: 'button',
-            className: 'mega-org-button',
-            'data-active': task.id === selectedTaskId ? 'true' : 'false',
-            'aria-pressed': task.id === selectedTaskId,
-            onClick: () => onSelect(task.id),
-          },
-            h('span', { className: 'mega-task-topline' },
-              h('span', { className: 'mega-role' }, t(`role.${task.role}`)),
-              h(StatusBadge, { task, t })),
-            h('span', { className: 'mega-org-objective' }, task.objective),
-            cyclic || orphan
-              ? h('span', { className: 'mega-org-warning' }, cyclic ? t('cyclicReference') : t('orphanTask'))
-              : null,
-            task.progress ? h('span', { className: 'mega-org-warning' }, task.progress) : null))
-      })))
+        h('h2', { id: 'mega-organization-title' }, t('organization')),
+        h('div', { className: 'mega-org-legend', 'aria-label': t('organizationLegend') },
+          h('span', { className: 'mega-org-legend-item' }, `${t('nodeCount')} ${summary.total}`),
+          h('span', { className: 'mega-org-legend-item' }, `${t('levelCount')} ${summary.levels}`),
+          summary.roles.map(({ role, count }) => h('span', {
+            className: 'mega-org-legend-item',
+            'data-role': role,
+            key: role,
+          }, `${t(`role.${role}`)} ${count}`)))),
+      h('ul', { className: 'mega-org-list' }, rows.map(row => h(OrgRow, {
+        key: row.task.id,
+        row,
+        ids,
+        selected: row.task.id === selectedTaskId,
+        onSelect,
+        t,
+      }))))
   }
 
   function ArtifactList({ artifacts, t }) {
@@ -197,6 +272,7 @@ export function createTaskViews(React) {
     BudgetLine,
     DependencyChips,
     Kanban,
+    LongText,
     OrganizationTree,
     StatusBadge,
     TaskCard,

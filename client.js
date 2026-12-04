@@ -14831,7 +14831,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
     roots.sort(compareTasks);
     const rows = [];
     const visited = /* @__PURE__ */ new Set();
-    const visit = (task, depth, ancestry) => {
+    const visit = (task, depth, ancestry, guides, last) => {
       if (visited.has(task.id)) return;
       visited.add(task.id);
       const cyclic = ancestry.has(task.id) || task.parentId === task.id;
@@ -14841,21 +14841,65 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
         task,
         depth,
         cyclic,
-        hasChildren: directChildren.length > 0 || (task.childIds?.length ?? 0) > 0
+        hasChildren: directChildren.length > 0 || (task.childIds?.length ?? 0) > 0,
+        guides,
+        last
       });
       if (cyclic) return;
-      for (const child of directChildren) {
+      directChildren.forEach((child, index) => {
         if (nextAncestry.has(child.id)) {
           const ancestor = rows.find((row) => row.task.id === child.id);
           if (ancestor) ancestor.cyclic = true;
         } else {
-          visit(child, depth + 1, nextAncestry);
+          visit(
+            child,
+            depth + 1,
+            nextAncestry,
+            [...guides, !last],
+            index === directChildren.length - 1
+          );
         }
-      }
+      });
     };
-    for (const task of roots) visit(task, 0, /* @__PURE__ */ new Set());
-    for (const task of [...tasks].sort(compareTasks)) visit(task, 0, /* @__PURE__ */ new Set());
+    for (const task of roots) visit(task, 0, /* @__PURE__ */ new Set(), [], true);
+    for (const task of [...tasks].sort(compareTasks)) visit(task, 0, /* @__PURE__ */ new Set(), [], true);
     return rows;
+  }
+  var ORG_ROLES = Object.freeze(["boss", "admin", "worker"]);
+  function organizationSummary(tasks = []) {
+    const counts = /* @__PURE__ */ new Map();
+    let maxDepth = 0;
+    for (const task of tasks) {
+      counts.set(task.role, (counts.get(task.role) ?? 0) + 1);
+      if (finite(task.depth) && task.depth > maxDepth) maxDepth = task.depth;
+    }
+    const roles = [...counts.entries()].sort(([left], [right]) => {
+      const leftIndex = ORG_ROLES.indexOf(left);
+      const rightIndex = ORG_ROLES.indexOf(right);
+      if (leftIndex === -1 && rightIndex === -1) return String(left).localeCompare(String(right));
+      if (leftIndex === -1) return 1;
+      if (rightIndex === -1) return -1;
+      return leftIndex - rightIndex;
+    }).map(([role, count]) => ({ role, count }));
+    return { total: tasks.length, levels: tasks.length ? maxDepth + 1 : 0, roles };
+  }
+  var BRIEF_ELLIPSIS = "\u2026";
+  function normalizeText(value) {
+    return typeof value === "string" ? value.replace(/\s+/g, " ").trim() : "";
+  }
+  function briefText(value, limit = 140) {
+    const text = normalizeText(value);
+    const size = Number.isInteger(limit) && limit > 1 ? limit : 140;
+    const points = Array.from(text);
+    if (points.length <= size) return text;
+    return `${points.slice(0, size - 1).join("").trimEnd()}${BRIEF_ELLIPSIS}`;
+  }
+  function isLongText(value, limit = 140) {
+    const size = Number.isInteger(limit) && limit > 1 ? limit : 140;
+    return Array.from(typeof value === "string" ? value.trim() : "").length > size;
+  }
+  function progressBrief(task, limit = 140) {
+    return briefText(task?.progress, limit);
   }
   function groupTasksByStatus(tasks = []) {
     const groups = Object.fromEntries(TASK_STATUSES.map((status) => [status, []]));
@@ -15191,6 +15235,10 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
   }
 
   // src/ui/task-views.js
+  var CARD_PROGRESS_LIMIT = 120;
+  var ORG_PROGRESS_LIMIT = 100;
+  var DETAIL_TEXT_LIMIT = 160;
+  var TOOLTIP_LIMIT = 500;
   function createTaskViews(React) {
     const h = React.createElement;
     function formatDate(value, locale) {
@@ -15210,6 +15258,17 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
     }
     function ValuePre({ value }) {
       return h("pre", null, stringifyValue(value));
+    }
+    function LongText({ value, t, limit = DETAIL_TEXT_LIMIT }) {
+      const text = typeof value === "string" ? value.trim() : "";
+      if (!text) return null;
+      if (!isLongText(text, limit)) return h("p", { className: "mega-longtext-body" }, text);
+      return h(
+        "details",
+        { className: "mega-longtext" },
+        h("summary", { className: "mega-longtext-summary", title: t("expandText") }, briefText(text, limit)),
+        h("p", { className: "mega-longtext-body" }, text)
+      );
     }
     function BudgetLine({ task, t, compact = false }) {
       const budget = taskBudget(task);
@@ -15257,6 +15316,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
       const budget = taskBudget(task);
       const budgetAlert = ["warning", "exhausted", "exceeded"].includes(budget.state);
       const blockedReasons = actionableBlockedReasons(task);
+      const progress = progressBrief(task, CARD_PROGRESS_LIMIT);
       return h(
         "article",
         { className: "mega-task-card", "data-selected": selected ? "true" : "false" },
@@ -15289,7 +15349,10 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
           )
         ),
         h(BudgetLine, { task, t, compact: true }),
-        task.progress ? h("p", { className: "mega-task-progress" }, `${t("progress")}: ${task.progress}`) : null,
+        progress ? h("p", {
+          className: "mega-task-progress",
+          title: `${t("progress")}: ${progressBrief(task, TOOLTIP_LIMIT)}`
+        }, progress) : null,
         h(DependencyChips, { task, tasks, t }),
         blockedReasons.length || task.error || budgetAlert ? h(
           "div",
@@ -15338,47 +15401,88 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
         )
       );
     }
+    function OrgGuides({ depth, guides, last }) {
+      if (depth <= 0) return null;
+      const spans = [];
+      for (let index = 0; index < depth - 1; index += 1) {
+        spans.push(h("span", {
+          key: `guide-${index}`,
+          className: "mega-org-guide",
+          "data-line": guides[index] ? "true" : "false",
+          "aria-hidden": true
+        }));
+      }
+      spans.push(h("span", {
+        key: "elbow",
+        className: "mega-org-elbow",
+        "data-last": last ? "true" : "false",
+        "aria-hidden": true
+      }));
+      return h("span", { className: "mega-org-guides" }, spans);
+    }
+    function OrgRow({ row, ids, selected, onSelect, t }) {
+      const { task, depth, cyclic, guides, last } = row;
+      const orphan = Boolean(task.parentId) && !ids.has(task.parentId);
+      const progress = progressBrief(task, ORG_PROGRESS_LIMIT);
+      return h(
+        "li",
+        { className: "mega-org-row", "data-role": task.role, key: task.id },
+        h(OrgGuides, { depth, guides, last }),
+        h(
+          "button",
+          {
+            type: "button",
+            className: "mega-org-node",
+            "data-active": selected ? "true" : "false",
+            "aria-pressed": selected,
+            onClick: () => onSelect(task.id)
+          },
+          h(
+            "span",
+            { className: "mega-org-topline" },
+            h("span", { className: "mega-org-role" }, t(`role.${task.role}`)),
+            h(StatusBadge, { task, t }),
+            h("span", { className: "mega-org-objective", title: task.objective }, task.objective)
+          ),
+          progress ? h("span", {
+            className: "mega-org-progress",
+            title: `${t("progress")}: ${progressBrief(task, TOOLTIP_LIMIT)}`
+          }, progress) : null,
+          cyclic || orphan ? h("span", { className: "mega-org-warning" }, cyclic ? t("cyclicReference") : t("orphanTask")) : null
+        )
+      );
+    }
     function OrganizationTree({ tree, selectedTaskId, onSelect, t }) {
       const rows = organizationRows(tree.tasks);
       const ids = new Set(tree.tasks.map((task) => task.id));
+      const summary = organizationSummary(tree.tasks);
       return h(
         "section",
-        { className: "mega-panel", "aria-labelledby": "mega-organization-title" },
+        { className: "mega-panel mega-org-panel", "aria-labelledby": "mega-organization-title" },
         h(
           "div",
           { className: "mega-panel-heading" },
-          h("h2", { id: "mega-organization-title" }, t("organization"))
+          h("h2", { id: "mega-organization-title" }, t("organization")),
+          h(
+            "div",
+            { className: "mega-org-legend", "aria-label": t("organizationLegend") },
+            h("span", { className: "mega-org-legend-item" }, `${t("nodeCount")} ${summary.total}`),
+            h("span", { className: "mega-org-legend-item" }, `${t("levelCount")} ${summary.levels}`),
+            summary.roles.map(({ role, count }) => h("span", {
+              className: "mega-org-legend-item",
+              "data-role": role,
+              key: role
+            }, `${t(`role.${role}`)} ${count}`))
+          )
         ),
-        h("ul", { className: "mega-org-list" }, rows.map(({ task, depth, cyclic }) => {
-          const orphan = task.parentId && !ids.has(task.parentId);
-          return h(
-            "li",
-            {
-              className: "mega-org-item",
-              key: task.id,
-              style: { "--mega-depth": depth }
-            },
-            h(
-              "button",
-              {
-                type: "button",
-                className: "mega-org-button",
-                "data-active": task.id === selectedTaskId ? "true" : "false",
-                "aria-pressed": task.id === selectedTaskId,
-                onClick: () => onSelect(task.id)
-              },
-              h(
-                "span",
-                { className: "mega-task-topline" },
-                h("span", { className: "mega-role" }, t(`role.${task.role}`)),
-                h(StatusBadge, { task, t })
-              ),
-              h("span", { className: "mega-org-objective" }, task.objective),
-              cyclic || orphan ? h("span", { className: "mega-org-warning" }, cyclic ? t("cyclicReference") : t("orphanTask")) : null,
-              task.progress ? h("span", { className: "mega-org-warning" }, task.progress) : null
-            )
-          );
-        }))
+        h("ul", { className: "mega-org-list" }, rows.map((row) => h(OrgRow, {
+          key: row.task.id,
+          row,
+          ids,
+          selected: row.task.id === selectedTaskId,
+          onSelect,
+          t
+        })))
       );
     }
     function ArtifactList({ artifacts, t }) {
@@ -15420,6 +15524,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
       BudgetLine,
       DependencyChips,
       Kanban,
+      LongText,
       OrganizationTree,
       StatusBadge,
       TaskCard,
@@ -15435,6 +15540,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
       ArtifactList,
       BudgetLine,
       DependencyChips,
+      LongText,
       StatusBadge,
       ValuePre,
       formatDate
@@ -15645,10 +15751,11 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
         h(
           "div",
           { className: "mega-timeline-heading" },
-          h("strong", null, report.summary || t("progress")),
+          h("strong", null, `#${report.attempt ?? "\u2014"}`),
           h("span", { className: "mega-timeline-time" }, formatDate(report.createdAt, locale))
         ),
-        h("div", { className: "mega-timeline-data" }, `#${report.attempt ?? "\u2014"} \xB7 ${report.executionId ?? "\u2014"}`),
+        report.summary ? h(LongText, { value: report.summary, t }) : h("p", { className: "mega-value" }, t("noProgress")),
+        h("div", { className: "mega-timeline-data" }, report.executionId ?? "\u2014"),
         report.data !== null && report.data !== void 0 ? h(ValuePre, { value: report.data }) : null,
         report.evidence?.length ? h("div", null, h("strong", null, t("evidence")), h(ValuePre, { value: report.evidence })) : null,
         report.artifactPreviews?.length ? h(ArtifactList, { artifacts: report.artifactPreviews, t }) : null
@@ -15753,7 +15860,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
                 [t("paused"), task.paused ? t("yes") : t("no")],
                 [t("attempts"), `${task.attempt} / ${task.retry?.maxAttempts ?? "\u2014"}`],
                 [t("retryBackoff"), task.retry ? `${task.retry.backoffMs} ${t("milliseconds")} \xD7 ${task.retry.backoffMultiplier} \xB7 max ${task.retry.maxBackoffMs} ${t("milliseconds")}` : "\u2014"],
-                [t("progress"), task.progress ?? t("noProgress")],
+                [t("progress"), task.progress ? h(LongText, { value: task.progress, t }) : t("noProgress")],
                 [t("nativeActivity"), t(`activity.${task.nativeActivity}`)],
                 [t("executionEntity"), h("code", null, task.executionEntityId)],
                 [t("executionId"), h("code", null, task.executionId)]
@@ -15790,7 +15897,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
               null,
               h(DefinitionList, {
                 items: [
-                  [t("summary"), result.summary],
+                  [t("summary"), result.summary ? h(LongText, { value: result.summary, t }) : t("emptyValue")],
                   [t("completedAt"), formatDate(result.completedAt, locale)],
                   [t("used"), result.usage?.amount]
                 ]
@@ -15838,7 +15945,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
               null,
               h(DefinitionList, {
                 items: [
-                  [t("summary"), result.summary],
+                  [t("summary"), result.summary ? h(LongText, { value: result.summary, t }) : t("emptyValue")],
                   [t("completedAt"), formatDate(result.completedAt, locale)],
                   [t("used"), result.usage?.amount]
                 ]
@@ -16133,7 +16240,11 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
       confirmCancelTree: "\u786E\u5B9A\u53D6\u6D88\u8FD9\u68F5\u4EFB\u52A1\u6811\u53CA\u5176\u5168\u90E8\u672A\u7ED3\u675F\u540E\u4EE3\u5417\uFF1F",
       confirmCancelTask: "\u786E\u5B9A\u53D6\u6D88\u8FD9\u4E2A\u672A\u7ED3\u675F\u4EFB\u52A1\u5417\uFF1F",
       finalDelivery: "\u6700\u7EC8\u4EA4\u4ED8",
-      organization: "\u7EC4\u7EC7\u6811",
+      organization: "Agent \u7EC4\u7EC7\u6811",
+      organizationLegend: "\u7EC4\u7EC7\u6811\u8282\u70B9\u4E0E\u89D2\u8272\u7EDF\u8BA1",
+      nodeCount: "\u8282\u70B9",
+      levelCount: "\u5C42\u7EA7",
+      expandText: "\u5C55\u5F00\u6216\u6536\u8D77\u5168\u6587",
       kanban: "\u4E03\u72B6\u6001\u770B\u677F",
       taskDetails: "\u4EFB\u52A1\u8BE6\u60C5",
       noTask: "\u8BF7\u9009\u62E9\u4EFB\u52A1",
@@ -16317,7 +16428,11 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
       confirmCancelTree: "Cancel this tree and all of its unfinished descendants?",
       confirmCancelTask: "Cancel this unfinished task?",
       finalDelivery: "Final delivery",
-      organization: "Organization tree",
+      organization: "Agent organization tree",
+      organizationLegend: "Organization tree nodes and role counts",
+      nodeCount: "Nodes",
+      levelCount: "Levels",
+      expandText: "Expand or collapse the full text",
       kanban: "Seven-status board",
       taskDetails: "Task details",
       noTask: "Select a task",
@@ -16495,6 +16610,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
 }
 .mega-board pre {
   max-width: 100%;
+  max-height: 360px;
   margin: 8px 0 0;
   padding: 12px;
   overflow: auto;
@@ -16603,20 +16719,53 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
 .mega-role { color: var(--dsw-alias-label-secondary); font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; }
 .mega-task-title { display: -webkit-box; margin-top: 7px; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 4; font-weight: 600; overflow-wrap: anywhere; }
 .mega-task-meta { display: grid; gap: 5px; margin-top: 9px; color: var(--dsw-alias-label-secondary); font-size: 11px; overflow-wrap: anywhere; }
-.mega-task-progress { margin-top: 8px; color: var(--dsw-alias-label-secondary); font-size: 12px; overflow-wrap: anywhere; }
+.mega-task-progress { display: -webkit-box; margin-top: 8px; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; color: var(--dsw-alias-label-secondary); font-size: 12px; overflow-wrap: anywhere; }
 .mega-task-flags { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 8px; }
 .mega-flag { padding: 2px 6px; border-radius: var(--dsw-radius-xs); color: var(--dsw-alias-state-warn-primary); background: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 9%, transparent); font-size: 11px; }
 .mega-flag[data-tone="error"] { color: var(--dsw-alias-state-error-primary); background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 9%, transparent); }
-.mega-lower-grid { display: grid; grid-template-columns: minmax(240px, 320px) minmax(0, 1fr); gap: 18px; align-items: start; }
-.mega-lower-grid .mega-panel { margin-bottom: 0; }
+.mega-org-panel { box-shadow: inset 0 2px 0 var(--dsw-alias-brand-primary); }
+.mega-org-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.mega-org-legend-item { padding: 2px 8px; border: 1px solid var(--dsw-alias-border-l1); border-radius: 999px; color: var(--dsw-alias-label-secondary); background: var(--dsw-alias-bg-base); font-size: 11px; white-space: nowrap; }
+.mega-org-legend-item[data-role="boss"] { border-color: var(--dsw-alias-brand-primary); background: var(--dsw-alias-brand-primary); color: var(--dsw-alias-bg-base); }
+.mega-org-legend-item[data-role="admin"] { border-color: var(--dsw-alias-brand-primary); color: var(--dsw-alias-brand-primary); }
 .mega-org-list { margin: 0; padding: 0; list-style: none; }
-.mega-org-item { position: relative; margin-left: calc(var(--mega-depth) * 13px); padding-left: 10px; border-left: 1px solid var(--dsw-alias-border-l2); }
-.mega-org-item + .mega-org-item { margin-top: 5px; }
-.mega-org-button { width: 100%; padding: 8px; text-align: left; border: 1px solid transparent; border-radius: var(--dsw-radius-sm); color: var(--dsw-alias-label-primary); background: transparent; cursor: pointer; }
-.mega-org-button:hover { background: var(--dsw-alias-interactive-bg-hover); }
-.mega-org-button[data-active="true"] { border-color: var(--dsw-alias-brand-primary); background: var(--dsw-alias-bg-module-platform); }
-.mega-org-objective { display: block; margin-top: 4px; overflow-wrap: anywhere; font-size: 12px; }
-.mega-org-warning { display: block; margin-top: 3px; color: var(--dsw-alias-state-warn-primary); font-size: 11px; }
+.mega-org-row { display: flex; align-items: stretch; min-width: 0; }
+.mega-org-guides { display: flex; flex: none; }
+.mega-org-guide, .mega-org-elbow { position: relative; flex: none; width: 26px; }
+.mega-org-guide[data-line="true"]::before, .mega-org-elbow::before { content: ''; position: absolute; top: 0; bottom: 0; left: 12px; width: 2px; margin-left: -1px; background: var(--dsw-alias-border-l2); }
+.mega-org-elbow[data-last="true"]::before { bottom: 50%; }
+.mega-org-elbow::after { content: ''; position: absolute; top: 50%; left: 12px; right: 0; height: 2px; margin-top: -1px; background: var(--dsw-alias-border-l2); }
+.mega-org-node {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  margin: 3px 0;
+  padding: 7px 10px;
+  text-align: left;
+  border: 1px solid var(--dsw-alias-border-l1);
+  border-left: 3px solid var(--dsw-alias-border-l2);
+  border-radius: var(--dsw-radius-sm);
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-bg-base);
+  cursor: pointer;
+}
+.mega-org-node:hover { background: var(--dsw-alias-interactive-bg-hover); }
+.mega-org-node[data-active="true"] { border-color: var(--dsw-alias-brand-primary); background: var(--dsw-alias-bg-module-platform); }
+.mega-org-row[data-role="boss"] .mega-org-node { border-left-color: var(--dsw-alias-brand-primary); }
+.mega-org-row[data-role="admin"] .mega-org-node { border-left-color: color-mix(in srgb, var(--dsw-alias-brand-primary) 50%, var(--dsw-alias-border-l2)); }
+.mega-org-topline { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-width: 0; }
+.mega-org-topline .mega-status { flex: none; }
+.mega-org-role { flex: none; padding: 1px 7px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 999px; color: var(--dsw-alias-label-secondary); font-size: 11px; font-weight: 700; line-height: 1.5; letter-spacing: .04em; text-transform: uppercase; white-space: nowrap; }
+.mega-org-row[data-role="boss"] .mega-org-role { border-color: var(--dsw-alias-brand-primary); background: var(--dsw-alias-brand-primary); color: var(--dsw-alias-bg-base); }
+.mega-org-row[data-role="admin"] .mega-org-role { border-color: var(--dsw-alias-brand-primary); color: var(--dsw-alias-brand-primary); }
+.mega-org-objective { flex: 1 1 160px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 600; }
+.mega-org-progress { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--dsw-alias-label-secondary); font-size: 12px; }
+.mega-org-warning { display: block; color: var(--dsw-alias-state-warn-primary); font-size: 11px; }
+.mega-longtext { min-width: 0; }
+.mega-longtext-summary { cursor: pointer; color: var(--dsw-alias-label-secondary); overflow-wrap: anywhere; }
+.mega-longtext-body { margin-top: 6px !important; max-height: 280px; overflow: auto; color: var(--dsw-alias-label-secondary); white-space: pre-wrap; overflow-wrap: anywhere; }
 .mega-detail-header { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 10px; margin-bottom: 14px; }
 .mega-detail-title { min-width: 0; overflow-wrap: anywhere; }
 .mega-detail-id { margin-top: 4px !important; color: var(--dsw-alias-label-secondary); font-size: 12px; }
@@ -16684,10 +16833,6 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
 .mega-empty { padding: 36px 20px; text-align: center; border: 1px dashed var(--dsw-alias-border-l3); border-radius: var(--dsw-radius-lg); background: var(--dsw-alias-bg-layer-1); }
 .mega-empty p { margin-top: 8px !important; color: var(--dsw-alias-label-secondary); }
 .mega-visually-hidden { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
-@media (max-width: 1100px) {
-  .mega-lower-grid { grid-template-columns: 1fr; }
-  .mega-lower-grid .mega-panel { margin-bottom: 0; }
-}
 @media (max-width: 760px) {
   .mega-board { padding-top: 18px; }
   .mega-header { flex-direction: column; }
@@ -16699,6 +16844,9 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
   .mega-definition-list dd + dt { margin-top: 8px; }
   .mega-action-bar, .mega-reassign, .mega-settings-controls { align-items: stretch; flex-direction: column; }
   .mega-settings-input, .mega-settings-mode { max-width: none; }
+  .mega-org-guide, .mega-org-elbow { width: 18px; }
+  .mega-org-guide[data-line="true"]::before, .mega-org-elbow::before { left: 8px; }
+  .mega-org-elbow::after { left: 8px; }
 }
 @media (prefers-reduced-motion: reduce) {
   .mega-board * { scroll-behavior: auto !important; transition: none !important; }
@@ -16864,10 +17012,13 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
         setAdminOpen(false);
         action.clear();
       };
-      const selectTask = (id) => {
+      const selectTask = (id, reveal = false) => {
         setSelectedTaskId(id);
         setDetailTab("task");
         setAdminOpen(false);
+        if (reveal) {
+          globalThis.requestAnimationFrame(() => detailRef.current?.scrollIntoView({ block: "nearest" }));
+        }
       };
       const showDelivery = () => {
         setDetailTab("delivery");
@@ -17059,54 +17210,55 @@ ${t("reconnect")}`)
             h("p", { className: "mega-alert-body" }, t("treeFailuresBody"))
           ) : null,
           h(BudgetAlerts, { tree, t }),
+          h(OrganizationTree, {
+            tree,
+            selectedTaskId: task?.id,
+            onSelect: (id) => selectTask(id, true),
+            t
+          }),
           h(Kanban, { tree, selectedTaskId: task?.id, onSelect: selectTask, t }),
           h(
-            "div",
-            { className: "mega-lower-grid" },
-            h(OrganizationTree, { tree, selectedTaskId: task?.id, onSelect: selectTask, t }),
+            "section",
+            { className: "mega-panel", ref: detailRef, "aria-label": t("taskDetails") },
             h(
-              "section",
-              { className: "mega-panel", ref: detailRef, "aria-label": t("taskDetails") },
+              "div",
+              { className: "mega-panel-heading" },
               h(
                 "div",
-                { className: "mega-panel-heading" },
-                h(
-                  "div",
-                  { className: "mega-panel-tools", role: "tablist", "aria-label": t("taskDetails") },
-                  h("button", {
-                    id: "mega-task-tab",
-                    type: "button",
-                    className: "mega-button",
-                    role: "tab",
-                    "aria-controls": "mega-detail-content",
-                    "aria-selected": detailTab === "task",
-                    "data-active": detailTab === "task" ? "true" : "false",
-                    onClick: () => {
-                      setDetailTab("task");
-                      setAdminOpen(false);
-                    }
-                  }, t("taskDetails")),
-                  h("button", {
-                    id: "mega-delivery-tab",
-                    type: "button",
-                    className: "mega-button",
-                    role: "tab",
-                    "aria-controls": "mega-detail-content",
-                    "aria-selected": detailTab === "delivery",
-                    "data-active": detailTab === "delivery" ? "true" : "false",
-                    onClick: () => {
-                      setDetailTab("delivery");
-                      setAdminOpen(false);
-                    }
-                  }, t("finalDelivery"))
-                )
-              ),
-              h("div", {
-                id: "mega-detail-content",
-                role: "tabpanel",
-                "aria-labelledby": detailTab === "delivery" ? "mega-delivery-tab" : "mega-task-tab"
-              }, detailTab === "delivery" ? h(FinalDelivery, { tree, t, locale: localeSnapshot.active }) : task ? h(TaskDetails, { task, tree, t, locale: localeSnapshot.active, run: action.run, pending: action.pending }) : h("div", { className: "mega-empty" }, h("h2", null, t("noTask")), h("p", null, t("noTaskBody"))))
-            )
+                { className: "mega-panel-tools", role: "tablist", "aria-label": t("taskDetails") },
+                h("button", {
+                  id: "mega-task-tab",
+                  type: "button",
+                  className: "mega-button",
+                  role: "tab",
+                  "aria-controls": "mega-detail-content",
+                  "aria-selected": detailTab === "task",
+                  "data-active": detailTab === "task" ? "true" : "false",
+                  onClick: () => {
+                    setDetailTab("task");
+                    setAdminOpen(false);
+                  }
+                }, t("taskDetails")),
+                h("button", {
+                  id: "mega-delivery-tab",
+                  type: "button",
+                  className: "mega-button",
+                  role: "tab",
+                  "aria-controls": "mega-detail-content",
+                  "aria-selected": detailTab === "delivery",
+                  "data-active": detailTab === "delivery" ? "true" : "false",
+                  onClick: () => {
+                    setDetailTab("delivery");
+                    setAdminOpen(false);
+                  }
+                }, t("finalDelivery"))
+              )
+            ),
+            h("div", {
+              id: "mega-detail-content",
+              role: "tabpanel",
+              "aria-labelledby": detailTab === "delivery" ? "mega-delivery-tab" : "mega-task-tab"
+            }, detailTab === "delivery" ? h(FinalDelivery, { tree, t, locale: localeSnapshot.active }) : task ? h(TaskDetails, { task, tree, t, locale: localeSnapshot.active, run: action.run, pending: action.pending }) : h("div", { className: "mega-empty" }, h("h2", null, t("noTask")), h("p", null, t("noTaskBody"))))
           )
         )) : null,
         showSettings ? h("div", {
