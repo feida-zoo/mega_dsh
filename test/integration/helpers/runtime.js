@@ -10,9 +10,10 @@ import Storage from '@deepseek-ai/dsh-storage'
 import * as JsonStorage from '@deepseek-ai/dsh-storage-json'
 import * as DomainStorage from '@deepseek-ai/dsh-storage-domain'
 import { TypertGatewayService } from '@deepseek-ai/dsh-api-gateway'
+import * as ClientGateway from '@deepseek-ai/dsh-api-gateway/client'
 import TypertRegistry from '@deepseek-ai/dsh-typert-registry'
 import { apply as mountMegaHost, inject as megaHostInject, Config as MegaHostConfig } from '../../../src/host/index.js'
-import { TYPERT } from '../../../src/typert.js'
+import { TYPERT, TYPERT_REMOTE } from '../../../src/typert.js'
 import { apply as installMegaTools } from '../../../src/host/agent.js'
 
 /** Real DSH Host/AgentLoop/Session/Subagent runtime with a scripted model adapter. */
@@ -78,4 +79,44 @@ export function waitForTask(service, taskId, predicate, timeoutMs = 15000) {
     unsubscribe = service.scheduler.onEvent(check)
     void check()
   })
+}
+
+/** Owner peer accepted by the Host Typert gateway in the in-process carrier. */
+export function ownerPeer(ctx, signal) {
+  return {
+    id: 'integration-owner-peer', ctx, principal: { kind: 'owner' }, signal,
+    interactions: 'none', dispose: async () => {},
+  }
+}
+
+/** Official Client `$mount` over a labelled in-process unary carrier. */
+export async function mountMegaClient(ctx, t) {
+  const peer = ownerPeer(ctx, t.signal)
+  const client = new Context()
+  t.after(async () => { await client.fiber.dispose() })
+  client.provide('connection', {
+    interactions: 'none', isLoopback: true,
+    generation: { getSnapshot: () => undefined },
+    start: () => ({ stop() {} }),
+    openWebSocket: () => { throw new Error('No WebSocket in the in-process test carrier') },
+    rpc: {
+      call: async (_path, endpoint, payload, signal) => {
+        const separator = endpoint.indexOf('/')
+        try {
+          const value = await ctx.typertGateway.invoke({
+            namespace: endpoint.slice(0, separator), method: endpoint.slice(separator + 1),
+            args: payload.args, peer, signal,
+          })
+          return { ok: true, value }
+        } catch (error) {
+          return { ok: false, error: { code: error.code ?? 'gateway/internal', message: error.message, details: error.details ?? {} } }
+        }
+      },
+      open: () => { throw new Error('This unary test carrier declares no stream') },
+    },
+  })
+  await client.plugin(TypertRegistry)
+  await client.plugin(ClientGateway)
+  const unmount = await client.remote.$mount(TYPERT_REMOTE)
+  return { remote: client.remote, unmount: () => unmount() }
 }

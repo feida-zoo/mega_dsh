@@ -9,6 +9,9 @@ import {
   budgetOverrideRequest,
   bossSessionTarget,
   canAction,
+  catalogEfforts,
+  catalogGroups,
+  catalogModels,
   deliveryArtifacts,
   dependencyViews,
   displayStatus,
@@ -26,6 +29,8 @@ import {
   recentEvents,
   resolveTask,
   resolveTree,
+  roleModelLabel,
+  roleModelRequest,
   rootTask,
   safeHttpUrl,
   stringifyValue,
@@ -421,4 +426,53 @@ test('normal child progress is pending, while only actionable causes remain bloc
   })
   assert.equal(displayStatus(dependencyFailure), 'blocked')
   assert.equal(actionableBlockedReasons(dependencyFailure).length, 1)
+})
+
+test('role model requests carry a complete route or clear the role default', () => {
+  assert.deepEqual(roleModelRequest({ commandId: 'c1', role: 'admin', mode: 'inherit' }), {
+    ok: true,
+    value: { type: 'set_role_model', commandId: 'c1', role: 'admin', selection: null },
+  })
+  assert.deepEqual(roleModelRequest({
+    commandId: 'c2', role: 'worker', mode: 'custom', provider: 'mock', model: 'mock-worker', reasoningEffort: 'high',
+  }), {
+    ok: true,
+    value: {
+      type: 'set_role_model', commandId: 'c2', role: 'worker',
+      selection: { provider: 'mock', model: 'mock-worker', reasoningEffort: 'high' },
+    },
+  })
+  // An omitted effort follows the model's own default instead of pinning one.
+  assert.deepEqual(roleModelRequest({
+    commandId: 'c3', role: 'boss', mode: 'custom', provider: 'mock', model: 'mock-boss', reasoningEffort: '',
+  }).value.selection, { provider: 'mock', model: 'mock-boss' })
+  assert.deepEqual(roleModelRequest({ commandId: 'c4', role: 'boss', mode: 'custom', provider: 'mock', model: '' }), {
+    ok: false, error: 'model_required',
+  })
+  assert.deepEqual(roleModelRequest({ commandId: 'c5', role: 'root', mode: 'custom', provider: 'mock', model: 'mock' }), {
+    ok: false, error: 'invalid_role',
+  })
+  // Clearing a role default never needs a route.
+  assert.equal(roleModelRequest({ commandId: 'c6', role: 'root', mode: 'inherit' }).ok, true)
+})
+
+test('role model labels and catalog projections never invent a route', () => {
+  assert.equal(roleModelLabel({ provider: 'mock', model: 'mock-admin' }), 'mock/mock-admin')
+  assert.equal(roleModelLabel({ provider: 'mock', model: 'mock-admin', reasoningEffort: 'high' }), 'mock/mock-admin · high')
+  assert.equal(roleModelLabel(null), null)
+  assert.equal(roleModelLabel({ provider: 'mock' }), null)
+  const catalog = {
+    groups: [{
+      id: 'mock', name: 'Mock', models: [
+        { id: 'mock', name: 'Mock' },
+        { id: 'mock-admin', name: 'Mock Admin', reasoning: { efforts: [{ id: 'low', name: 'Low' }, { id: 'high', name: 'High' }], defaultEffort: 'low' } },
+      ],
+    }],
+  }
+  assert.deepEqual(catalogGroups(catalog).map(group => group.id), ['mock'])
+  assert.deepEqual(catalogModels(catalog, 'mock').map(model => model.id), ['mock', 'mock-admin'])
+  assert.deepEqual(catalogEfforts(catalog, 'mock', 'mock-admin').map(effort => effort.id), ['low', 'high'])
+  assert.deepEqual(catalogEfforts(catalog, 'mock', 'mock'), [])
+  assert.deepEqual(catalogModels(catalog, 'absent'), [])
+  assert.deepEqual(catalogGroups(undefined), [])
 })

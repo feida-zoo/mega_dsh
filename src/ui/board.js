@@ -21,7 +21,7 @@ import { styles } from './styles.js'
 
 export function createMegaBoard(React, remote, locale, navigation = null) {
   const h = React.createElement
-  const { useBoardSnapshot, useActionRunner } = createBoardHooks(React)
+  const { useBoardSnapshot, useActionRunner, useModelCatalog } = createBoardHooks(React)
   const views = createTaskViews(React)
   const { AdminForm, FinalDelivery, TaskDetails } = createDetailViews(React, views)
   const { MegaSettings } = createSettingsViews(React, { budgetOverrideRequest, parseBudgetInput })
@@ -215,6 +215,7 @@ export function createMegaBoard(React, remote, locale, navigation = null) {
     const summary = summarizeTree(tree)
     const recovery = board.snapshot?.recovery
     const showSettings = !sessionScoped && mainTab === 'settings'
+    const catalog = useModelCatalog(remote, showSettings)
     const activeLocale = localeSnapshot.active
 
     const selectMainTab = tab => {
@@ -324,7 +325,7 @@ export function createMegaBoard(React, remote, locale, navigation = null) {
               tabIndex: mainTab === 'settings' ? 0 : -1,
               onClick: () => selectMainTab('settings'),
               onKeyDown: onMainTabKeyDown,
-            }, t('budgetSettingsTab')))
+            }, t('settingsTab')))
         : null,
       !showSettings ? h('div', {
         id: sessionScoped ? undefined : 'mega-board-panel',
@@ -408,6 +409,7 @@ export function createMegaBoard(React, remote, locale, navigation = null) {
             createCommandId: () => globalThis.crypto.randomUUID(),
             formatDate,
             locale: activeLocale,
+            catalog,
           }))
         : null)
   }

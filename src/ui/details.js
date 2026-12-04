@@ -5,6 +5,7 @@ import {
   deliveryArtifacts,
   parseAdminForm,
   recentEvents,
+  roleModelLabel,
   rootTask,
   taskActionRequest,
 } from './model.js'
@@ -318,6 +319,9 @@ export function createDetailViews(React, views) {
                 [t('nativeActivity'), t(`activity.${task.nativeActivity}`)],
                 [t('executionEntity'), h('code', null, task.executionEntityId)],
                 [t('executionId'), h('code', null, task.executionId)],
+                ...task.role === 'boss'
+                  ? []
+                  : [[t('roleModel'), roleModelLabel(task.roleModel) ?? t('roleModelInherit')]],
               ],
             })),
           h(Collapsible, { title: t('input') }, h(ValuePre, { value: task.input })),

@@ -8,7 +8,26 @@ import { collect, collectWhere, materialize, reactStub, text } from './helpers/v
 const t = key => key
 const formatDate = (value, locale) => `${locale}:${value}`
 
-function renderSettings(snapshot, requests) {
+const catalog = {
+  loading: false,
+  error: null,
+  failures: [],
+  reload() {},
+  groups: [{
+    id: 'mock',
+    name: 'Mock',
+    models: [
+      { id: 'mock', name: 'Mock' },
+      {
+        id: 'mock-admin',
+        name: 'Mock Admin',
+        reasoning: { efforts: [{ id: 'low', name: 'Low' }, { id: 'high', name: 'High' }], defaultEffort: 'low' },
+      },
+    ],
+  }],
+}
+
+function renderSettings(snapshot, requests, modelCatalog = catalog) {
   const React = reactStub()
   const { MegaSettings } = createSettingsViews(React, { budgetOverrideRequest, parseBudgetInput })
   let command = 0
@@ -23,8 +42,17 @@ function renderSettings(snapshot, requests) {
     createCommandId: () => `command-${++command}`,
     formatDate,
     locale: 'en',
+    catalog: modelCatalog,
   })
   return materialize(element)
+}
+
+function roleForms(view) {
+  return collectWhere(view, node => typeof node.props.className === 'string' && node.props.className.split(' ').includes('mega-settings-role'))
+}
+
+function optionValues(select) {
+  return collect(select, 'option').map(option => option.props.value)
 }
 
 test('settings forms emit the exact default and per-tree hot-save action contracts', async () => {
@@ -36,6 +64,11 @@ test('settings forms emit the exact default and per-tree hot-save action contrac
         { sessionId: 'boss-custom', limit: 250, updatedAt: 20 },
         { sessionId: 'boss-unlimited', limit: null, updatedAt: 30 },
       ],
+      roleModels: {
+        boss: null,
+        admin: { provider: 'mock', model: 'mock-admin', reasoningEffort: 'high' },
+        worker: null,
+      },
     },
     trees: [
       { id: 'inherit', title: 'Inherit', bossSessionId: 'boss-inherit', budget: 10, budgetLimit: null, budgetSource: 'default' },
@@ -45,14 +78,17 @@ test('settings forms emit the exact default and per-tree hot-save action contrac
   }
   const view = renderSettings(snapshot, requests)
   const forms = collect(view, 'form')
-  assert.equal(forms.length, 4)
+  assert.equal(forms.length, 7, 'three role forms, the default budget form and three tree forms')
 
   for (const form of forms) await form.props.onSubmit({ preventDefault() {} })
   assert.deepEqual(requests, [
-    { type: 'set_default_budget', commandId: 'command-1', limit: null },
-    { type: 'clear_tree_budget', commandId: 'command-2', sessionId: 'boss-inherit' },
-    { type: 'set_tree_budget', commandId: 'command-3', sessionId: 'boss-custom', limit: 250 },
-    { type: 'set_tree_budget', commandId: 'command-4', sessionId: 'boss-unlimited', limit: null },
+    { type: 'set_role_model', commandId: 'command-1', role: 'boss', selection: null },
+    { type: 'set_role_model', commandId: 'command-2', role: 'admin', selection: { provider: 'mock', model: 'mock-admin', reasoningEffort: 'high' } },
+    { type: 'set_role_model', commandId: 'command-3', role: 'worker', selection: null },
+    { type: 'set_default_budget', commandId: 'command-4', limit: null },
+    { type: 'clear_tree_budget', commandId: 'command-5', sessionId: 'boss-inherit' },
+    { type: 'set_tree_budget', commandId: 'command-6', sessionId: 'boss-custom', limit: 250 },
+    { type: 'set_tree_budget', commandId: 'command-7', sessionId: 'boss-unlimited', limit: null },
   ])
 
   const copy = text(view)
@@ -62,13 +98,96 @@ test('settings forms emit the exact default and per-tree hot-save action contrac
   assert.match(copy, /sourceOverride/)
   assert.match(copy, /explicitUnlimited/)
   assert.match(copy, /budgetHotSaveHelp/)
-  assert.equal(collect(view, 'select').length, 3)
+  assert.match(copy, /roleModelsHelp/)
+  assert.match(copy, /mock-admin · high/)
+  // Three tree modes, three role modes, and provider/model/effort only for the configured role.
+  assert.equal(collect(view, 'select').length, 9)
+})
+
+test('role model forms render the Host catalog and keep an unadvertised saved route visible', async () => {
+  const requests = []
+  const snapshot = {
+    settings: {
+      defaultBudget: null,
+      overrides: [],
+      roleModels: {
+        boss: { provider: 'gone', model: 'gone-boss' },
+        admin: { provider: 'mock', model: 'mock-admin' },
+        worker: null,
+      },
+    },
+    trees: [],
+  }
+  const view = renderSettings(snapshot, requests)
+  const [boss, admin, worker] = roleForms(view)
+  assert.equal(roleForms(view).length, 3)
+
+  // Boss: a saved provider that left the catalog stays visible but unavailable.
+  const bossSelects = collect(boss, 'select')
+  assert.deepEqual(bossSelects.map(select => select.props.value), ['custom', 'gone', 'gone-boss'])
+  assert.deepEqual(optionValues(bossSelects[1]), ['mock', 'gone'])
+  assert.equal(collect(bossSelects[1], 'option')[1].props.disabled, true)
+  assert.equal(collect(bossSelects[2], 'option')[1].props.disabled, true)
+  assert.match(text(boss), /gone-boss/)
+
+  // Admin: the saved route is advertised, and its effort row follows the model's own levels.
+  const adminSelects = collect(admin, 'select')
+  assert.deepEqual(adminSelects.map(select => select.props.value), ['custom', 'mock', 'mock-admin', ''])
+  assert.deepEqual(optionValues(adminSelects[2]), ['', 'mock', 'mock-admin'])
+  assert.deepEqual(optionValues(adminSelects[3]), ['', 'low', 'high'])
+  assert.deepEqual(optionValues(adminSelects[1]), ['mock'])
+
+  // Worker: inherit mode exposes no route controls at all.
+  assert.deepEqual(collect(worker, 'select').map(select => select.props.value), ['inherit'])
+
+  // The effort row exists exactly for a model that advertises efforts.
+  const effortView = renderSettings({
+    settings: {
+      defaultBudget: null,
+      overrides: [],
+      roleModels: { boss: null, admin: null, worker: { provider: 'mock', model: 'mock-admin', reasoningEffort: 'high' } },
+    },
+    trees: [],
+  }, [])
+  const effortSelects = collect(roleForms(effortView)[2], 'select')
+  assert.deepEqual(effortSelects.map(select => select.props.value), ['custom', 'mock', 'mock-admin', 'high'])
+  assert.deepEqual(optionValues(effortSelects[3]), ['', 'low', 'high'])
+
+  // A model without reasoning metadata offers no effort row at all.
+  const plainView = renderSettings({
+    settings: {
+      defaultBudget: null,
+      overrides: [],
+      roleModels: { boss: { provider: 'mock', model: 'mock' }, admin: null, worker: null },
+    },
+    trees: [],
+  }, [])
+  assert.deepEqual(collect(roleForms(plainView)[0], 'select').map(select => select.props.value), ['custom', 'mock', 'mock'])
+
+  for (const form of collect(view, 'form')) await form.props.onSubmit({ preventDefault() {} })
+  assert.deepEqual(requests[0], { type: 'set_role_model', commandId: 'command-1', role: 'boss', selection: { provider: 'gone', model: 'gone-boss' } })
+  assert.deepEqual(requests[1].selection, { provider: 'mock', model: 'mock-admin' })
+  assert.deepEqual(requests[2].selection, null)
+})
+
+test('role model forms report catalog failures and an empty catalog without inventing routes', async () => {
+  const requests = []
+  const view = renderSettings({
+    settings: { defaultBudget: null, overrides: [], roleModels: { boss: null, admin: null, worker: null } },
+    trees: [],
+  }, requests, { loading: false, error: 'offline', failures: [{ id: 'mock', name: 'Mock', message: 'unauthorized' }], groups: [], reload() {} })
+  assert.match(text(view), /modelCatalogError: offline/)
+  assert.match(text(view), /modelCatalogFailures: Mock \(unauthorized\)/)
+  const [boss] = collect(view, 'form')
+  assert.deepEqual(collect(boss, 'select').map(select => select.props.value), ['inherit'])
+  await boss.props.onSubmit({ preventDefault() {} })
+  assert.deepEqual(requests, [{ type: 'set_role_model', commandId: 'command-1', role: 'boss', selection: null }])
 })
 
 test('settings tolerate an empty active tree list and retain the default form', () => {
   const requests = []
-  const view = renderSettings({ settings: { defaultBudget: 100, overrides: [] }, trees: [] }, requests)
-  assert.equal(collect(view, 'form').length, 1)
+  const view = renderSettings({ settings: { defaultBudget: 100, overrides: [] } }, requests)
+  assert.equal(collect(view, 'form').length, 4)
   assert.match(text(view), /100 tokens/)
   assert.match(text(view), /noTreeBudgets/)
   assert.equal(requests.length, 0)
@@ -87,7 +206,7 @@ function boardSnapshot(trees) {
     bindings: [{ sessionId: 'ordinary', executionMode: 'normal' }],
     capabilities: { dynamicOrganization: true, nativeSubagents: true },
     recovery: { batches: [], interrupted: [] },
-    settings: { defaultBudget: null, overrides: [] },
+    settings: { defaultBudget: null, overrides: [], roleModels: { boss: null, admin: null, worker: null } },
   }
 }
 
@@ -119,6 +238,7 @@ test('global Mega settings defaults to Board and the Session view stays board-on
   const sessionView = materialize(MegaBoard({ sessionId: 'ordinary' }))
   assert.equal(collectWhere(sessionView, node => node.props.role === 'tab').length, 0)
   assert.doesNotMatch(text(sessionView), /budgetHotSaveHelp/)
+  assert.doesNotMatch(text(sessionView), /roleModelsHelp/)
   assert.match(text(sessionView), /sessionTitle/)
 })
 
@@ -132,7 +252,8 @@ test('global budget settings use active trees while ordinary Sessions receive no
   const copy = text(globalView)
   assert.match(copy, /Active tree/)
   assert.doesNotMatch(copy, /Archived tree/)
-  assert.equal(collect(globalView, 'form').length, 2, 'default form plus the visible tree form')
+  assert.match(copy, /roleModelsHelp/)
+  assert.equal(collect(globalView, 'form').length, 5, 'three role forms, the default form and the visible tree form')
   assert.equal(collectWhere(globalView, node => node.props.id === 'mega-settings-tab')[0].props['aria-selected'], true)
 
   const ordinaryView = materialize(MegaBoard({ sessionId: 'ordinary', useWorkspaces }))

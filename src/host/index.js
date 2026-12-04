@@ -4,7 +4,7 @@ import { MegaService } from './service.js'
 export const name = 'mega'
 // The Loader applies this exported list to the Host fiber. Keep it aligned with
 // MegaService.inject; constructing the Service manually does not widen the fiber.
-export const inject = ['storageDomain', 'agents', 'sessions', 'subagents', 'systemPrompt']
+export const inject = ['storageDomain', 'agents', 'sessions', 'subagents', 'systemPrompt', 'llm']
 export const Config = z.object({
   maxDepth: z.number().default(2),
   maxChildren: z.number().default(16),

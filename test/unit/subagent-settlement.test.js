@@ -18,6 +18,7 @@ test('settlement tracks pending startActivation and filters unrelated trees', as
     config: { maxDepth: 2 },
     resolveParentAgent: async () => parent,
     scheduler: { getTask: async () => null },
+    roleAgentOptions: () => undefined,
     bindExecution() {}, unbindExecution() {}, logError() {},
   }
   const executor = new SubagentExecutor(ctx, host)

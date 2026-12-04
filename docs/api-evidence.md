@@ -25,6 +25,10 @@ No DSH source or core file is modified by this project.
 | Path-safe durable keys | per-record JSON keys match `^[a-zA-Z0-9_-]+$`; Mega uses reversible Base64URL encoding | `dsh-storage-json/lib/index.js:606-612` |
 | Child result and lifecycle | `SubagentActivation.result/dispose`, `subagent/start/end`, `sendMessage`, `interrupt` | Inspect Host Service/Event; `dsh-subagent/lib/types/types.d.ts` |
 | Fresh task context | spawn starts an empty child conversation and accepts a self-contained prompt | `dsh-subagent-spawn-in-process/README.md:52-56,103-113` |
+| Per-role model route | `SubagentStartRequest.agentOptions` overrides the inherited provider/model/effort; the spawn backend advertises `capabilities.agentOptions` | `dsh-subagent/lib/types/types.d.ts` (`SubagentStartRequest.agentOptions`); `dsh-subagent/lib/types/child-agent.js:63-92`; `dsh-subagent-spawn-in-process/lib/index.js:16-24` |
+| Boss default selection | `agent.model.select()` records an ordinary `model/selection`; a running step keeps its captured choice | `dsh-agent/lib/types/runtime-types.d.ts:46-62,169-170`; `dsh-agent/lib/types/model-selection.js` |
+| Pre-step preparation boundary | the step selection is captured before the `agent/pre-step` waterfall, and `agent/status` is emitted synchronously on wake | `dsh-agent-loop/lib/index.js:666-696,596-612` |
+| Model catalog and validation | `ctx.llm.listProviders()`, `listModels()`, `resolveModelInfo()`, `resolveCallConfig()` | `dsh-llm/lib/types/index.d.ts:281,367-391`; `dsh-api-session-controller/lib/types/catalog.js` |
 | Native sidebar exclusion | child creation writes `origin: 'subagent'`; Workspace browser rejects that origin | `dsh-subagent/lib/index.js:347-357`; `dsh-client-ui-workspace/lib/client.js:958-966` |
 | Durable plugin state | `ctx.storageDomain.open()`, schema-validated KV tables and serial writes | `dsh-storage-domain/README.md:28-58,71-90`; Inspect Host Service `storageDomain` |
 | Agent-scoped tools | `ctx.tools.register(defineTool(...))`; execution carries the exact `agent` | `dsh-tools/lib/types/contracts.d.ts`; `dsh-tool-todo/lib/index.js` |

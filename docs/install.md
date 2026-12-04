@@ -50,13 +50,15 @@ Leaving the switch off preserves ordinary DSH behavior with the selected base Pr
 
 ## Open the board and Mega settings
 
-After the Client plugin activates, use the global **Mega 设置 / Mega settings** entry in the left panel navigation. Its **看板 / Board** tab contains the task board; **预算设置 / Budget settings** contains the default tree budget and per-tree overrides. The global selected-tree `↗` action opens the corresponding Boss Session's Conversation.
+After the Client plugin activates, use the global **Mega 设置 / Mega settings** entry in the left panel navigation. Its **看板 / Board** tab contains the task board; **设置 / Settings** contains the per-role default models, the default tree budget and per-tree overrides. The global selected-tree `↗` action opens the corresponding Boss Session's Conversation.
 
 The global board reads DSH's native `archivedSessionIds` and omits archived Boss trees by default. Unarchiving restores the same durable task tree; archiving never deletes Mega execution history.
 
 Each Session also has a **Mega** view after Trajectory. It shows only the current Boss Session's tree. Under the accepted fallback, ordinary Sessions show an empty/off state; a compact Mega pill appears in the composer tool row, right after the permission control, only when the authoritative executionMode binding is Mega.
 
-Budgets are independent per Boss tree and unlimited by default. In **预算设置**, leave the default empty for unlimited, set a positive token limit, or override one tree. Per-tree controls distinguish inherited default, custom limit, and explicit unlimited. Saves persist and take effect without restarting DSH; running model calls are not forcibly interrupted. Increasing a limit does not silently retry failed tasks.
+Budgets are independent per Boss tree and unlimited by default. In **设置**, leave the default empty for unlimited, set a positive token limit, or override one tree. Per-tree controls distinguish inherited default, custom limit, and explicit unlimited. Saves persist and take effect without restarting DSH; running model calls are not forcibly interrupted. Increasing a limit does not silently retry failed tasks.
+
+Role default models are configured in the same **设置** tab, one row per role (Boss, Admin, Worker). Each row either inherits or names a provider, a model and optionally a thinking level (reasoning effort) from the live DSH catalog. An unset Admin or Worker inherits its parent's live route through native spawn. The Boss default is a true default: it applies only before a Mega Session's first turn and only while that Session has never recorded a model selection, so an explicit choice in the Session always wins and a started Session is never re-routed. A route the exact model does not advertise, or a thinking level it does not support, is rejected when saving instead of failing at the next spawn. Changes apply to roles created afterwards; the task details show the role model each child was started with.
 
 Budgets gate admission. A completed task whose spend crossed the limit keeps its verified result and is flagged as over budget, and that tree admits no further work until the limit is raised. Agents cannot set per-task token budgets, because a guessed limit used to fail otherwise successful executions.
 

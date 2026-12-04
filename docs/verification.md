@@ -6,8 +6,8 @@ The final local commands are run without installing or triggering Mega in the us
 
 | Command | Result | Meaning |
 | --- | --- | --- |
-| `pnpm test` | **85 passed, 0 failed** | Deterministic scheduler, per-tree hot budgets, native parent replacement, result-semantics, Session filtering, archive recovery, UI pure-function and view-structure unit tests |
-| `pnpm run test:integration` | **24 passed, 0 failed** | Real Cordis/AgentLoop/Session/Subagent/Remote runtime with scripted models, including nonblocking Boss interactivity, persisted budget settings, cross-fiber injection, native Admin replacement and supervision presentation |
+| `pnpm test` | **90 passed, 0 failed** | Deterministic scheduler, per-tree hot budgets, native parent replacement, result-semantics, Session filtering, archive recovery, UI pure-function and view-structure unit tests |
+| `pnpm run test:integration` | **30 passed, 0 failed** | Real Cordis/AgentLoop/Session/Subagent/Remote runtime with scripted models, including nonblocking Boss interactivity, persisted budget settings, cross-fiber injection, native Admin replacement, supervision presentation and per-role model defaults |
 | `pnpm run build` | Browser bundle generated successfully | `client.js` is rebuilt from `src/client.js` and UI modules |
 | `pnpm run check` | Syntax and target-version checks passed | Host, Client source, scripts and tests |
 | `npm pack --dry-run --json` | Package dry run succeeded | Host/Client/core/UI/docs included; nothing published |
@@ -38,6 +38,12 @@ Integration coverage:
 22. Budgets: no per-task token knob exists in the `mega_delegate` schema and a direct caller-supplied budget is ignored.
 23. Blocked liveness: a failed Admin plus a dependency-blocked Admin steers the Boss once, finalizes the tree as `descendant_failed`, and never runs the blocked task.
 24. Finished Sessions: a terminal Boss tree refuses further delegation with `session_objective_finished` and creates no task.
+25. Role defaults: configured Admin and Worker routes reach the real child model calls through `request.agentOptions`, while the Boss keeps its own Session route.
+26. Boss default: the first Boss model call of a Mega Session without a recorded selection already uses the default, and unset children inherit it.
+27. Explicit selection: a `model/selection` recorded in the Session before the first message is never overwritten by the Boss default.
+28. Started Session: a later Boss default does not re-route a Mega Session that already began, and records no selection.
+29. Role settings: an unknown provider, an unadvertised model, an unsupported effort, an unknown role and a malformed selection are all rejected without changing state; a valid update replays idempotently and survives restart.
+30. Role payloads: `set_role_model` (with a selection and with `null`) and `megaBoard/models()` pass both the strict Host Typert boundary and the official Client `$mount` path.
 
 The integration model is **scripted**, not an actual model provider. It verifies native DSH runtime behavior, not model planning quality. The test carrier is not presented as browser proof.
 
@@ -167,6 +173,17 @@ The user asked for a final structural review of the board. This pass keeps every
 - **One vocabulary.** Status pill, status dot and role badge are shared by the tree card, chart, board and details.
 
 Verified by 85 unit tests (including view-structure tests over the rendered element tree), 24 integration tests, `pnpm run build`, `pnpm run check` and live Client Slot inspection. No browser screenshot was available, so the visual result is not claimed as verified.
+
+### Role default models and thinking levels (0.1.13)
+
+The user asked for per-role default models and thinking levels in Mega settings. Mega settings now stores one default per role (Boss, Admin, Worker), each either inherited or a complete `{ provider, model, reasoningEffort? }` route.
+
+- **Admin / Worker** pass the role default to native spawn as `request.agentOptions`; an unset role sends no override and keeps native inheritance of the parent's live route. A different route without an explicit effort drops the parent's effort, so the model resolves its own default.
+- **Boss** is the user's own root Agent. Its default is applied through the public `agent.model.select()` as an ordinary `model/selection` event, on the synchronous `agent/status` wake that precedes step preparation, because the step's selection is captured before `agent/pre-step` runs. It applies only before a Mega Session's first turn and only while the Session has never recorded a selection.
+- **Validation** happens when saving, against the live LLM registry (`listProviders`, `listModels`, `resolveCallConfig`), so an unadvertised route or unsupported effort never reaches a child.
+- **Visibility**: `megaBoard.models()` feeds the settings selects; each child task records and shows the role model it was started with.
+
+Six new native integration tests cover Admin/Worker routes on real child model calls, the first Boss call using the default, an explicit Session selection winning, a started Session not being re-routed, rejection/idempotency/restart of the setting, and the strict Host and Client Typert boundaries. Two of them were mutation-checked: with the Boss default disabled and with `agentOptions` withheld, the corresponding tests fail. This is scripted native runtime evidence; no real-model or browser pass was performed for this change.
 
 ## Not executed
 

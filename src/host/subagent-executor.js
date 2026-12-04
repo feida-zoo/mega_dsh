@@ -52,10 +52,13 @@ export class SubagentExecutor {
     const dependencies = await Promise.all(task.dependsOn.map(id => this.host.scheduler.getTask(id)))
 
     const prompt = this.taskPrompt(task, executionId, attempt, dependencies)
+    // A configured role default overrides the parent's inherited route; an
+    // absent one keeps native inheritance.
+    const agentOptions = this.host.roleAgentOptions(task.role)
     // Reserve the public local-child identity before publication. Tool
     // preparation in the child can then resolve its task without a startup race.
     const childId = `mega-${randomUUID()}`
-    const pending = { parent, childId, taskId: task.id, executionId }
+    const pending = { parent, childId, taskId: task.id, executionId, roleModel: agentOptions ?? null }
     this.host.bindExecution(pending)
     let activation
     try {
@@ -71,6 +74,7 @@ export class SubagentExecutor {
           // copying its conversation. Role/depth policy is enforced by Mega tools.
           maxDepth: this.host.config.maxDepth,
           outputSchema: nativeResultSchema,
+          ...agentOptions ? { agentOptions } : {},
         },
       })
       this.pendingStarts.set(executionId, starting)

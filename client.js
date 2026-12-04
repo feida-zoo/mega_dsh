@@ -14667,6 +14667,11 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
   };
 
   // src/typert.js
+  var roleSelectionSchema = external_exports.object({
+    provider: external_exports.string().min(1),
+    model: external_exports.string().min(1),
+    reasoningEffort: external_exports.string().min(1).optional()
+  }).nullable();
   var snapshotSchema = external_exports.object({
     revision: external_exports.number().int().nonnegative(),
     trees: external_exports.array(external_exports.record(external_exports.string(), external_exports.unknown())),
@@ -14675,8 +14680,24 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
     recovery: external_exports.object({ batches: external_exports.array(external_exports.string()), interrupted: external_exports.array(external_exports.string()) }),
     settings: external_exports.object({
       defaultBudget: external_exports.number().int().positive().nullable(),
-      overrides: external_exports.array(external_exports.object({ sessionId: external_exports.string(), limit: external_exports.number().int().positive().nullable(), updatedAt: external_exports.number() }))
+      overrides: external_exports.array(external_exports.object({ sessionId: external_exports.string(), limit: external_exports.number().int().positive().nullable(), updatedAt: external_exports.number() })),
+      roleModels: external_exports.object({ boss: roleSelectionSchema, admin: roleSelectionSchema, worker: roleSelectionSchema })
     })
+  });
+  var modelCatalogSchema = external_exports.object({
+    groups: external_exports.array(external_exports.object({
+      id: external_exports.string().min(1),
+      name: external_exports.string(),
+      models: external_exports.array(external_exports.object({
+        id: external_exports.string().min(1),
+        name: external_exports.string(),
+        reasoning: external_exports.object({
+          efforts: external_exports.array(external_exports.object({ id: external_exports.string().min(1), name: external_exports.string() })),
+          defaultEffort: external_exports.string().min(1).optional()
+        }).optional()
+      }))
+    })),
+    failures: external_exports.array(external_exports.object({ id: external_exports.string().min(1), name: external_exports.string(), message: external_exports.string() }))
   });
   var actionResultSchema = external_exports.object({ accepted: external_exports.boolean(), value: external_exports.unknown().optional() });
   var modeSchema = external_exports.object({
@@ -14692,10 +14713,12 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
     commandId: external_exports.string().min(1)
   });
   var actionSchema = external_exports.strictObject({
-    type: external_exports.enum(["pause", "resume", "cancel", "retry", "replace", "reassign", "start", "add_task", "set_default_budget", "set_tree_budget", "clear_tree_budget"]),
+    type: external_exports.enum(["pause", "resume", "cancel", "retry", "replace", "reassign", "start", "add_task", "set_default_budget", "set_tree_budget", "clear_tree_budget", "set_role_model"]),
     commandId: external_exports.string().min(1),
     sessionId: external_exports.string().optional(),
     limit: external_exports.number().int().positive().nullable().optional(),
+    role: external_exports.enum(["boss", "admin", "worker"]).optional(),
+    selection: roleSelectionSchema.optional(),
     taskId: external_exports.string().optional(),
     parentId: external_exports.string().optional(),
     expectedRevision: external_exports.number().int().nonnegative().optional(),
@@ -14733,6 +14756,14 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
       }],
       cancellation: { parameter: "signal" },
       result: json2("ActionResult", actionResultSchema)
+    },
+    "megaBoard/models": {
+      service: "megaBoard",
+      description: "Read the provider-grouped model and reasoning-effort catalog for Mega role defaults.",
+      invocation: { kind: "direct" },
+      parameters: [],
+      cancellation: { parameter: "signal" },
+      result: json2("ModelCatalog", modelCatalogSchema)
     },
     "megaBoard/watch": {
       service: "megaBoard",
@@ -15030,6 +15061,40 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
       limit: mode === "unlimited" ? null : limit
     };
   }
+  var ROLE_MODEL_ROLES = Object.freeze(["boss", "admin", "worker"]);
+  function roleModelRequest({ commandId, role, mode, provider, model, reasoningEffort }) {
+    if (mode === "inherit") return { ok: true, value: { type: "set_role_model", commandId, role, selection: null } };
+    if (!ROLE_MODEL_ROLES.includes(role)) return { ok: false, error: "invalid_role" };
+    if (typeof provider !== "string" || !provider || typeof model !== "string" || !model) {
+      return { ok: false, error: "model_required" };
+    }
+    return {
+      ok: true,
+      value: {
+        type: "set_role_model",
+        commandId,
+        role,
+        selection: {
+          provider,
+          model,
+          ...reasoningEffort ? { reasoningEffort } : {}
+        }
+      }
+    };
+  }
+  function roleModelLabel(selection) {
+    if (!selection?.provider || !selection?.model) return null;
+    return selection.reasoningEffort ? `${selection.provider}/${selection.model} \xB7 ${selection.reasoningEffort}` : `${selection.provider}/${selection.model}`;
+  }
+  function catalogGroups(catalog) {
+    return Array.isArray(catalog?.groups) ? catalog.groups : [];
+  }
+  function catalogModels(catalog, provider) {
+    return catalogGroups(catalog).find((group) => group.id === provider)?.models ?? [];
+  }
+  function catalogEfforts(catalog, provider, model) {
+    return catalogModels(catalog, provider).find((entry) => entry.id === model)?.reasoning?.efforts ?? [];
+  }
   function budgetAlertTasks(tasks = []) {
     return tasks.filter((task) => {
       const budget = taskBudget(task);
@@ -15290,7 +15355,39 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
       }, []);
       return { ...state, run, clear };
     }
-    return { useBoardSnapshot, useActionRunner };
+    function useModelCatalog(remote, enabled) {
+      const [reloadKey, setReloadKey] = React.useState(0);
+      const [state, setState] = React.useState({ loading: false, groups: [], failures: [], error: null });
+      React.useEffect(() => {
+        if (!enabled) return;
+        let active = true;
+        const controller = new AbortController();
+        setState((previous) => ({ ...previous, loading: true, error: null }));
+        const load = async () => {
+          try {
+            const result = await remote.models(controller.signal);
+            if (!active) return;
+            if (!result.ok) throw result.error;
+            setState({
+              loading: false,
+              groups: result.value.groups ?? [],
+              failures: result.value.failures ?? [],
+              error: null
+            });
+          } catch (error51) {
+            if (active) setState((previous) => ({ ...previous, loading: false, error: errorMessage(error51) }));
+          }
+        };
+        void load();
+        return () => {
+          active = false;
+          controller.abort();
+        };
+      }, [remote, enabled, reloadKey]);
+      const reload = React.useCallback(() => setReloadKey((value) => value + 1), []);
+      return { ...state, reload };
+    }
+    return { useBoardSnapshot, useActionRunner, useModelCatalog };
   }
 
   // src/ui/task-views.js
@@ -16057,7 +16154,8 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
                   [t("progress"), task.progress ? h(LongText, { value: task.progress, t }) : t("noProgress")],
                   [t("nativeActivity"), t(`activity.${task.nativeActivity}`)],
                   [t("executionEntity"), h("code", null, task.executionEntityId)],
-                  [t("executionId"), h("code", null, task.executionId)]
+                  [t("executionId"), h("code", null, task.executionId)],
+                  ...task.role === "boss" ? [] : [[t("roleModel"), roleModelLabel(task.roleModel) ?? t("roleModelInherit")]]
                 ]
               })
             ),
@@ -16142,6 +16240,8 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
   }
 
   // src/ui/settings.js
+  var EMPTY_CATALOG = Object.freeze({ loading: false, groups: [], failures: [], error: null, reload() {
+  } });
   function createSettingsViews(React, model) {
     const h = React.createElement;
     const { budgetOverrideRequest: budgetOverrideRequest2, parseBudgetInput: parseBudgetInput2 } = model;
@@ -16330,15 +16430,218 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
         )
       );
     }
-    function MegaSettings({ snapshot, t, run, pending, createCommandId, formatDate, locale }) {
+    function RoleModelForm({ role, selection, catalog, t, run, pending, createCommandId }) {
+      const groups = catalogGroups(catalog);
+      const saved = selection ?? null;
+      const [mode, setMode] = React.useState(saved ? "custom" : "inherit");
+      const [provider, setProvider] = React.useState(saved?.provider ?? groups[0]?.id ?? "");
+      const [model2, setModel] = React.useState(saved?.model ?? "");
+      const [effort, setEffort] = React.useState(saved?.reasoningEffort ?? "");
+      const [formError, setFormError] = React.useState(null);
+      const modeId = React.useId();
+      const providerId = React.useId();
+      const modelId = React.useId();
+      const effortId = React.useId();
+      React.useEffect(() => {
+        setMode(saved ? "custom" : "inherit");
+        setProvider(saved?.provider ?? groups[0]?.id ?? "");
+        setModel(saved?.model ?? "");
+        setEffort(saved?.reasoningEffort ?? "");
+        setFormError(null);
+      }, [role, saved?.provider, saved?.model, saved?.reasoningEffort, catalog]);
+      const withSaved = (options, savedId) => savedId && !options.some((option) => option.id === savedId) ? [...options, { id: savedId, name: savedId, unavailable: true }] : options;
+      const matchesSaved = Boolean(saved) && provider === saved.provider && model2 === saved.model;
+      const providerOptions = withSaved(groups, saved?.provider);
+      const modelOptions = withSaved(catalogModels(catalog, provider), matchesSaved ? saved.model : null);
+      const effortOptions = withSaved(catalogEfforts(catalog, provider, model2), matchesSaved ? saved.reasoningEffort : null);
+      const optionLabel = (option) => option.unavailable ? `${option.name} (${t("modelUnavailable")})` : option.name;
+      const submit = async (event) => {
+        event.preventDefault();
+        const request = roleModelRequest({
+          commandId: createCommandId(),
+          role,
+          mode,
+          provider,
+          model: model2,
+          reasoningEffort: effort
+        });
+        if (!request.ok) {
+          setFormError(request.error);
+          return;
+        }
+        setFormError(null);
+        await run(request.value);
+      };
+      return h(
+        "article",
+        { className: "mega-settings-role" },
+        h(
+          "div",
+          { className: "mega-settings-tree-heading" },
+          h(
+            "div",
+            { className: "mega-settings-tree-title" },
+            h("h3", null, t(`role.${role}`)),
+            h(
+              "span",
+              { className: "mega-settings-current" },
+              saved ? roleModelLabel(saved) : t(role === "boss" ? "roleModelSession" : "roleModelInherit")
+            )
+          ),
+          h(
+            "span",
+            { className: "mega-status", "data-status": saved ? "ready" : "pending" },
+            saved ? t("roleModelCustom") : t(role === "boss" ? "roleModelSession" : "roleModelInherit")
+          )
+        ),
+        h(
+          "form",
+          { className: "mega-settings-tree-form", onSubmit: submit, noValidate: true },
+          h(
+            "div",
+            { className: "mega-settings-controls" },
+            h(
+              "div",
+              { className: "mega-form-row mega-settings-mode" },
+              h("label", { htmlFor: modeId }, t("roleModelMode")),
+              h(
+                "select",
+                {
+                  id: modeId,
+                  className: "mega-input",
+                  value: mode,
+                  disabled: Boolean(pending),
+                  onChange: (event) => {
+                    setMode(event.target.value);
+                    setFormError(null);
+                  }
+                },
+                h("option", { value: "inherit" }, t(role === "boss" ? "roleModelSession" : "roleModelInherit")),
+                h("option", { value: "custom" }, t("roleModelCustom"))
+              )
+            ),
+            mode === "custom" ? h(
+              "div",
+              { className: "mega-form-row mega-settings-input" },
+              h("label", { htmlFor: providerId }, t("roleModelProvider")),
+              h(
+                "select",
+                {
+                  id: providerId,
+                  className: "mega-input",
+                  value: provider,
+                  disabled: Boolean(pending),
+                  onChange: (event) => {
+                    const next = event.target.value;
+                    setProvider(next);
+                    setModel(catalogModels(catalog, next)[0]?.id ?? "");
+                    setEffort("");
+                    setFormError(null);
+                  }
+                },
+                providerOptions.length ? providerOptions.map((option) => h("option", { key: option.id, value: option.id, disabled: Boolean(option.unavailable) }, optionLabel(option))) : h("option", { value: "" }, t("noModels"))
+              )
+            ) : null,
+            mode === "custom" ? h(
+              "div",
+              { className: "mega-form-row mega-settings-input" },
+              h("label", { htmlFor: modelId }, t("roleModelModel")),
+              h(
+                "select",
+                {
+                  id: modelId,
+                  className: "mega-input",
+                  value: model2,
+                  disabled: Boolean(pending),
+                  onChange: (event) => {
+                    setModel(event.target.value);
+                    setEffort("");
+                    setFormError(null);
+                  }
+                },
+                h("option", { value: "" }, t("selectModel")),
+                modelOptions.map((option) => h("option", { key: option.id, value: option.id, disabled: Boolean(option.unavailable) }, optionLabel(option)))
+              )
+            ) : null,
+            mode === "custom" && effortOptions.length ? h(
+              "div",
+              { className: "mega-form-row mega-settings-mode" },
+              h("label", { htmlFor: effortId }, t("roleModelEffort")),
+              h(
+                "select",
+                {
+                  id: effortId,
+                  className: "mega-input",
+                  value: effort,
+                  disabled: Boolean(pending),
+                  onChange: (event) => {
+                    setEffort(event.target.value);
+                    setFormError(null);
+                  }
+                },
+                h("option", { value: "" }, t("effortDefault")),
+                effortOptions.map((option) => h("option", { key: option.id, value: option.id, disabled: Boolean(option.unavailable) }, optionLabel(option)))
+              )
+            ) : null,
+            h("button", {
+              type: "submit",
+              className: "mega-button",
+              "data-variant": mode === "inherit" ? void 0 : "primary",
+              disabled: Boolean(pending)
+            }, pending === "set_role_model" ? t("actionPending") : mode === "inherit" ? t("clearRoleModel") : t("saveRoleModel"))
+          ),
+          formError ? h(
+            "p",
+            { className: "mega-settings-error", role: "alert" },
+            t(formError === "invalid_role" ? "invalidRole" : "modelRequired")
+          ) : null
+        )
+      );
+    }
+    function MegaSettings({ snapshot, t, run, pending, createCommandId, formatDate, locale, catalog = EMPTY_CATALOG }) {
       const settings = snapshot?.settings;
       const defaultBudget = settings?.defaultBudget ?? null;
       const overrides = Array.isArray(settings?.overrides) ? settings.overrides : [];
       const overridesBySession = new Map(overrides.map((override) => [override.sessionId, override]));
+      const roleModels = settings?.roleModels ?? {};
       const trees = snapshot?.trees ?? [];
+      const failures = Array.isArray(catalog.failures) ? catalog.failures : [];
       return h(
         "div",
         { className: "mega-settings" },
+        h(
+          "section",
+          { className: "mega-panel", "aria-labelledby": "mega-role-models-title" },
+          h(
+            "div",
+            { className: "mega-panel-heading" },
+            h("h2", { id: "mega-role-models-title" }, t("roleModels")),
+            h("button", {
+              type: "button",
+              className: "mega-button",
+              "data-small": "true",
+              disabled: Boolean(catalog.loading),
+              onClick: () => catalog.reload?.()
+            }, catalog.loading ? t("actionPending") : t("reloadModels"))
+          ),
+          h("p", { className: "mega-form-help" }, t("roleModelsHelp")),
+          catalog.error ? h("p", { className: "mega-settings-error", role: "alert" }, `${t("modelCatalogError")}: ${catalog.error}`) : null,
+          failures.length ? h(
+            "p",
+            { className: "mega-form-help" },
+            `${t("modelCatalogFailures")}: ${failures.map((failure) => `${failure.name} (${failure.message})`).join(" \xB7 ")}`
+          ) : null,
+          h("div", { className: "mega-settings-role-list" }, ROLE_MODEL_ROLES.map((role) => h(RoleModelForm, {
+            key: role,
+            role,
+            selection: roleModels[role] ?? null,
+            catalog,
+            t,
+            run,
+            pending,
+            createCommandId
+          })))
+        ),
         h(
           "section",
           { className: "mega-panel", "aria-labelledby": "mega-default-budget-title" },
@@ -16385,7 +16688,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
       panel: "Mega \u8BBE\u7F6E",
       title: "Mega \u8BBE\u7F6E",
       sessionTitle: "Mega \u770B\u677F",
-      subtitle: "Mega \u4EFB\u52A1\u770B\u677F\u4E0E Token \u9884\u7B97\u63A7\u5236",
+      subtitle: "Mega \u4EFB\u52A1\u770B\u677F\u3001\u89D2\u8272\u6A21\u578B\u4E0E Token \u9884\u7B97\u63A7\u5236",
       sessionSubtitle: "Boss\u3001Admin \u4E0E Worker \u7684\u771F\u5B9E\u4EFB\u52A1\u5FEB\u7167",
       revision: "\u5FEB\u7167\u7248\u672C",
       connected: "\u5B9E\u65F6\u8FDE\u63A5",
@@ -16464,8 +16767,29 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
       reserve: "\u6267\u884C\u9884\u7559",
       limit: "\u4E0A\u9650",
       boardTab: "\u770B\u677F",
-      budgetSettingsTab: "\u9884\u7B97\u8BBE\u7F6E",
+      settingsTab: "\u8BBE\u7F6E",
       settingsTabs: "Mega \u8BBE\u7F6E\u680F\u76EE",
+      roleModels: "\u89D2\u8272\u9ED8\u8BA4\u6A21\u578B",
+      roleModelsHelp: "\u4E3A\u6BCF\u4E2A\u89D2\u8272\u8BBE\u7F6E\u9ED8\u8BA4\u6A21\u578B\u4E0E\u601D\u8003\u7B49\u7EA7\u3002Admin\u3001Worker \u672A\u8BBE\u7F6E\u65F6\u7EE7\u627F\u7236\u7EA7\uFF1BBoss \u9ED8\u8BA4\u53EA\u5728 Mega \u4F1A\u8BDD\u9996\u8F6E\u5F00\u59CB\u524D\u3001\u4E14\u4F1A\u8BDD\u5C1A\u672A\u9009\u62E9\u8FC7\u6A21\u578B\u65F6\u751F\u6548\u3002\u4FEE\u6539\u5373\u65F6\u4FDD\u5B58\uFF0C\u5BF9\u4E4B\u540E\u521B\u5EFA\u7684\u89D2\u8272\u751F\u6548\uFF0C\u5DF2\u5728\u8FD0\u884C\u7684\u89D2\u8272\u4E0D\u53D8\u3002",
+      roleModelMode: "\u6A21\u578B\u65B9\u5F0F",
+      roleModelProvider: "\u4F9B\u5E94\u5546",
+      roleModelModel: "\u6A21\u578B",
+      roleModelEffort: "\u601D\u8003\u7B49\u7EA7",
+      roleModelInherit: "\u7EE7\u627F\u7236\u7EA7",
+      roleModelSession: "\u8DDF\u968F\u4F1A\u8BDD",
+      roleModelCustom: "\u6307\u5B9A\u6A21\u578B",
+      roleModel: "\u89D2\u8272\u6A21\u578B",
+      effortDefault: "\u6A21\u578B\u9ED8\u8BA4",
+      selectModel: "\u8BF7\u9009\u62E9\u6A21\u578B",
+      noModels: "\u6682\u65E0\u53EF\u7528\u6A21\u578B",
+      modelUnavailable: "\u4E0D\u53EF\u7528",
+      saveRoleModel: "\u4FDD\u5B58\u89D2\u8272\u6A21\u578B",
+      clearRoleModel: "\u6E05\u9664\u5E76\u7EE7\u627F",
+      modelRequired: "\u8BF7\u9009\u62E9\u4F9B\u5E94\u5546\u548C\u6A21\u578B\u3002",
+      invalidRole: "\u4E0D\u652F\u6301\u7684\u89D2\u8272\u3002",
+      reloadModels: "\u5237\u65B0\u6A21\u578B\u5217\u8868",
+      modelCatalogError: "\u6A21\u578B\u5217\u8868\u8BFB\u53D6\u5931\u8D25",
+      modelCatalogFailures: "\u90E8\u5206\u4F9B\u5E94\u5546\u8BFB\u53D6\u5931\u8D25",
       defaultBudget: "\u9ED8\u8BA4 Token \u9884\u7B97",
       currentValue: "\u5F53\u524D\u503C",
       tokens: "tokens",
@@ -16579,7 +16903,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
       panel: "Mega settings",
       title: "Mega settings",
       sessionTitle: "Mega board",
-      subtitle: "Mega board and token budget controls",
+      subtitle: "Mega board, role models, and token budget controls",
       sessionSubtitle: "Authoritative Boss, Admin, and Worker task snapshots",
       revision: "Snapshot revision",
       connected: "Live",
@@ -16658,8 +16982,29 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
       reserve: "Execution reserve",
       limit: "Limit",
       boardTab: "Board",
-      budgetSettingsTab: "Budget settings",
+      settingsTab: "Settings",
       settingsTabs: "Mega settings sections",
+      roleModels: "Role default models",
+      roleModelsHelp: "Set a default model and thinking level per role. An unset Admin or Worker inherits its parent; the Boss default applies only before a Mega Session starts its first turn and only while the Session has never chosen a model. Changes save immediately and apply to roles created afterwards; running roles keep their route.",
+      roleModelMode: "Model mode",
+      roleModelProvider: "Provider",
+      roleModelModel: "Model",
+      roleModelEffort: "Thinking level",
+      roleModelInherit: "Inherit parent",
+      roleModelSession: "Follow Session",
+      roleModelCustom: "Specific model",
+      roleModel: "Role model",
+      effortDefault: "Model default",
+      selectModel: "Select a model",
+      noModels: "No models available",
+      modelUnavailable: "unavailable",
+      saveRoleModel: "Save role model",
+      clearRoleModel: "Clear and inherit",
+      modelRequired: "Select a provider and a model.",
+      invalidRole: "Unsupported role.",
+      reloadModels: "Reload model list",
+      modelCatalogError: "Could not read the model list",
+      modelCatalogFailures: "Some providers could not be read",
       defaultBudget: "Default token budget",
       currentValue: "Current value",
       tokens: "tokens",
@@ -17138,6 +17483,12 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
 .mega-settings-mode { flex: 1 1 180px; max-width: 260px; }
 .mega-settings-hot-save { margin-top: 12px; }
 .mega-settings-error { margin-top: 8px !important; color: var(--dsw-alias-state-error-primary); font-size: 12px; }
+.mega-settings-role-list { display: grid; gap: 14px; margin-top: 14px; }
+.mega-settings-role { min-width: 0; }
+.mega-settings-role + .mega-settings-role { padding-top: 14px; border-top: 1px solid var(--dsw-alias-border-l1); }
+.mega-settings-role .mega-settings-tree-form { margin-top: 10px; }
+.mega-settings-role .mega-settings-input { flex: 1 1 220px; max-width: 360px; }
+.mega-settings-role .mega-settings-mode { flex: 1 1 180px; max-width: 260px; }
 .mega-settings-tree + .mega-settings-tree { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--dsw-alias-border-l1); }
 .mega-settings-tree-title { min-width: 0; overflow-wrap: anywhere; }
 .mega-settings-tree-title code { display: block; margin-top: 2px; color: var(--dsw-alias-label-secondary); }
@@ -17173,7 +17524,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
   // src/ui/board.js
   function createMegaBoard(React, remote, locale, navigation = null) {
     const h = React.createElement;
-    const { useBoardSnapshot, useActionRunner } = createBoardHooks(React);
+    const { useBoardSnapshot, useActionRunner, useModelCatalog } = createBoardHooks(React);
     const views = createTaskViews(React);
     const { AdminForm, FinalDelivery, TaskDetails } = createDetailViews(React, views);
     const { MegaSettings } = createSettingsViews(React, { budgetOverrideRequest, parseBudgetInput });
@@ -17408,6 +17759,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
       const summary = summarizeTree(tree);
       const recovery = board.snapshot?.recovery;
       const showSettings = !sessionScoped && mainTab === "settings";
+      const catalog = useModelCatalog(remote, showSettings);
       const activeLocale = localeSnapshot.active;
       const selectMainTab = (tab) => {
         setMainTab(tab);
@@ -17519,7 +17871,7 @@ ${t("reconnect")}`)
             tabIndex: mainTab === "settings" ? 0 : -1,
             onClick: () => selectMainTab("settings"),
             onKeyDown: onMainTabKeyDown
-          }, t("budgetSettingsTab"))
+          }, t("settingsTab"))
         ) : null,
         !showSettings ? h("div", {
           id: sessionScoped ? void 0 : "mega-board-panel",
@@ -17618,7 +17970,8 @@ ${t("reconnect")}`)
           pending: action.pending,
           createCommandId: () => globalThis.crypto.randomUUID(),
           formatDate,
-          locale: activeLocale
+          locale: activeLocale,
+          catalog
         })) : null
       );
     }

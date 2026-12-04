@@ -364,6 +364,12 @@ export const styles = String.raw`
 .mega-settings-mode { flex: 1 1 180px; max-width: 260px; }
 .mega-settings-hot-save { margin-top: 12px; }
 .mega-settings-error { margin-top: 8px !important; color: var(--dsw-alias-state-error-primary); font-size: 12px; }
+.mega-settings-role-list { display: grid; gap: 14px; margin-top: 14px; }
+.mega-settings-role { min-width: 0; }
+.mega-settings-role + .mega-settings-role { padding-top: 14px; border-top: 1px solid var(--dsw-alias-border-l1); }
+.mega-settings-role .mega-settings-tree-form { margin-top: 10px; }
+.mega-settings-role .mega-settings-input { flex: 1 1 220px; max-width: 360px; }
+.mega-settings-role .mega-settings-mode { flex: 1 1 180px; max-width: 260px; }
 .mega-settings-tree + .mega-settings-tree { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--dsw-alias-border-l1); }
 .mega-settings-tree-title { min-width: 0; overflow-wrap: anywhere; }
 .mega-settings-tree-title code { display: block; margin-top: 2px; color: var(--dsw-alias-label-secondary); }

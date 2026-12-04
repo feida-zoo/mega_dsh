@@ -1,6 +1,11 @@
 import { z } from 'zod'
 import { createTypertRemoteInfo } from '@deepseek-ai/dsh-typert-protocol/remote-info'
 
+const roleSelectionSchema = z.object({
+  provider: z.string().min(1),
+  model: z.string().min(1),
+  reasoningEffort: z.string().min(1).optional(),
+}).nullable()
 const snapshotSchema = z.object({
   revision: z.number().int().nonnegative(),
   trees: z.array(z.record(z.string(), z.unknown())),
@@ -10,7 +15,23 @@ const snapshotSchema = z.object({
   settings: z.object({
     defaultBudget: z.number().int().positive().nullable(),
     overrides: z.array(z.object({ sessionId: z.string(), limit: z.number().int().positive().nullable(), updatedAt: z.number() })),
+    roleModels: z.object({ boss: roleSelectionSchema, admin: roleSelectionSchema, worker: roleSelectionSchema }),
   }),
+})
+const modelCatalogSchema = z.object({
+  groups: z.array(z.object({
+    id: z.string().min(1),
+    name: z.string(),
+    models: z.array(z.object({
+      id: z.string().min(1),
+      name: z.string(),
+      reasoning: z.object({
+        efforts: z.array(z.object({ id: z.string().min(1), name: z.string() })),
+        defaultEffort: z.string().min(1).optional(),
+      }).optional(),
+    })),
+  })),
+  failures: z.array(z.object({ id: z.string().min(1), name: z.string(), message: z.string() })),
 })
 const actionResultSchema = z.object({ accepted: z.boolean(), value: z.unknown().optional() })
 const modeSchema = z.object({
@@ -21,10 +42,12 @@ const modeRequestSchema = z.strictObject({
   sessionId: z.string().min(1), executionMode: z.enum(['normal', 'mega']), commandId: z.string().min(1),
 })
 const actionSchema = z.strictObject({
-  type: z.enum(['pause', 'resume', 'cancel', 'retry', 'replace', 'reassign', 'start', 'add_task', 'set_default_budget', 'set_tree_budget', 'clear_tree_budget']),
+  type: z.enum(['pause', 'resume', 'cancel', 'retry', 'replace', 'reassign', 'start', 'add_task', 'set_default_budget', 'set_tree_budget', 'clear_tree_budget', 'set_role_model']),
   commandId: z.string().min(1),
   sessionId: z.string().optional(),
   limit: z.number().int().positive().nullable().optional(),
+  role: z.enum(['boss', 'admin', 'worker']).optional(),
+  selection: roleSelectionSchema.optional(),
   taskId: z.string().optional(),
   parentId: z.string().optional(),
   expectedRevision: z.number().int().nonnegative().optional(),
@@ -52,6 +75,11 @@ const methods = {
       codec: json('BoardAction', actionSchema), strictCodec: json('BoardActionStrict', actionSchema),
     }],
     cancellation: { parameter: 'signal' }, result: json('ActionResult', actionResultSchema),
+  },
+  'megaBoard/models': {
+    service: 'megaBoard', description: 'Read the provider-grouped model and reasoning-effort catalog for Mega role defaults.',
+    invocation: { kind: 'direct' }, parameters: [], cancellation: { parameter: 'signal' },
+    result: json('ModelCatalog', modelCatalogSchema),
   },
   'megaBoard/watch': {
     service: 'megaBoard', description: 'Stream authoritative Mega board snapshots.',
@@ -85,6 +113,7 @@ export const TYPERT = {
       members: [
         { kind: 'method', name: 'snapshot', signature: 'snapshot(signal?: AbortSignal): MegaSnapshot' },
         { kind: 'method', name: 'action', signature: 'action(request: MegaBoardAction, signal?: AbortSignal): MegaActionResult' },
+        { kind: 'method', name: 'models', signature: 'models(signal?: AbortSignal): MegaModelCatalog' },
         { kind: 'method', name: 'watch', signature: 'watch(signal?: AbortSignal): AsyncIterable<MegaSnapshot>' },
         { kind: 'method', name: 'mode', signature: 'mode(sessionId: SessionId, signal?: AbortSignal): MegaModeBinding' },
         { kind: 'method', name: 'selectMode', signature: 'selectMode(request: MegaModeRequest, signal?: AbortSignal): MegaModeBinding' },

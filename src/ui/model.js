@@ -347,6 +347,53 @@ export function budgetOverrideRequest({ commandId, sessionId, mode, limit = null
   }
 }
 
+export const ROLE_MODEL_ROLES = Object.freeze(['boss', 'admin', 'worker'])
+
+/**
+ * One role-default request. `inherit` clears the role default; `custom` needs a
+ * complete route, and an omitted effort follows the model's own default.
+ */
+export function roleModelRequest({ commandId, role, mode, provider, model, reasoningEffort }) {
+  if (mode === 'inherit') return { ok: true, value: { type: 'set_role_model', commandId, role, selection: null } }
+  if (!ROLE_MODEL_ROLES.includes(role)) return { ok: false, error: 'invalid_role' }
+  if (typeof provider !== 'string' || !provider || typeof model !== 'string' || !model) {
+    return { ok: false, error: 'model_required' }
+  }
+  return {
+    ok: true,
+    value: {
+      type: 'set_role_model',
+      commandId,
+      role,
+      selection: {
+        provider,
+        model,
+        ...reasoningEffort ? { reasoningEffort } : {},
+      },
+    },
+  }
+}
+
+/** `provider/model · effort` for a saved or applied role selection. */
+export function roleModelLabel(selection) {
+  if (!selection?.provider || !selection?.model) return null
+  return selection.reasoningEffort
+    ? `${selection.provider}/${selection.model} · ${selection.reasoningEffort}`
+    : `${selection.provider}/${selection.model}`
+}
+
+export function catalogGroups(catalog) {
+  return Array.isArray(catalog?.groups) ? catalog.groups : []
+}
+
+export function catalogModels(catalog, provider) {
+  return catalogGroups(catalog).find(group => group.id === provider)?.models ?? []
+}
+
+export function catalogEfforts(catalog, provider, model) {
+  return catalogModels(catalog, provider).find(entry => entry.id === model)?.reasoning?.efforts ?? []
+}
+
 export function budgetAlertTasks(tasks = []) {
   return tasks.filter(task => {
     const budget = taskBudget(task)

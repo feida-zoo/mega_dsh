@@ -1,4 +1,14 @@
 import { formatNumber } from './task-views.js'
+import {
+  ROLE_MODEL_ROLES,
+  catalogEfforts,
+  catalogGroups,
+  catalogModels,
+  roleModelLabel,
+  roleModelRequest,
+} from './model.js'
+
+const EMPTY_CATALOG = Object.freeze({ loading: false, groups: [], failures: [], error: null, reload() {} })
 
 export function createSettingsViews(React, model) {
   const h = React.createElement
@@ -163,14 +173,170 @@ export function createSettingsViews(React, model) {
         formError ? h('p', { className: 'mega-settings-error', role: 'alert' }, t('invalidBudget')) : null))
   }
 
-  function MegaSettings({ snapshot, t, run, pending, createCommandId, formatDate, locale }) {
+  function RoleModelForm({ role, selection, catalog, t, run, pending, createCommandId }) {
+    const groups = catalogGroups(catalog)
+    const saved = selection ?? null
+    const [mode, setMode] = React.useState(saved ? 'custom' : 'inherit')
+    const [provider, setProvider] = React.useState(saved?.provider ?? groups[0]?.id ?? '')
+    const [model, setModel] = React.useState(saved?.model ?? '')
+    const [effort, setEffort] = React.useState(saved?.reasoningEffort ?? '')
+    const [formError, setFormError] = React.useState(null)
+    const modeId = React.useId()
+    const providerId = React.useId()
+    const modelId = React.useId()
+    const effortId = React.useId()
+
+    React.useEffect(() => {
+      setMode(saved ? 'custom' : 'inherit')
+      setProvider(saved?.provider ?? groups[0]?.id ?? '')
+      setModel(saved?.model ?? '')
+      setEffort(saved?.reasoningEffort ?? '')
+      setFormError(null)
+    }, [role, saved?.provider, saved?.model, saved?.reasoningEffort, catalog])
+
+    // A saved route that the current catalog no longer advertises stays visible
+    // as an unavailable option instead of silently disappearing.
+    const withSaved = (options, savedId) => savedId && !options.some(option => option.id === savedId)
+      ? [...options, { id: savedId, name: savedId, unavailable: true }]
+      : options
+    const matchesSaved = Boolean(saved) && provider === saved.provider && model === saved.model
+    const providerOptions = withSaved(groups, saved?.provider)
+    const modelOptions = withSaved(catalogModels(catalog, provider), matchesSaved ? saved.model : null)
+    const effortOptions = withSaved(catalogEfforts(catalog, provider, model), matchesSaved ? saved.reasoningEffort : null)
+    const optionLabel = option => option.unavailable ? `${option.name} (${t('modelUnavailable')})` : option.name
+
+    const submit = async event => {
+      event.preventDefault()
+      const request = roleModelRequest({
+        commandId: createCommandId(), role, mode, provider, model, reasoningEffort: effort,
+      })
+      if (!request.ok) {
+        setFormError(request.error)
+        return
+      }
+      setFormError(null)
+      await run(request.value)
+    }
+
+    return h('article', { className: 'mega-settings-role' },
+      h('div', { className: 'mega-settings-tree-heading' },
+        h('div', { className: 'mega-settings-tree-title' },
+          h('h3', null, t(`role.${role}`)),
+          h('span', { className: 'mega-settings-current' },
+            saved ? roleModelLabel(saved) : t(role === 'boss' ? 'roleModelSession' : 'roleModelInherit'))),
+        h('span', { className: 'mega-status', 'data-status': saved ? 'ready' : 'pending' },
+          saved ? t('roleModelCustom') : t(role === 'boss' ? 'roleModelSession' : 'roleModelInherit'))),
+      h('form', { className: 'mega-settings-tree-form', onSubmit: submit, noValidate: true },
+        h('div', { className: 'mega-settings-controls' },
+          h('div', { className: 'mega-form-row mega-settings-mode' },
+            h('label', { htmlFor: modeId }, t('roleModelMode')),
+            h('select', {
+              id: modeId,
+              className: 'mega-input',
+              value: mode,
+              disabled: Boolean(pending),
+              onChange: event => { setMode(event.target.value); setFormError(null) },
+            },
+              h('option', { value: 'inherit' }, t(role === 'boss' ? 'roleModelSession' : 'roleModelInherit')),
+              h('option', { value: 'custom' }, t('roleModelCustom')))),
+          mode === 'custom'
+            ? h('div', { className: 'mega-form-row mega-settings-input' },
+                h('label', { htmlFor: providerId }, t('roleModelProvider')),
+                h('select', {
+                  id: providerId,
+                  className: 'mega-input',
+                  value: provider,
+                  disabled: Boolean(pending),
+                  onChange: event => {
+                    const next = event.target.value
+                    setProvider(next)
+                    setModel(catalogModels(catalog, next)[0]?.id ?? '')
+                    setEffort('')
+                    setFormError(null)
+                  },
+                },
+                  providerOptions.length
+                    ? providerOptions.map(option => h('option', { key: option.id, value: option.id, disabled: Boolean(option.unavailable) }, optionLabel(option)))
+                    : h('option', { value: '' }, t('noModels'))))
+            : null,
+          mode === 'custom'
+            ? h('div', { className: 'mega-form-row mega-settings-input' },
+                h('label', { htmlFor: modelId }, t('roleModelModel')),
+                h('select', {
+                  id: modelId,
+                  className: 'mega-input',
+                  value: model,
+                  disabled: Boolean(pending),
+                  onChange: event => { setModel(event.target.value); setEffort(''); setFormError(null) },
+                },
+                  h('option', { value: '' }, t('selectModel')),
+                  modelOptions.map(option => h('option', { key: option.id, value: option.id, disabled: Boolean(option.unavailable) }, optionLabel(option)))))
+            : null,
+          mode === 'custom' && effortOptions.length
+            ? h('div', { className: 'mega-form-row mega-settings-mode' },
+                h('label', { htmlFor: effortId }, t('roleModelEffort')),
+                h('select', {
+                  id: effortId,
+                  className: 'mega-input',
+                  value: effort,
+                  disabled: Boolean(pending),
+                  onChange: event => { setEffort(event.target.value); setFormError(null) },
+                },
+                  h('option', { value: '' }, t('effortDefault')),
+                  effortOptions.map(option => h('option', { key: option.id, value: option.id, disabled: Boolean(option.unavailable) }, optionLabel(option)))))
+            : null,
+          h('button', {
+            type: 'submit',
+            className: 'mega-button',
+            'data-variant': mode === 'inherit' ? undefined : 'primary',
+            disabled: Boolean(pending),
+          }, pending === 'set_role_model'
+            ? t('actionPending')
+            : mode === 'inherit' ? t('clearRoleModel') : t('saveRoleModel'))),
+        formError
+          ? h('p', { className: 'mega-settings-error', role: 'alert' },
+              t(formError === 'invalid_role' ? 'invalidRole' : 'modelRequired'))
+          : null))
+  }
+
+  function MegaSettings({ snapshot, t, run, pending, createCommandId, formatDate, locale, catalog = EMPTY_CATALOG }) {
     const settings = snapshot?.settings
     const defaultBudget = settings?.defaultBudget ?? null
     const overrides = Array.isArray(settings?.overrides) ? settings.overrides : []
     const overridesBySession = new Map(overrides.map(override => [override.sessionId, override]))
+    const roleModels = settings?.roleModels ?? {}
     const trees = snapshot?.trees ?? []
+    const failures = Array.isArray(catalog.failures) ? catalog.failures : []
 
     return h('div', { className: 'mega-settings' },
+      h('section', { className: 'mega-panel', 'aria-labelledby': 'mega-role-models-title' },
+        h('div', { className: 'mega-panel-heading' },
+          h('h2', { id: 'mega-role-models-title' }, t('roleModels')),
+          h('button', {
+            type: 'button',
+            className: 'mega-button',
+            'data-small': 'true',
+            disabled: Boolean(catalog.loading),
+            onClick: () => catalog.reload?.(),
+          }, catalog.loading ? t('actionPending') : t('reloadModels'))),
+        h('p', { className: 'mega-form-help' }, t('roleModelsHelp')),
+        catalog.error
+          ? h('p', { className: 'mega-settings-error', role: 'alert' }, `${t('modelCatalogError')}: ${catalog.error}`)
+          : null,
+        failures.length
+          ? h('p', { className: 'mega-form-help' },
+              `${t('modelCatalogFailures')}: ${failures.map(failure => `${failure.name} (${failure.message})`).join(' · ')}`)
+          : null,
+        h('div', { className: 'mega-settings-role-list' }, ROLE_MODEL_ROLES.map(role => h(RoleModelForm, {
+          key: role,
+          role,
+          selection: roleModels[role] ?? null,
+          catalog,
+          t,
+          run,
+          pending,
+          createCommandId,
+        })))),
       h('section', { className: 'mega-panel', 'aria-labelledby': 'mega-default-budget-title' },
         h(DefaultBudgetForm, {
           value: defaultBudget,

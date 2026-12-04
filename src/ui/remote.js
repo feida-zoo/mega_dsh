@@ -152,5 +152,44 @@ export function createBoardHooks(React) {
     return { ...state, run, clear }
   }
 
-  return { useBoardSnapshot, useActionRunner }
+  /**
+   * The model catalog is loaded only while a surface needs it. The Host owns
+   * provider grouping and effort metadata; the Client never guesses a route.
+   */
+  function useModelCatalog(remote, enabled) {
+    const [reloadKey, setReloadKey] = React.useState(0)
+    const [state, setState] = React.useState({ loading: false, groups: [], failures: [], error: null })
+
+    React.useEffect(() => {
+      if (!enabled) return
+      let active = true
+      const controller = new AbortController()
+      setState(previous => ({ ...previous, loading: true, error: null }))
+      const load = async () => {
+        try {
+          const result = await remote.models(controller.signal)
+          if (!active) return
+          if (!result.ok) throw result.error
+          setState({
+            loading: false,
+            groups: result.value.groups ?? [],
+            failures: result.value.failures ?? [],
+            error: null,
+          })
+        } catch (error) {
+          if (active) setState(previous => ({ ...previous, loading: false, error: errorMessage(error) }))
+        }
+      }
+      void load()
+      return () => {
+        active = false
+        controller.abort()
+      }
+    }, [remote, enabled, reloadKey])
+
+    const reload = React.useCallback(() => setReloadKey(value => value + 1), [])
+    return { ...state, reload }
+  }
+
+  return { useBoardSnapshot, useActionRunner, useModelCatalog }
 }

@@ -25,6 +25,7 @@ function fixture(structured) {
     config: { maxDepth: 2 },
     resolveParentAgent: async () => ctx.agents.get('root'),
     scheduler: { getTask: async () => null },
+    roleAgentOptions: () => undefined,
     bindExecution() {}, unbindExecution() {}, logError() {},
   }
   return new SubagentExecutor(ctx, host)
@@ -77,7 +78,8 @@ test('failed structured results preserve observed native token usage', async () 
   }
   const host = {
     config: { maxDepth: 2 }, resolveParentAgent: async () => parent,
-    scheduler: { getTask: async () => null }, bindExecution() {}, unbindExecution() {}, logError() {},
+    scheduler: { getTask: async () => null }, roleAgentOptions: () => undefined,
+    bindExecution() {}, unbindExecution() {}, logError() {},
   }
   const executor = new SubagentExecutor(ctx, host)
   const executing = executor.execute({ task: task(), executionId: 'usage-failure', attempt: 1, signal: new AbortController().signal })
@@ -90,4 +92,38 @@ test('failed structured results preserve observed native token usage', async () 
     structured: { ...valid, unresolved: ['Still unfinished'] },
   })
   await assert.rejects(executing, error => error.code === 'execution_incomplete' && error.usage?.amount === 123)
+})
+
+test('a configured role default reaches native spawn as Agent options', async () => {
+  const parent = { id: 'root', session: { header: { origin: undefined } } }
+  let request
+  const ctx = {
+    agents: { get: () => parent },
+    subagents: { startActivation: async spec => {
+      request = spec.request
+      return {
+        childId: spec.childId,
+        result: Promise.resolve({ stopReason: 'completed', output: [], structured: valid }),
+        dispose: async () => {},
+      }
+    } },
+  }
+  const selections = { worker: { provider: 'mock', model: 'mock-worker', reasoningEffort: 'high' } }
+  const bound = []
+  const host = {
+    config: { maxDepth: 2 }, resolveParentAgent: async () => parent,
+    scheduler: { getTask: async () => null },
+    roleAgentOptions: role => selections[role],
+    bindExecution: record => bound.push(record), unbindExecution() {}, logError() {},
+  }
+  const executor = new SubagentExecutor(ctx, host)
+  await executor.execute({ task: task(), executionId: 'role-model', attempt: 1, signal: new AbortController().signal })
+  assert.deepEqual(request.agentOptions, { provider: 'mock', model: 'mock-worker', reasoningEffort: 'high' })
+  assert.deepEqual(bound[0].roleModel, { provider: 'mock', model: 'mock-worker', reasoningEffort: 'high' })
+
+  // A role without a default keeps native inheritance: no override is sent at all.
+  selections.worker = undefined
+  await executor.execute({ task: task(), executionId: 'role-inherit', attempt: 1, signal: new AbortController().signal })
+  assert.equal('agentOptions' in request, false)
+  assert.equal(bound.at(-1).roleModel, null)
 })

@@ -23,6 +23,8 @@ const textContent = content => typeof content === 'string'
   ? content
   : (content ?? []).filter(block => block?.type === 'text').map(block => block.text).join('\n')
 const terminal = new Set(['succeeded', 'failed', 'cancelled'])
+/** Roles whose default model and reasoning effort the user can configure. */
+export const ROLE_MODEL_ROLES = Object.freeze(['boss', 'admin', 'worker'])
 
 /**
  * A dependent whose dependency already failed stays `blocked` for an explicit
@@ -34,7 +36,7 @@ const dependencyBlocked = task => task.status === 'blocked'
 
 /** One authoritative Host service shared by model tools and the board. */
 export class MegaService extends TypertRemoteService {
-  static inject = ['storageDomain', 'agents', 'sessions', 'subagents', 'systemPrompt']
+  static inject = ['storageDomain', 'agents', 'sessions', 'subagents', 'systemPrompt', 'llm']
 
   constructor(ctx, config = {}) {
     super(ctx, 'megaBoard')
@@ -59,10 +61,12 @@ export class MegaService extends TypertRemoteService {
     this.turnNudges = new Map()
     this.promptDisposers = new Map()
     this.toolRestrictions = new Map()
+    this.modelSelectedSessions = new Set()
     this.revision = 0
     this.closed = false
     markRemote(this, 'snapshot')
     markRemote(this, 'action')
+    markRemote(this, 'models')
     markRemote(this, 'watch', { name: 'watch', mode: 'stream' })
     markRemote(this, 'mode')
     markRemote(this, 'selectMode')
@@ -74,6 +78,15 @@ export class MegaService extends TypertRemoteService {
     this.recoveredBatches = await this.repository.recoverBatches()
     const savedBudget = this.domain.table('settings').get(storageKey('budget'))
     this.defaultTreeBudget = normalizeBudgetLimit(savedBudget?.defaultBudget ?? this.config.tokenBudget ?? null)
+    const savedRoleModels = this.domain.table('settings').get(storageKey('role-models'))
+    try {
+      this.roleModels = normalizeRoleModels(savedRoleModels?.roles)
+    } catch (error) {
+      // A corrupt stored value must not prevent Mega from loading; the user can
+      // simply save the role defaults again.
+      this.logError('role_models', error)
+      this.roleModels = normalizeRoleModels(null)
+    }
     this.executor = new SubagentExecutor(this.hostCtx, this)
     this.scheduler = new Scheduler({
       repository: this.repository,
@@ -112,10 +125,23 @@ export class MegaService extends TypertRemoteService {
       return next()
     })
     this.hostCtx.on('agent/turn-stopping', payload => this.onTurnStopping(payload))
+    // The step's model selection is captured before `agent/pre-step` runs, so
+    // the Boss default is applied on the synchronous wake that precedes step
+    // preparation. `agent/status` is the last point that still reaches the
+    // first model call of a turn.
+    this.hostCtx.on('agent/status', ({ agent, status }) => {
+      if (status !== 'running') return
+      try {
+        this.applyBossRoleModel(agent)
+      } catch (error) {
+        this.logError('boss_model', error)
+      }
+    })
     this.hostCtx.on('agent/disposed', ({ agent }) => {
       this.promptDisposers.delete(agent.id)
       this.toolRestrictions.delete(agent.id)
       this.turnNudges.delete(agent.id)
+      this.modelSelectedSessions.delete(agent.id)
     })
     this.hostCtx.effect(() => () => this.close())
   }
@@ -475,12 +501,108 @@ export class MegaService extends TypertRemoteService {
     return {
       defaultBudget: this.defaultTreeBudget,
       overrides: [...this.domain.table('tree_budgets').entries()].map(([, value]) => clone(value)),
+      roleModels: clone(this.roleModels),
     }
+  }
+
+  /**
+   * Per-child Agent options for one role. An absent role default inherits the
+   * parent's live route through native spawn; a configured one overrides it.
+   */
+  roleAgentOptions(role) {
+    const selection = this.roleModels[role]
+    return selection ? clone(selection) : undefined
+  }
+
+  /** Provider-grouped models and their reasoning efforts for the settings UI. */
+  async models(signal) {
+    signal?.throwIfAborted()
+    const llm = this.hostCtx.llm
+    const results = await Promise.all(llm.listProviders().map(async provider => {
+      try {
+        const models = await llm.listModels(provider.id)
+        const entries = await Promise.all(models.map(async model => {
+          const resolved = await llm.resolveModelInfo(provider.id, model.id, signal)
+          const reasoning = resolved.reasoning
+          return {
+            id: model.id,
+            name: model.name,
+            ...reasoning === undefined ? {} : {
+              reasoning: {
+                efforts: reasoning.efforts.map(effort => ({ id: effort.id, name: effort.name })),
+                ...reasoning.defaultEffort === undefined ? {} : { defaultEffort: reasoning.defaultEffort },
+              },
+            },
+          }
+        }))
+        return { group: { id: provider.id, name: provider.name, models: entries } }
+      } catch (error) {
+        return { failure: { id: provider.id, name: provider.name, message: String(error?.message ?? error) } }
+      }
+    }))
+    return {
+      groups: results.flatMap(result => result.group ? [result.group] : []).filter(group => group.models.length > 0),
+      failures: results.flatMap(result => result.failure ? [result.failure] : []),
+    }
+  }
+
+  async setRoleModel(role, selection, command) {
+    if (!ROLE_MODEL_ROLES.includes(role)) throw new Error(`Unsupported Mega role: ${role}`)
+    if (selection === undefined) throw new Error('A role model update requires an explicit selection, or null to clear it')
+    const value = normalizeRoleSelection(selection)
+    return this.settingsCommand(command, 'set_role_model', async () => {
+      // Fail at save time instead of at the next spawn: an unadvertised route or
+      // an effort the exact model does not support must never reach a child.
+      if (value) await this.assertRoleModelAvailable(value)
+      this.roleModels = { ...this.roleModels, [role]: value }
+      await this.domain.table('settings').put(storageKey('role-models'), {
+        roles: clone(this.roleModels), updatedAt: Date.now(),
+      })
+      return this.settingsView()
+    })
+  }
+
+  async assertRoleModelAvailable(selection) {
+    const llm = this.hostCtx.llm
+    if (!llm.listProviders().some(provider => provider.id === selection.provider)) {
+      throw new Error(`Unknown model provider "${selection.provider}"`)
+    }
+    const models = await llm.listModels(selection.provider)
+    if (!models.some(model => model.id === selection.model)) {
+      throw new Error(`Provider "${selection.provider}" does not advertise model "${selection.model}"`)
+    }
+    await llm.resolveCallConfig(selection)
+  }
+
+  /**
+   * The Boss is the user's own root Agent, so its role default is a true
+   * default: it applies only before the first turn of a Mega Session that has
+   * never recorded a model selection. An explicit user selection always wins,
+   * and a started Session is never re-routed by a later settings change.
+   */
+  applyBossRoleModel(agent) {
+    const selection = this.roleModels.boss
+    if (!selection) return false
+    if (typeof agent?.model?.select !== 'function') return false
+    if (agent.session.header.origin === 'subagent') return false
+    if (this.modeBinding(agent.id)?.executionMode !== 'mega') return false
+    if (!this.modeView(agent.id).canChange) return false
+    if (this.hasModelSelection(agent)) return false
+    agent.model.select(selection)
+    this.modelSelectedSessions.add(agent.id)
+    return true
+  }
+
+  hasModelSelection(agent) {
+    if (this.modelSelectedSessions.has(agent.id)) return true
+    const recorded = agent.session.snapshotEvents().some(event => event.type === 'model/selection')
+    if (recorded) this.modelSelectedSessions.add(agent.id)
+    return recorded
   }
 
   async setDefaultBudget(limit, command) {
     const value = normalizeBudgetLimit(limit)
-    return this.budgetCommand(command, 'set_default_budget', async () => {
+    return this.settingsCommand(command, 'set_default_budget', async () => {
       this.defaultTreeBudget = value
       await this.domain.table('settings').put(storageKey('budget'), { defaultBudget: value, updatedAt: Date.now() })
       return this.settingsView()
@@ -490,7 +612,7 @@ export class MegaService extends TypertRemoteService {
   async setTreeBudget(sessionId, limit, command) {
     if (!this.domain.table('trees').get(storageKey(sessionId))) throw new Error('Unknown Boss task tree')
     const value = normalizeBudgetLimit(limit)
-    return this.budgetCommand(command, 'set_tree_budget', async () => {
+    return this.settingsCommand(command, 'set_tree_budget', async () => {
       const record = { sessionId, limit: value, updatedAt: Date.now() }
       await this.domain.table('tree_budgets').put(storageKey(sessionId), record)
       return record
@@ -499,13 +621,13 @@ export class MegaService extends TypertRemoteService {
 
   async clearTreeBudget(sessionId, command) {
     if (!this.domain.table('trees').get(storageKey(sessionId))) throw new Error('Unknown Boss task tree')
-    return this.budgetCommand(command, 'clear_tree_budget', async () => {
+    return this.settingsCommand(command, 'clear_tree_budget', async () => {
       await this.domain.table('tree_budgets').delete(storageKey(sessionId))
       return { sessionId, inherited: true, defaultBudget: this.defaultTreeBudget }
     })
   }
 
-  async budgetCommand(command, type, operation) {
+  async settingsCommand(command, type, operation) {
     const previous = await this.repository.getCommand(command.commandId)
     if (previous) return clone(previous.response)
     const response = await operation()
@@ -555,6 +677,9 @@ export class MegaService extends TypertRemoteService {
       case 'clear_tree_budget':
         value = await this.clearTreeBudget(request.sessionId, command)
         break
+      case 'set_role_model':
+        value = await this.setRoleModel(request.role, request.selection, command)
+        break
       case 'start':
         value = await this.scheduler.start()
         // Recovery remains auditable in task events; clear the one-shot action
@@ -591,6 +716,7 @@ export class MegaService extends TypertRemoteService {
       ...clone(task),
       bossSessionId: task.sessionId,
       executionEntityId: native?.data?.childId ?? null,
+      roleModel: native?.data?.roleModel ?? null,
       nativeActivity: active ? 'running' : task.executionId ? 'published' : 'inactive',
       progress: task.progressReports?.at(-1)?.summary ?? null,
     }
@@ -706,7 +832,7 @@ export class MegaService extends TypertRemoteService {
     void this.scheduler.recordProgress(record.taskId, {
       id: `native:${record.executionId}`,
       summary: 'Native Subagent execution published',
-      data: { kind: 'native_execution', childId: record.childId },
+      data: { kind: 'native_execution', childId: record.childId, ...record.roleModel ? { roleModel: record.roleModel } : {} },
       evidence: [], artifacts: [],
     }, {
       commandId: `native:${record.executionId}:published`, executionId: record.executionId,
@@ -827,6 +953,24 @@ function normalizeBudgetLimit(value) {
   if (value === null || value === undefined || value === '') return null
   if (!Number.isSafeInteger(value) || value <= 0) throw new Error('Budget must be a positive safe integer or null for unlimited')
   return value
+}
+
+function normalizeRoleSelection(value) {
+  if (value === null || value === undefined) return null
+  if (typeof value !== 'object' || Array.isArray(value)) throw new Error('A role model selection must be an object or null')
+  const { provider, model, reasoningEffort } = value
+  if (typeof provider !== 'string' || provider.length === 0 || typeof model !== 'string' || model.length === 0) {
+    throw new Error('A role model selection requires a non-empty provider and model')
+  }
+  if (reasoningEffort !== undefined && (typeof reasoningEffort !== 'string' || reasoningEffort.length === 0)) {
+    throw new Error('A role reasoning effort must be a non-empty string')
+  }
+  return { provider, model, ...reasoningEffort === undefined ? {} : { reasoningEffort } }
+}
+
+function normalizeRoleModels(value) {
+  const roles = value !== null && typeof value === 'object' ? value : {}
+  return Object.fromEntries(ROLE_MODEL_ROLES.map(role => [role, normalizeRoleSelection(roles[role] ?? null)]))
 }
 
 function waitForNativeRetry(delayMs, signal) {
