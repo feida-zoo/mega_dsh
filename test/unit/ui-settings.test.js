@@ -3,78 +3,7 @@ import assert from 'node:assert/strict'
 import { budgetOverrideRequest, parseBudgetInput } from '../../src/ui/model.js'
 import { createSettingsViews } from '../../src/ui/settings.js'
 import { createMegaBoard } from '../../src/ui/board.js'
-
-function reactStub({ snapshot = null, mainTab = 'board' } = {}) {
-  let nextId = 0
-  return {
-    Fragment: 'fragment',
-    createElement(type, props, ...children) {
-      return { type, props: props ?? {}, children: children.flat(Infinity) }
-    },
-    useState(initial) {
-      if (snapshot && initial && typeof initial === 'object' && 'loading' in initial && 'snapshot' in initial) {
-        return [{ loading: false, connected: true, snapshot, error: null }, () => {}]
-      }
-      if (initial === 'board') return [mainTab, () => {}]
-      return [typeof initial === 'function' ? initial() : initial, () => {}]
-    },
-    useEffect() {},
-    useId() {
-      nextId += 1
-      return `test-id-${nextId}`
-    },
-    useRef(initial) {
-      return { current: initial }
-    },
-    useCallback(callback) {
-      return callback
-    },
-    useMemo(factory) {
-      return factory()
-    },
-    useSyncExternalStore(subscribe, getSnapshot) {
-      return getSnapshot()
-    },
-  }
-}
-
-function materialize(node) {
-  if (node === null || node === undefined || typeof node !== 'object') return node
-  if (Array.isArray(node)) return node.map(materialize)
-  if (typeof node.type === 'function') {
-    return materialize(node.type({ ...node.props, children: node.children }))
-  }
-  return { ...node, children: node.children.map(materialize) }
-}
-
-function collect(node, type, matches = []) {
-  if (!node || typeof node !== 'object') return matches
-  if (Array.isArray(node)) {
-    for (const child of node) collect(child, type, matches)
-    return matches
-  }
-  if (node.type === type) matches.push(node)
-  for (const child of node.children ?? []) collect(child, type, matches)
-  return matches
-}
-
-function collectWhere(node, predicate, matches = []) {
-  if (!node || typeof node !== 'object') return matches
-  if (Array.isArray(node)) {
-    for (const child of node) collectWhere(child, predicate, matches)
-    return matches
-  }
-  if (predicate(node)) matches.push(node)
-  for (const child of node.children ?? []) collectWhere(child, predicate, matches)
-  return matches
-}
-
-function text(node) {
-  if (node === null || node === undefined || typeof node === 'boolean') return ''
-  if (typeof node === 'string' || typeof node === 'number') return String(node)
-  if (Array.isArray(node)) return node.map(text).join(' ')
-  return text(node.children)
-}
+import { collect, collectWhere, materialize, reactStub, text } from './helpers/view-harness.js'
 
 const t = key => key
 const formatDate = (value, locale) => `${locale}:${value}`

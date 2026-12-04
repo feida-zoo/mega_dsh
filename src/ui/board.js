@@ -1,5 +1,5 @@
 import { createBoardHooks } from './remote.js'
-import { createTaskViews } from './task-views.js'
+import { createTaskViews, formatNumber } from './task-views.js'
 import { createDetailViews } from './details.js'
 import { createSettingsViews } from './settings.js'
 import { NS } from './locale.js'
@@ -7,6 +7,7 @@ import {
   canAction,
   budgetOverrideRequest,
   filterArchivedTrees,
+  isTerminalTask,
   parseBudgetInput,
   resolveTask,
   resolveTree,
@@ -40,36 +41,39 @@ export function createMegaBoard(React, remote, locale, navigation = null) {
       h('circle', { cx: 15, cy: 17, r: 2.5, fill: 'var(--dsw-alias-bg-base)', stroke: 'currentColor', strokeWidth: 1.8 }))
   }
 
+  /** One compact row: title on the left, live status and actions on the right. */
   function Header({ t, board, action, sessionScoped }) {
     const capabilities = board.snapshot?.capabilities
     const needsRecovery = (board.snapshot?.recovery?.interrupted?.length ?? 0) > 0
-    return h(React.Fragment, null,
-      h('header', { className: 'mega-header' },
-        h('div', { className: 'mega-header-copy' },
-          h('h1', null, t(sessionScoped ? 'sessionTitle' : 'title')),
-          h('p', { className: 'mega-subtitle' }, t(sessionScoped ? 'sessionSubtitle' : 'subtitle'))),
-        h('div', { className: 'mega-header-actions' },
-          h('button', { type: 'button', className: 'mega-button', onClick: board.reload }, t('refresh')),
-          needsRecovery ? h('button', {
-            type: 'button',
-            className: 'mega-button',
-            'data-variant': 'primary',
-            disabled: Boolean(action.pending),
-            onClick: () => void action.run(taskActionRequest({
-              type: 'start',
-              commandId: globalThis.crypto.randomUUID(),
-            })),
-          }, action.pending === 'start' ? t('actionPending') : t('resumeScheduler')) : null)),
-      h('div', { className: 'mega-connection' },
-        h('span', { className: 'mega-connection-group' },
+    const capabilityText = capabilities
+      ? `${t('dynamicOrganization')}: ${capabilities.dynamicOrganization ? t('available') : t('unavailable')} · ${t('nativeSubagents')}: ${capabilities.nativeSubagents ? t('available') : t('unavailable')}`
+      : t('capabilities')
+    return h('header', { className: 'mega-header' },
+      h('div', { className: 'mega-header-copy' },
+        h('h1', null, t(sessionScoped ? 'sessionTitle' : 'title')),
+        h('p', { className: 'mega-subtitle' }, t(sessionScoped ? 'sessionSubtitle' : 'subtitle'))),
+      h('div', { className: 'mega-header-actions' },
+        h('span', { className: 'mega-connection', title: capabilityText },
           h('span', { className: 'mega-live-dot', 'data-connected': board.connected ? 'true' : 'false', 'aria-hidden': true }),
-          h('span', { role: 'status' }, board.connected ? t('connected') : board.loading ? t('connecting') : t('disconnected'))),
-        h('span', null, `${t('revision')}: ${board.snapshot?.revision ?? '—'}`),
-        capabilities
-          ? h('span', { className: 'mega-capabilities', 'aria-label': t('capabilities') },
-              h('span', null, `${t('dynamicOrganization')}: ${capabilities.dynamicOrganization ? t('available') : t('unavailable')}`),
-              h('span', null, `${t('nativeSubagents')}: ${capabilities.nativeSubagents ? t('available') : t('unavailable')}`))
-          : null))
+          h('span', { role: 'status' }, board.connected ? t('connected') : board.loading ? t('connecting') : t('disconnected')),
+          h('span', null, `${t('revision')} ${board.snapshot?.revision ?? '—'}`)),
+        needsRecovery ? h('button', {
+          type: 'button',
+          className: 'mega-button',
+          'data-variant': 'primary',
+          'data-small': 'true',
+          disabled: Boolean(action.pending),
+          onClick: () => void action.run(taskActionRequest({
+            type: 'start',
+            commandId: globalThis.crypto.randomUUID(),
+          })),
+        }, action.pending === 'start' ? t('actionPending') : t('resumeScheduler')) : null,
+        h('button', {
+          type: 'button',
+          className: 'mega-button',
+          'data-small': 'true',
+          onClick: board.reload,
+        }, t('refresh'))))
   }
 
   function TreeList({ snapshot, tree, onSelect, t }) {
@@ -91,6 +95,91 @@ export function createMegaBoard(React, remote, locale, navigation = null) {
           h('span', null, `${t('taskCount')} ${candidate.tasks.length}`),
           h('span', null, `${t('failedCount')} ${candidate.failed}`),
           h('span', null, `${t('blockedCount')} ${candidate.blocked}`))))))
+  }
+
+  /**
+   * The selected tree at a glance: what it is, how it is doing, and the only
+   * actions that currently apply. A finished tree shows no dead buttons.
+   */
+  function TreePanel({
+    tree, root, summary, t, locale, sessionScoped, action, navigation,
+    adminOpen, onToggleAdmin, onShowDelivery, onExecuteTree, canAddAdmin,
+  }) {
+    const terminal = isTerminalTask(root)
+    const unit = root?.budget?.unit ?? 'tokens'
+    const pending = Boolean(action.pending)
+    const stats = [
+      { label: t('taskCount'), value: formatNumber(summary.total, locale) },
+      { label: t('failedCount'), value: formatNumber(summary.failed, locale), tone: summary.failed > 0 ? 'error' : null },
+      { label: t('blockedCount'), value: formatNumber(summary.blocked, locale), tone: summary.blocked > 0 ? 'warn' : null },
+      { label: t('used'), value: formatNumber(summary.used, locale), unit },
+      ...summary.reserved > 0
+        ? [{ label: t('reserved'), value: formatNumber(summary.reserved, locale), unit }]
+        : [],
+      {
+        label: t('limit'),
+        value: summary.limit === null ? t('unlimited') : formatNumber(summary.limit, locale),
+        unit: summary.limit === null ? null : unit,
+      },
+      { label: t('budgetSource'), value: summary.budgetSource === 'override' ? t('sourceOverride') : t('sourceDefault') },
+    ]
+    return h('section', { className: 'mega-panel mega-tree-card', 'aria-labelledby': 'mega-selected-tree-title' },
+      h('div', { className: 'mega-tree-head' },
+        h('div', { className: 'mega-tree-head-copy' },
+          h('h2', { id: 'mega-selected-tree-title', className: 'mega-tree-title', title: tree.title }, tree.title),
+          h('div', { className: 'mega-tree-meta' },
+            sessionScoped ? null : h('span', null, `${t('bossSession')} `, h('code', null, tree.bossSessionId)),
+            h('span', null, `${t('created')} ${formatDate(tree.createdAt, locale)}`),
+            h('span', null, `${t('updated')} ${formatDate(tree.updatedAt, locale)}`))),
+        h(StatusBadge, { task: root, t })),
+      h('dl', { className: 'mega-stat-strip' }, stats.map(stat => h('div', {
+        className: 'mega-stat',
+        'data-tone': stat.tone ?? 'default',
+        key: stat.label,
+      },
+        h('dt', { className: 'mega-stat-label' }, stat.label),
+        h('dd', { className: 'mega-stat-value' },
+          stat.value,
+          stat.unit ? h('span', { className: 'mega-stat-unit' }, stat.unit) : null)))),
+      h('div', { className: 'mega-tree-actions' },
+        h('div', { className: 'mega-tree-actions-group' },
+          canAction(root, 'pause')
+            ? h('button', { type: 'button', className: 'mega-button', disabled: pending, onClick: () => onExecuteTree('pause') }, t('pauseTree'))
+            : null,
+          canAction(root, 'resume')
+            ? h('button', { type: 'button', className: 'mega-button', disabled: pending, onClick: () => onExecuteTree('resume') }, t('resumeTree'))
+            : null,
+          canAction(root, 'cancel')
+            ? h('button', {
+                type: 'button', className: 'mega-button', 'data-variant': 'danger',
+                disabled: pending, onClick: () => onExecuteTree('cancel'),
+              }, t('cancelTree'))
+            : null,
+          terminal ? h('span', { className: 'mega-tree-ended' }, t('treeEnded')) : null),
+        h('div', { className: 'mega-tree-actions-group' },
+          !sessionScoped && navigation
+            ? h('button', {
+                type: 'button', className: 'mega-button mega-icon-button',
+                title: t('openConversation'), 'aria-label': t('openConversation'),
+                onClick: () => {
+                  const target = bossSessionTarget(tree)
+                  if (target) navigation.openSession(target)
+                },
+              }, '↗')
+            : null,
+          h('button', { type: 'button', className: 'mega-button', onClick: onShowDelivery }, t('finalDelivery')),
+          terminal
+            ? null
+            : h('button', {
+                type: 'button',
+                className: 'mega-button',
+                'data-active': adminOpen ? 'true' : 'false',
+                disabled: !canAddAdmin || pending,
+                onClick: onToggleAdmin,
+              }, t('addAdmin')))),
+      adminOpen && !terminal
+        ? h(AdminForm, { key: tree.id, tree, t, run: action.run, pending: action.pending, onClose: () => onToggleAdmin(false) })
+        : null)
   }
 
   function MegaBoard({ sessionId, useWorkspaces } = {}) {
@@ -126,6 +215,7 @@ export function createMegaBoard(React, remote, locale, navigation = null) {
     const summary = summarizeTree(tree)
     const recovery = board.snapshot?.recovery
     const showSettings = !sessionScoped && mainTab === 'settings'
+    const activeLocale = localeSnapshot.active
 
     const selectMainTab = tab => {
       setMainTab(tab)
@@ -173,6 +263,10 @@ export function createMegaBoard(React, remote, locale, navigation = null) {
         task: root,
         recursive: true,
       }))
+    }
+    const toggleAdmin = value => {
+      setAdminOpen(typeof value === 'boolean' ? value : current => !current)
+      setDetailTab('task')
     }
 
     return h('main', {
@@ -247,81 +341,35 @@ export function createMegaBoard(React, remote, locale, navigation = null) {
               ? t(sessionBinding?.executionMode === 'mega' ? 'sessionPendingBody' : 'sessionNoMegaBody')
               : t('noBossesBody')))
         : h(React.Fragment, null,
-            h(TreeList, { snapshot: visibleSnapshot, tree, onSelect: selectTree, t }),
-            h('section', { className: 'mega-panel', 'aria-labelledby': 'mega-selected-tree-title' },
-              h('div', { className: 'mega-panel-heading' },
-                h('div', null,
-                  h('h2', { id: 'mega-selected-tree-title' }, tree.title),
-                  h('div', { className: 'mega-tree-meta' },
-                    h('span', null, `${t('rootTask')}: ${tree.rootTaskId}`),
-                    h('span', null, `${t('bossSession')}: ${tree.bossSessionId}`))),
-                h('div', { className: 'mega-panel-tools' },
-                  h(StatusBadge, { task: root, t }),
-                  !sessionScoped && navigation
-                    ? h('button', {
-                      type: 'button', className: 'mega-button mega-icon-button',
-                      title: t('openConversation'), 'aria-label': t('openConversation'),
-                      onClick: () => {
-                        const target = bossSessionTarget(tree)
-                        if (target) navigation.openSession(target)
-                      },
-                    }, '↗')
-                    : null,
-                  h('button', { type: 'button', className: 'mega-button', onClick: showDelivery }, t('finalDelivery')),
-                  h('button', {
-                    type: 'button',
-                    className: 'mega-button',
-                    'data-active': adminOpen ? 'true' : 'false',
-                    disabled: !board.snapshot.capabilities.dynamicOrganization || Boolean(action.pending),
-                    onClick: () => { setAdminOpen(value => !value); setDetailTab('task') },
-                  }, t('addAdmin')))),
-              h('div', { className: 'mega-summary-grid' },
-                [
-                  [t('taskCount'), summary.total],
-                  [t('failedCount'), summary.failed],
-                  [t('blockedCount'), summary.blocked],
-                  [t('used'), `${summary.used} ${root?.budget?.unit ?? 'tokens'}`],
-                  [t('reserved'), summary.reserved],
-                  [t('limit'), summary.limit ?? t('unlimited')],
-                  [t('budgetSource'), summary.budgetSource === 'override' ? t('sourceOverride') : t('sourceDefault')],
-                ].map(([label, value]) => h('div', { className: 'mega-summary-item', key: label },
-                  h('div', { className: 'mega-summary-label' }, label),
-                  h('div', { className: 'mega-summary-value' }, value)))),
-              h('div', { className: 'mega-tree-meta' },
-                h('span', null, `${t('created')}: ${formatDate(tree.createdAt, localeSnapshot.active)}`),
-                h('span', null, `${t('updated')}: ${formatDate(tree.updatedAt, localeSnapshot.active)}`)),
-              h('div', { className: 'mega-panel-tools', style: { marginTop: 12 } },
-                h('button', {
-                  type: 'button', className: 'mega-button',
-                  disabled: Boolean(action.pending) || !canAction(root, 'pause'),
-                  onClick: () => executeTree('pause'),
-                }, t('pauseTree')),
-                h('button', {
-                  type: 'button', className: 'mega-button',
-                  disabled: Boolean(action.pending) || !canAction(root, 'resume'),
-                  onClick: () => executeTree('resume'),
-                }, t('resumeTree')),
-                h('button', {
-                  type: 'button', className: 'mega-button', 'data-variant': 'danger',
-                  disabled: Boolean(action.pending) || !canAction(root, 'cancel'),
-                  onClick: () => executeTree('cancel'),
-                }, t('cancelTree'))),
-              adminOpen
-                ? h(AdminForm, { key: tree.id, tree, t, run: action.run, pending: action.pending, onClose: () => setAdminOpen(false) })
-                : null),
+            sessionScoped ? null : h(TreeList, { snapshot: visibleSnapshot, tree, onSelect: selectTree, t }),
+            h(TreePanel, {
+              tree,
+              root,
+              summary,
+              t,
+              locale: activeLocale,
+              sessionScoped,
+              action,
+              navigation,
+              adminOpen,
+              onToggleAdmin: toggleAdmin,
+              onShowDelivery: showDelivery,
+              onExecuteTree: executeTree,
+              canAddAdmin: Boolean(board.snapshot.capabilities.dynamicOrganization),
+            }),
             summary.failed > 0 || summary.blocked > 0
               ? h('div', { className: 'mega-alert', 'data-tone': summary.failed > 0 ? 'error' : 'warning', role: 'alert' },
                   h('p', { className: 'mega-alert-title' }, t('treeFailures')),
                   h('p', { className: 'mega-alert-body' }, t('treeFailuresBody')))
               : null,
-            h(BudgetAlerts, { tree, t }),
+            h(BudgetAlerts, { tree, t, locale: activeLocale }),
             h(OrganizationTree, {
               tree,
               selectedTaskId: task?.id,
               onSelect: id => selectTask(id, true),
               t,
             }),
-            h(Kanban, { tree, selectedTaskId: task?.id, onSelect: selectTask, t }),
+            h(Kanban, { tree, selectedTaskId: task?.id, onSelect: selectTask, t, locale: activeLocale }),
             h('section', { className: 'mega-panel', ref: detailRef, 'aria-label': t('taskDetails') },
               h('div', { className: 'mega-panel-heading' },
                 h('div', { className: 'mega-panel-tools', role: 'tablist', 'aria-label': t('taskDetails') },
@@ -343,9 +391,9 @@ export function createMegaBoard(React, remote, locale, navigation = null) {
                 id: 'mega-detail-content', role: 'tabpanel',
                 'aria-labelledby': detailTab === 'delivery' ? 'mega-delivery-tab' : 'mega-task-tab',
               }, detailTab === 'delivery'
-                ? h(FinalDelivery, { tree, t, locale: localeSnapshot.active })
+                ? h(FinalDelivery, { tree, t, locale: activeLocale })
                 : task
-                  ? h(TaskDetails, { task, tree, t, locale: localeSnapshot.active, run: action.run, pending: action.pending })
+                  ? h(TaskDetails, { task, tree, t, locale: activeLocale, run: action.run, pending: action.pending })
                   : h('div', { className: 'mega-empty' }, h('h2', null, t('noTask')), h('p', null, t('noTaskBody'))))))) : null,
       showSettings
         ? h('div', {
@@ -359,7 +407,7 @@ export function createMegaBoard(React, remote, locale, navigation = null) {
             pending: action.pending,
             createCommandId: () => globalThis.crypto.randomUUID(),
             formatDate,
-            locale: localeSnapshot.active,
+            locale: activeLocale,
           }))
         : null)
   }

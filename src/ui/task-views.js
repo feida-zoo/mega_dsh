@@ -1,4 +1,5 @@
 import {
+  STATUS_TONES,
   TASK_STATUSES,
   actionableBlockedReasons,
   briefText,
@@ -12,6 +13,7 @@ import {
   organizationTree,
   progressBrief,
   safeHttpUrl,
+  statusTone,
   stringifyValue,
   taskBudget,
 } from './model.js'
@@ -21,6 +23,16 @@ const CARD_PROGRESS_LIMIT = 120
 const ORG_PROGRESS_LIMIT = 100
 const DETAIL_TEXT_LIMIT = 160
 const TOOLTIP_LIMIT = 500
+
+/** Group-separated digits for every token amount; a non-number stays a dash. */
+export function formatNumber(value, locale) {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return '—'
+  try {
+    return new Intl.NumberFormat(locale).format(value)
+  } catch {
+    return String(value)
+  }
+}
 
 export function createTaskViews(React) {
   const h = React.createElement
@@ -38,8 +50,11 @@ export function createTaskViews(React) {
 
   function StatusBadge({ status, task, t }) {
     const presentation = task ? displayStatus(task) : status
-    const tone = ['waitingChildren', 'awaitingFinalize', 'paused'].includes(presentation) ? 'pending' : presentation
-    return h('span', { className: 'mega-status', 'data-status': tone }, t(`status.${presentation}`))
+    return h('span', { className: 'mega-status', 'data-status': statusTone(presentation) }, t(`status.${presentation}`))
+  }
+
+  function StatusDot({ tone }) {
+    return h('span', { className: 'mega-status-dot', 'data-tone': tone, 'aria-hidden': true })
   }
 
   function ValuePre({ value }) {
@@ -59,26 +74,28 @@ export function createTaskViews(React) {
       h('p', { className: 'mega-longtext-body' }, text))
   }
 
-  function BudgetLine({ task, t, compact = false }) {
+  function BudgetLine({ task, t, locale, compact = false }) {
     const budget = taskBudget(task)
     const alert = ['warning', 'exhausted', 'exceeded'].includes(budget.state)
-    const amount = `${budget.used} / ${budget.limit === null ? t('unlimited') : budget.limit} ${budget.unit}`
-    return h('div', { className: compact ? 'mega-task-meta' : null },
-      h('span', null, `${t('budget')}: ${amount}`),
+    const limit = budget.limit === null ? t('unlimited') : formatNumber(budget.limit, locale)
+    const amount = `${formatNumber(budget.used, locale)} / ${limit}`
+    return h('div', { className: compact ? 'mega-task-budget' : 'mega-budget', 'data-alert': alert ? 'true' : 'false' },
+      h('span', { className: 'mega-budget-amount' }, `${t('budget')} ${amount}`),
+      h('span', { className: 'mega-budget-unit' }, budget.unit),
       !compact && budget.limit !== null
         ? h('progress', {
             className: 'mega-meter',
             'data-alert': alert ? 'true' : 'false',
             max: Math.max(1, budget.limit),
             value: Math.min(budget.used, Math.max(1, budget.limit)),
-            'aria-label': `${t('budget')}: ${amount}`,
+            'aria-label': `${t('budget')}: ${amount} ${budget.unit}`,
           })
         : null,
       !compact
         ? h('div', { className: 'mega-tree-meta' },
-            h('span', null, `${t('reserved')}: ${budget.reserved} ${budget.unit}`),
-            h('span', null, `${t('reserve')}: ${budget.reserve} ${budget.unit}`),
-            h('span', null, `${t('limit')}: ${budget.limit ?? t('unlimited')}`))
+            h('span', null, `${t('reserved')} ${formatNumber(budget.reserved, locale)} ${budget.unit}`),
+            h('span', null, `${t('reserve')} ${formatNumber(budget.reserve, locale)} ${budget.unit}`),
+            h('span', null, `${t('limit')} ${limit}`))
         : null,
       alert
         ? h('span', { className: 'mega-flag', 'data-tone': 'error' },
@@ -99,7 +116,7 @@ export function createTaskViews(React) {
       }, `${id}${dependency ? ` · ${t(`status.${dependency.status}`)}` : ' · ?'}`)))
   }
 
-  function TaskCard({ task, tasks, selected, onSelect, t }) {
+  function TaskCard({ task, tasks, selected, onSelect, t, locale }) {
     const budget = taskBudget(task)
     const budgetAlert = ['warning', 'exhausted', 'exceeded'].includes(budget.state)
     const blockedReasons = actionableBlockedReasons(task)
@@ -113,21 +130,20 @@ export function createTaskViews(React) {
         'aria-label': `${task.objective} — ${t(`status.${task.status}`)}`,
       },
         h('span', { className: 'mega-task-topline' },
-          h('span', { className: 'mega-role' }, t(`role.${task.role}`)),
+          h('span', { className: 'mega-role-badge', 'data-role': task.role }, t(`role.${task.role}`)),
           h(StatusBadge, { task, t })),
         h('span', { className: 'mega-task-title' }, task.objective)),
-      h('div', { className: 'mega-task-meta' },
-        h('span', null, `${t('assignee')}: ${task.assigneeId ?? t('unassigned')}`),
-        h('span', null, `${t('attempts')}: ${task.attempt}/${task.retry?.maxAttempts ?? '—'}`),
-        h('span', { title: task.executionEntityId ?? undefined },
-          `${t(`activity.${task.nativeActivity}`)}${task.executionEntityId ? ` · ${task.executionEntityId}` : ''}`)),
-      h(BudgetLine, { task, t, compact: true }),
       progress
         ? h('p', {
             className: 'mega-task-progress',
             title: `${t('progress')}: ${progressBrief(task, TOOLTIP_LIMIT)}`,
           }, progress)
         : null,
+      h('div', { className: 'mega-task-meta' },
+        h('span', { title: task.assigneeId ?? undefined }, task.assigneeId ?? t('unassigned')),
+        h('span', null, `${t('attempts')} ${task.attempt}/${task.retry?.maxAttempts ?? '—'}`),
+        h('span', { title: task.executionEntityId ?? undefined }, t(`activity.${task.nativeActivity}`))),
+      h(BudgetLine, { task, t, locale, compact: true }),
       h(DependencyChips, { task, tasks, t }),
       blockedReasons.length || task.error || budgetAlert
         ? h('div', { className: 'mega-task-flags' },
@@ -137,30 +153,51 @@ export function createTaskViews(React) {
         : null)
   }
 
-  function Kanban({ tree, selectedTaskId, onSelect, t }) {
+  /** All seven statuses with their counts, so empty columns cost no space. */
+  function StatusStrip({ groups, t }) {
+    return h('div', { className: 'mega-status-strip', role: 'list', 'aria-label': t('statusOverview') },
+      TASK_STATUSES.map(status => h('span', {
+        className: 'mega-status-chip',
+        'data-empty': groups[status].length === 0 ? 'true' : 'false',
+        role: 'listitem',
+        key: status,
+      },
+        h(StatusDot, { tone: STATUS_TONES[status] }),
+        h('span', null, t(`status.${status}`)),
+        h('span', { className: 'mega-status-chip-count' }, groups[status].length))))
+  }
+
+  /**
+   * The status strip keeps the seven-status overview in one line, while only
+   * non-empty statuses render a labelled group of cards below it.
+   */
+  function Kanban({ tree, selectedTaskId, onSelect, t, locale }) {
     const groups = groupTasksByStatus(tree.tasks)
+    const active = TASK_STATUSES.filter(status => groups[status].length > 0)
     return h('section', { className: 'mega-panel', 'aria-labelledby': 'mega-kanban-title' },
       h('div', { className: 'mega-panel-heading' },
-        h('h2', { id: 'mega-kanban-title' }, t('kanban'))),
-      h('div', { className: 'mega-kanban' },
-        TASK_STATUSES.map(status => h('section', {
-          className: 'mega-column',
-          key: status,
-          'aria-labelledby': `mega-column-${status}`,
-        },
-          h('div', { className: 'mega-column-heading' },
-            h('h3', { id: `mega-column-${status}` }, t(`status.${status}`)),
-            h('span', { className: 'mega-column-count' }, groups[status].length)),
-          groups[status].length
-            ? h('div', { className: 'mega-card-list' }, groups[status].map(task => h(TaskCard, {
-                key: task.id,
-                task,
-                tasks: tree.tasks,
-                selected: task.id === selectedTaskId,
-                onSelect,
-                t,
-              })))
-            : h('p', { className: 'mega-column-empty' }, t('emptyColumn'))))))
+        h('h2', { id: 'mega-kanban-title' }, t('kanban')),
+        h(StatusStrip, { groups, t })),
+      active.length
+        ? h('div', { className: 'mega-board-groups' }, active.map(status => h('section', {
+            className: 'mega-group',
+            key: status,
+            'aria-labelledby': `mega-column-${status}`,
+          },
+            h('div', { className: 'mega-group-heading' },
+              h(StatusDot, { tone: STATUS_TONES[status] }),
+              h('h3', { id: `mega-column-${status}` }, t(`status.${status}`)),
+              h('span', { className: 'mega-column-count' }, groups[status].length)),
+            h('div', { className: 'mega-card-list' }, groups[status].map(task => h(TaskCard, {
+              key: task.id,
+              task,
+              tasks: tree.tasks,
+              selected: task.id === selectedTaskId,
+              onSelect,
+              t,
+              locale,
+            }))))))
+        : h('p', { className: 'mega-column-empty' }, t('emptyColumn')))
   }
 
   function OrgGuides({ depth, guides, last }) {
@@ -308,12 +345,16 @@ export function createTaskViews(React) {
     }))
   }
 
-  function BudgetAlerts({ tree, t }) {
+  function BudgetAlerts({ tree, t, locale }) {
     const tasks = budgetAlertTasks(tree.tasks)
     if (!tasks.length) return null
     return h('div', { className: 'mega-alert', role: 'alert' },
       h('p', { className: 'mega-alert-title' }, t('treeBudgetWarning')),
-      h('p', { className: 'mega-alert-body' }, tasks.map(task => `${task.id}: ${taskBudget(task).used}/${taskBudget(task).limit ?? t('unlimited')}`).join('\n')))
+      h('p', { className: 'mega-alert-body' }, tasks.map(task => {
+        const budget = taskBudget(task)
+        const limit = budget.limit === null ? t('unlimited') : formatNumber(budget.limit, locale)
+        return `${task.id}: ${formatNumber(budget.used, locale)} / ${limit}`
+      }).join('\n')))
   }
 
   return {
@@ -325,6 +366,8 @@ export function createTaskViews(React) {
     LongText,
     OrganizationTree,
     StatusBadge,
+    StatusDot,
+    StatusStrip,
     TaskCard,
     ValuePre,
     formatDate,

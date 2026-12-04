@@ -8,6 +8,7 @@ import {
   rootTask,
   taskActionRequest,
 } from './model.js'
+import { formatNumber } from './task-views.js'
 
 export function createDetailViews(React, views) {
   const h = React.createElement
@@ -21,10 +22,21 @@ export function createDetailViews(React, views) {
     formatDate,
   } = views
 
-  function DetailSection({ title, wide = false, children }) {
-    return h('section', { className: 'mega-detail-section', 'data-wide': wide ? 'true' : 'false' },
+  function DetailSection({ title, children }) {
+    return h('section', { className: 'mega-detail-section' },
       h('h3', null, title),
       children)
+  }
+
+  /** Low-frequency diagnostics stay in the DOM but start collapsed. */
+  function Collapsible({ title, count = null, nested = false, children }) {
+    return h('details', {
+      className: nested ? 'mega-collapsible' : 'mega-detail-section mega-collapsible',
+    },
+      h('summary', { className: 'mega-collapsible-summary' },
+        h('h3', null, title),
+        count === null ? null : h('span', { className: 'mega-column-count' }, count)),
+      h('div', { className: 'mega-collapsible-body' }, children))
   }
 
   function DefinitionList({ items }) {
@@ -55,7 +67,7 @@ export function createDetailViews(React, views) {
       }))
     }
     const retryLeft = (task.retry?.maxAttempts ?? 0) - task.attempt
-    return h(DetailSection, { title: t('actions'), wide: true },
+    return h(DetailSection, { title: t('actions') },
       h('div', { className: 'mega-form-row' },
         h('label', { htmlFor: reasonId }, t('reason')),
         h('input', {
@@ -218,7 +230,7 @@ export function createDetailViews(React, views) {
           [t('executionId'), h('code', null, execution.executionId)],
           [t('assignee'), execution.assigneeId ?? t('unassigned')],
           [t('finishedAt'), formatDate(execution.endedAt, locale)],
-          [t('used'), execution.usage?.amount ?? 0],
+          [t('used'), formatNumber(execution.usage?.amount ?? 0, locale)],
         ],
       }),
       execution.error ? h(ValuePre, { value: execution.error }) : null)))
@@ -247,79 +259,84 @@ export function createDetailViews(React, views) {
       h('div', { className: 'mega-detail-header' },
         h('div', { className: 'mega-detail-title' },
           h('h2', null, task.objective),
-          h('p', { className: 'mega-detail-id' }, `${t(`role.${task.role}`)} · ${task.id}`)),
+          h('p', { className: 'mega-detail-id' },
+            h('span', { className: 'mega-role-badge', 'data-role': task.role }, t(`role.${task.role}`)),
+            h('code', null, task.id))),
         h(StatusBadge, { task, t })),
-      h('div', { className: 'mega-detail-grid' },
-        h(DetailSection, { title: t('objective'), wide: true },
-          h('p', { className: 'mega-value' }, task.objective)),
-        h(DetailSection, { title: t('input'), wide: true }, h(ValuePre, { value: task.input })),
-        h(DetailSection, { title: t('completionCriteria'), wide: true },
-          task.completionCriteria?.length
-            ? h('ul', { className: 'mega-list' }, task.completionCriteria.map((criterion, index) => h('li', { key: index }, criterion)))
-            : h('p', { className: 'mega-value' }, t('noCompletionCriteria'))),
-        h(TaskActions, { task, t, run, pending }),
-        h(DetailSection, { title: t('taskDetails') },
-          h(DefinitionList, {
-            items: [
-              [t('taskId'), h('code', null, task.id)],
-              [t('sessionId'), h('code', null, task.sessionId)],
-              [t('bossSession'), h('code', null, task.bossSessionId)],
-              [t('revision'), task.revision],
-              [t('depth'), task.depth],
-              [t('parentTask'), h('code', null, task.parentId)],
-              [t('childTasks'), task.childIds?.join(', ')],
-              [t('assignee'), task.assigneeId ?? t('unassigned')],
-              [t('priority'), task.priority],
-              [t('paused'), task.paused ? t('yes') : t('no')],
-              [t('attempts'), `${task.attempt} / ${task.retry?.maxAttempts ?? '—'}`],
-              [t('retryBackoff'), task.retry ? `${task.retry.backoffMs} ${t('milliseconds')} × ${task.retry.backoffMultiplier} · max ${task.retry.maxBackoffMs} ${t('milliseconds')}` : '—'],
-              [t('progress'), task.progress ? h(LongText, { value: task.progress, t }) : t('noProgress')],
-              [t('nativeActivity'), t(`activity.${task.nativeActivity}`)],
-              [t('executionEntity'), h('code', null, task.executionEntityId)],
-              [t('executionId'), h('code', null, task.executionId)],
-            ],
-          })),
-        h(DetailSection, { title: t('executionTimeline') },
-          h(DefinitionList, {
-            items: [
-              [t('created'), formatDate(task.createdAt, locale)],
-              [t('updated'), formatDate(task.updatedAt, locale)],
-              [t('availableAt'), formatDate(task.availableAt, locale)],
-              [t('startedAt'), formatDate(task.startedAt, locale)],
-              [t('finishedAt'), formatDate(task.finishedAt, locale)],
-              [t('timeout'), task.timeoutMs === null ? t('unlimitedTimeout') : `${task.timeoutMs} ${t('milliseconds')}`],
-            ],
-          })),
-        h(DetailSection, { title: t('dependsOn'), wide: true },
-          h(DependencyChips, { task, tasks: tree.tasks, t })),
-        h(DetailSection, { title: t('budget'), wide: true }, h(BudgetLine, { task, t })),
-        blockedReasons.length
-          ? h(DetailSection, { title: t('blockedReasons'), wide: true }, h(ValuePre, { value: blockedReasons }))
-          : null,
-        task.error
-          ? h(DetailSection, { title: t('error'), wide: true }, h(ValuePre, { value: task.error }))
-          : null,
-        h(DetailSection, { title: t('result'), wide: true },
-          result
-            ? h(React.Fragment, null,
-                h(DefinitionList, {
-                  items: [
-                    [t('summary'), result.summary ? h(LongText, { value: result.summary, t }) : t('emptyValue')],
-                    [t('completedAt'), formatDate(result.completedAt, locale)],
-                    [t('used'), result.usage?.amount],
-                  ],
-                }),
-                h('h4', null, t('resultData')),
-                h(ValuePre, { value: result.data }),
-                result.metadata && Object.keys(result.metadata).length
-                  ? h(React.Fragment, null, h('h4', null, t('metadata')), h(ValuePre, { value: result.metadata }))
-                  : null)
-            : h('p', { className: 'mega-value' }, t('emptyValue'))),
-        h(DetailSection, { title: t('artifacts'), wide: true }, h(ArtifactList, { artifacts: task.artifacts, t })),
-        h(DetailSection, { title: t('progressReports'), wide: true }, h(ProgressReports, { task, t, locale })),
-        h(DetailSection, { title: t('executionTimeline'), wide: true }, h(Executions, { task, t, locale })),
-        h(DetailSection, { title: t('events'), wide: true }, h(Events, { task, t, locale })),
-        h(DetailSection, { title: t('metadata'), wide: true }, h(ValuePre, { value: task.metadata }))))
+      h('div', { className: 'mega-detail-columns' },
+        h('div', { className: 'mega-detail-col' },
+          h(DetailSection, { title: t('completionCriteria') },
+            task.completionCriteria?.length
+              ? h('ul', { className: 'mega-list' }, task.completionCriteria.map((criterion, index) => h('li', { key: index }, criterion)))
+              : h('p', { className: 'mega-value' }, t('noCompletionCriteria'))),
+          h(DetailSection, { title: t('result') },
+            result
+              ? h(React.Fragment, null,
+                  h(DefinitionList, {
+                    items: [
+                      [t('summary'), result.summary ? h(LongText, { value: result.summary, t }) : t('emptyValue')],
+                      [t('completedAt'), formatDate(result.completedAt, locale)],
+                      [t('used'), formatNumber(result.usage?.amount, locale)],
+                    ],
+                  }),
+                  h(Collapsible, { title: t('resultData'), nested: true }, h(ValuePre, { value: result.data })),
+                  result.metadata && Object.keys(result.metadata).length
+                    ? h(Collapsible, { title: t('metadata'), nested: true }, h(ValuePre, { value: result.metadata }))
+                    : null)
+              : h('p', { className: 'mega-value' }, t('emptyValue'))),
+          task.error
+            ? h(DetailSection, { title: t('error') }, h(ValuePre, { value: task.error }))
+            : null,
+          blockedReasons.length
+            ? h(DetailSection, { title: t('blockedReasons') }, h(ValuePre, { value: blockedReasons }))
+            : null,
+          h(DetailSection, { title: t('progressReports') }, h(ProgressReports, { task, t, locale })),
+          h(DetailSection, { title: t('artifacts') }, h(ArtifactList, { artifacts: task.artifacts, t }))),
+        h('div', { className: 'mega-detail-col' },
+          h(TaskActions, { task, t, run, pending }),
+          h(DetailSection, { title: t('budget') }, h(BudgetLine, { task, t, locale })),
+          task.dependsOn?.length
+            ? h(DetailSection, { title: t('dependsOn') },
+                h(DependencyChips, { task, tasks: tree.tasks, t }))
+            : null,
+          h(Collapsible, { title: t('taskDetails') },
+            h(DefinitionList, {
+              items: [
+                [t('taskId'), h('code', null, task.id)],
+                [t('sessionId'), h('code', null, task.sessionId)],
+                [t('bossSession'), h('code', null, task.bossSessionId)],
+                [t('revision'), task.revision],
+                [t('depth'), task.depth],
+                [t('parentTask'), h('code', null, task.parentId)],
+                [t('childTasks'), task.childIds?.join(', ')],
+                [t('assignee'), task.assigneeId ?? t('unassigned')],
+                [t('priority'), task.priority],
+                [t('paused'), task.paused ? t('yes') : t('no')],
+                [t('attempts'), `${task.attempt} / ${task.retry?.maxAttempts ?? '—'}`],
+                [t('retryBackoff'), task.retry ? `${task.retry.backoffMs} ${t('milliseconds')} × ${task.retry.backoffMultiplier} · max ${task.retry.maxBackoffMs} ${t('milliseconds')}` : '—'],
+                [t('progress'), task.progress ? h(LongText, { value: task.progress, t }) : t('noProgress')],
+                [t('nativeActivity'), t(`activity.${task.nativeActivity}`)],
+                [t('executionEntity'), h('code', null, task.executionEntityId)],
+                [t('executionId'), h('code', null, task.executionId)],
+              ],
+            })),
+          h(Collapsible, { title: t('input') }, h(ValuePre, { value: task.input })),
+          h(Collapsible, { title: t('timeline') },
+            h(DefinitionList, {
+              items: [
+                [t('created'), formatDate(task.createdAt, locale)],
+                [t('updated'), formatDate(task.updatedAt, locale)],
+                [t('availableAt'), formatDate(task.availableAt, locale)],
+                [t('startedAt'), formatDate(task.startedAt, locale)],
+                [t('finishedAt'), formatDate(task.finishedAt, locale)],
+                [t('timeout'), task.timeoutMs === null ? t('unlimitedTimeout') : `${task.timeoutMs} ${t('milliseconds')}`],
+              ],
+            })),
+          h(Collapsible, { title: t('executions'), count: task.executions?.length ?? 0 },
+            h(Executions, { task, t, locale })),
+          h(Collapsible, { title: t('events'), count: task.events?.length ?? 0 },
+            h(Events, { task, t, locale })),
+          h(Collapsible, { title: t('metadata') }, h(ValuePre, { value: task.metadata })))))
   }
 
   function FinalDelivery({ tree, t, locale }) {
@@ -333,22 +350,22 @@ export function createDetailViews(React, views) {
           h('p', { className: 'mega-detail-id' }, tree.title)),
         h(StatusBadge, { task: root, t })),
       h('p', { className: 'mega-form-help' }, t('deliveryIntro')),
-      h('div', { className: 'mega-detail-grid' },
-        h(DetailSection, { title: t('result'), wide: true },
-          result
-            ? h(React.Fragment, null,
-                h(DefinitionList, {
-                  items: [
-                    [t('summary'), result.summary ? h(LongText, { value: result.summary, t }) : t('emptyValue')],
-                    [t('completedAt'), formatDate(result.completedAt, locale)],
-                    [t('used'), result.usage?.amount],
-                  ],
-                }),
-                h('h4', null, t('rawData')),
-                h(ValuePre, { value: result.data }))
-            : h('p', { className: 'mega-value' }, t('emptyDelivery'))),
-        root?.error ? h(DetailSection, { title: t('error'), wide: true }, h(ValuePre, { value: root.error })) : null,
-        h(DetailSection, { title: t('artifacts'), wide: true }, h(ArtifactList, { artifacts, t }))))
+      h('div', { className: 'mega-detail-columns' },
+        h('div', { className: 'mega-detail-col' },
+          h(DetailSection, { title: t('result') },
+            result
+              ? h(React.Fragment, null,
+                  h(DefinitionList, {
+                    items: [
+                      [t('summary'), result.summary ? h(LongText, { value: result.summary, t }) : t('emptyValue')],
+                      [t('completedAt'), formatDate(result.completedAt, locale)],
+                      [t('used'), formatNumber(result.usage?.amount, locale)],
+                    ],
+                  }),
+                  h(Collapsible, { title: t('rawData'), nested: true }, h(ValuePre, { value: result.data })))
+              : h('p', { className: 'mega-value' }, t('emptyDelivery'))),
+          root?.error ? h(DetailSection, { title: t('error') }, h(ValuePre, { value: root.error })) : null,
+          h(DetailSection, { title: t('artifacts') }, h(ArtifactList, { artifacts, t })))))
   }
 
   return { AdminForm, FinalDelivery, TaskDetails }

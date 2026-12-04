@@ -1,11 +1,15 @@
+import { formatNumber } from './task-views.js'
+
 export function createSettingsViews(React, model) {
   const h = React.createElement
   const { budgetOverrideRequest, parseBudgetInput } = model
 
   const inputValue = value => value === null || value === undefined ? '' : String(value)
-  const tokenLimit = (value, t) => value === null || value === undefined ? t('unlimited') : `${value} ${t('tokens')}`
+  const tokenLimit = (value, t, locale) => value === null || value === undefined
+    ? t('unlimited')
+    : `${formatNumber(value, locale)} ${t('tokens')}`
 
-  function DefaultBudgetForm({ value, t, run, pending, createCommandId }) {
+  function DefaultBudgetForm({ value, t, locale, run, pending, createCommandId }) {
     const [input, setInput] = React.useState(inputValue(value))
     const [formError, setFormError] = React.useState(null)
     const inputId = React.useId()
@@ -34,7 +38,7 @@ export function createSettingsViews(React, model) {
     return h('form', { className: 'mega-settings-default', onSubmit: submit, noValidate: true },
       h('div', { className: 'mega-settings-heading' },
         h('h2', { id: 'mega-default-budget-title' }, t('defaultBudget')),
-        h('span', { className: 'mega-settings-current' }, `${t('currentValue')}: ${tokenLimit(value, t)}`)),
+        h('span', { className: 'mega-settings-current' }, `${t('currentValue')}: ${tokenLimit(value, t, locale)}`)),
       h('div', { className: 'mega-settings-controls' },
         h('div', { className: 'mega-form-row mega-settings-input' },
           h('label', { htmlFor: inputId }, t('defaultBudget')),
@@ -61,7 +65,7 @@ export function createSettingsViews(React, model) {
       formError ? h('p', { className: 'mega-settings-error', role: 'alert' }, t('invalidBudget')) : null)
   }
 
-  function TreeBudgetForm({ tree, override, t, run, pending, createCommandId, formatDate, locale }) {
+  function TreeBudgetForm({ tree, override, t, locale, run, pending, createCommandId, formatDate }) {
     const initialMode = override ? (override.limit === null ? 'unlimited' : 'custom') : 'inherit'
     const [mode, setMode] = React.useState(initialMode)
     const [input, setInput] = React.useState(inputValue(override?.limit))
@@ -100,7 +104,7 @@ export function createSettingsViews(React, model) {
       ? t('inheritDefault')
       : override.limit === null
         ? t('explicitUnlimited')
-        : `${override.limit} ${t('tokens')}`
+        : `${formatNumber(override.limit, locale)} ${t('tokens')}`
 
     return h('article', { className: 'mega-settings-tree' },
       h('div', { className: 'mega-settings-tree-heading' },
@@ -112,8 +116,8 @@ export function createSettingsViews(React, model) {
           'data-status': tree.budgetSource === 'override' ? 'ready' : 'pending',
         }, tree.budgetSource === 'override' ? t('sourceOverride') : t('sourceDefault'))),
       h('dl', { className: 'mega-settings-values' },
-        h('div', null, h('dt', null, t('used')), h('dd', null, `${used} ${t('tokens')}`)),
-        h('div', null, h('dt', null, t('effectiveLimit')), h('dd', null, tokenLimit(tree.budgetLimit, t))),
+        h('div', null, h('dt', null, t('used')), h('dd', null, `${formatNumber(used, locale)} ${t('tokens')}`)),
+        h('div', null, h('dt', null, t('effectiveLimit')), h('dd', null, tokenLimit(tree.budgetLimit, t, locale))),
         h('div', null, h('dt', null, t('savedOverride')), h('dd', null, overrideValue)),
         override
           ? h('div', null, h('dt', null, t('updated')), h('dd', null, formatDate(override.updatedAt, locale)))
@@ -171,6 +175,7 @@ export function createSettingsViews(React, model) {
         h(DefaultBudgetForm, {
           value: defaultBudget,
           t,
+          locale,
           run,
           pending,
           createCommandId,
@@ -186,11 +191,11 @@ export function createSettingsViews(React, model) {
               tree,
               override: overridesBySession.get(tree.bossSessionId),
               t,
+              locale,
               run,
               pending,
               createCommandId,
               formatDate,
-              locale,
             })))
           : h('p', { className: 'mega-form-help' }, t('noTreeBudgets'))))
   }

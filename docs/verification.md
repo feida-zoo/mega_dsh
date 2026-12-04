@@ -6,7 +6,7 @@ The final local commands are run without installing or triggering Mega in the us
 
 | Command | Result | Meaning |
 | --- | --- | --- |
-| `pnpm test` | **79 passed, 0 failed** | Deterministic scheduler, per-tree hot budgets, native parent replacement, result-semantics, Session filtering, archive recovery and UI pure-function unit tests |
+| `pnpm test` | **85 passed, 0 failed** | Deterministic scheduler, per-tree hot budgets, native parent replacement, result-semantics, Session filtering, archive recovery, UI pure-function and view-structure unit tests |
 | `pnpm run test:integration` | **24 passed, 0 failed** | Real Cordis/AgentLoop/Session/Subagent/Remote runtime with scripted models, including nonblocking Boss interactivity, persisted budget settings, cross-fiber injection, native Admin replacement and supervision presentation |
 | `pnpm run build` | Browser bundle generated successfully | `client.js` is rebuilt from `src/client.js` and UI modules |
 | `pnpm run check` | Syntax and target-version checks passed | Host, Client source, scripts and tests |
@@ -153,6 +153,20 @@ A user screenshot of the 0.1.10 board showed two remaining problems: the organiz
 - **The Mega indicator moved to the composer.** The badge left `conversation.session.header.utilities` and is now registered in `conversation.input.left`, which the host renders immediately after the permission and plan controls in the composer tool row. It is a brand-tinted pill matching the 28px tool-row controls and appears only for Sessions whose authoritative binding is `mega`.
 
 Verified by unit tests of the nested projection (79 unit tests), `pnpm run build`, `pnpm run check` and live Client Slot inspection after installation. No browser screenshot was available, so the rendered chart geometry and pill alignment are not claimed as visually verified.
+
+### Final board structure pass (0.1.12)
+
+The user asked for a final structural review of the board. This pass keeps every capability and changes only how it is arranged:
+
+- **One header row.** Title and subtitle sit on the left; the live indicator, snapshot revision and refresh sit on the right. Runtime capabilities moved into the indicator's tooltip.
+- **No redundant Boss list in a Session.** The Session view has exactly one tree, so the Boss list renders only in the global board.
+- **Tree card = identity, vital signs, applicable actions.** A two-line title with its status, creation and update times, a stat strip with group-separated numbers (an empty reservation is omitted), and only the actions that currently apply: a finished tree shows "任务树已结束" instead of dead pause/resume/cancel/add-Admin buttons, and the Admin form cannot stay open on a terminal tree.
+- **Seven statuses in one line.** The board heading carries a strip with all seven statuses and counts; below it only non-empty statuses render a labelled group of cards in a responsive grid, so empty columns no longer occupy the panel.
+- **Denser cards.** Role badge, status, three-line objective, two-line progress brief, one meta line and a one-line budget.
+- **Details in two columns.** Primary content (completion criteria, result, errors, progress reports, artifacts) on the left; actions, budget and dependencies on the right. The objective is the header rather than a repeated section, and task details, input, timeline, execution history, events and metadata start collapsed with counts.
+- **One vocabulary.** Status pill, status dot and role badge are shared by the tree card, chart, board and details.
+
+Verified by 85 unit tests (including view-structure tests over the rendered element tree), 24 integration tests, `pnpm run build`, `pnpm run check` and live Client Slot inspection. No browser screenshot was available, so the visual result is not claimed as verified.
 
 ## Not executed
 

@@ -11,6 +11,27 @@ export const TASK_STATUSES = Object.freeze([
 export const TERMINAL_STATUSES = Object.freeze(['succeeded', 'failed', 'cancelled'])
 
 const terminal = new Set(TERMINAL_STATUSES)
+
+/** A terminal task can no longer change, so no tree-level mutation applies to it. */
+export function isTerminalTask(task) {
+  return terminal.has(task?.status)
+}
+
+/** Semantic tone per raw status, shared by status badges, dots and the overview strip. */
+export const STATUS_TONES = Object.freeze({
+  pending: 'idle',
+  ready: 'brand',
+  running: 'brand',
+  blocked: 'warn',
+  succeeded: 'success',
+  failed: 'error',
+  cancelled: 'idle',
+})
+
+/** Presentation states that are still waiting map to the neutral pending tone. */
+export function statusTone(presentation) {
+  return ['waitingChildren', 'awaitingFinalize', 'paused'].includes(presentation) ? 'pending' : presentation
+}
 const finite = value => typeof value === 'number' && Number.isFinite(value)
 const nonNegative = value => finite(value) && value >= 0 ? value : 0
 

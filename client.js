@@ -14775,6 +14775,21 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
   ]);
   var TERMINAL_STATUSES = Object.freeze(["succeeded", "failed", "cancelled"]);
   var terminal = new Set(TERMINAL_STATUSES);
+  function isTerminalTask(task) {
+    return terminal.has(task?.status);
+  }
+  var STATUS_TONES = Object.freeze({
+    pending: "idle",
+    ready: "brand",
+    running: "brand",
+    blocked: "warn",
+    succeeded: "success",
+    failed: "error",
+    cancelled: "idle"
+  });
+  function statusTone(presentation) {
+    return ["waitingChildren", "awaitingFinalize", "paused"].includes(presentation) ? "pending" : presentation;
+  }
   var finite = (value) => typeof value === "number" && Number.isFinite(value);
   var nonNegative = (value) => finite(value) && value >= 0 ? value : 0;
   function rootTask(tree) {
@@ -15283,6 +15298,14 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
   var ORG_PROGRESS_LIMIT = 100;
   var DETAIL_TEXT_LIMIT = 160;
   var TOOLTIP_LIMIT = 500;
+  function formatNumber(value, locale) {
+    if (typeof value !== "number" || !Number.isFinite(value)) return "\u2014";
+    try {
+      return new Intl.NumberFormat(locale).format(value);
+    } catch {
+      return String(value);
+    }
+  }
   function createTaskViews(React) {
     const h = React.createElement;
     function formatDate(value, locale) {
@@ -15297,8 +15320,10 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
     }
     function StatusBadge({ status, task, t }) {
       const presentation = task ? displayStatus(task) : status;
-      const tone = ["waitingChildren", "awaitingFinalize", "paused"].includes(presentation) ? "pending" : presentation;
-      return h("span", { className: "mega-status", "data-status": tone }, t(`status.${presentation}`));
+      return h("span", { className: "mega-status", "data-status": statusTone(presentation) }, t(`status.${presentation}`));
+    }
+    function StatusDot({ tone }) {
+      return h("span", { className: "mega-status-dot", "data-tone": tone, "aria-hidden": true });
     }
     function ValuePre({ value }) {
       return h("pre", null, stringifyValue(value));
@@ -15314,27 +15339,29 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
         h("p", { className: "mega-longtext-body" }, text)
       );
     }
-    function BudgetLine({ task, t, compact = false }) {
+    function BudgetLine({ task, t, locale, compact = false }) {
       const budget = taskBudget(task);
       const alert = ["warning", "exhausted", "exceeded"].includes(budget.state);
-      const amount = `${budget.used} / ${budget.limit === null ? t("unlimited") : budget.limit} ${budget.unit}`;
+      const limit = budget.limit === null ? t("unlimited") : formatNumber(budget.limit, locale);
+      const amount = `${formatNumber(budget.used, locale)} / ${limit}`;
       return h(
         "div",
-        { className: compact ? "mega-task-meta" : null },
-        h("span", null, `${t("budget")}: ${amount}`),
+        { className: compact ? "mega-task-budget" : "mega-budget", "data-alert": alert ? "true" : "false" },
+        h("span", { className: "mega-budget-amount" }, `${t("budget")} ${amount}`),
+        h("span", { className: "mega-budget-unit" }, budget.unit),
         !compact && budget.limit !== null ? h("progress", {
           className: "mega-meter",
           "data-alert": alert ? "true" : "false",
           max: Math.max(1, budget.limit),
           value: Math.min(budget.used, Math.max(1, budget.limit)),
-          "aria-label": `${t("budget")}: ${amount}`
+          "aria-label": `${t("budget")}: ${amount} ${budget.unit}`
         }) : null,
         !compact ? h(
           "div",
           { className: "mega-tree-meta" },
-          h("span", null, `${t("reserved")}: ${budget.reserved} ${budget.unit}`),
-          h("span", null, `${t("reserve")}: ${budget.reserve} ${budget.unit}`),
-          h("span", null, `${t("limit")}: ${budget.limit ?? t("unlimited")}`)
+          h("span", null, `${t("reserved")} ${formatNumber(budget.reserved, locale)} ${budget.unit}`),
+          h("span", null, `${t("reserve")} ${formatNumber(budget.reserve, locale)} ${budget.unit}`),
+          h("span", null, `${t("limit")} ${limit}`)
         ) : null,
         alert ? h(
           "span",
@@ -15356,7 +15383,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
         }, `${id}${dependency ? ` \xB7 ${t(`status.${dependency.status}`)}` : " \xB7 ?"}`))
       );
     }
-    function TaskCard({ task, tasks, selected, onSelect, t }) {
+    function TaskCard({ task, tasks, selected, onSelect, t, locale }) {
       const budget = taskBudget(task);
       const budgetAlert = ["warning", "exhausted", "exceeded"].includes(budget.state);
       const blockedReasons = actionableBlockedReasons(task);
@@ -15376,27 +15403,23 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
           h(
             "span",
             { className: "mega-task-topline" },
-            h("span", { className: "mega-role" }, t(`role.${task.role}`)),
+            h("span", { className: "mega-role-badge", "data-role": task.role }, t(`role.${task.role}`)),
             h(StatusBadge, { task, t })
           ),
           h("span", { className: "mega-task-title" }, task.objective)
         ),
-        h(
-          "div",
-          { className: "mega-task-meta" },
-          h("span", null, `${t("assignee")}: ${task.assigneeId ?? t("unassigned")}`),
-          h("span", null, `${t("attempts")}: ${task.attempt}/${task.retry?.maxAttempts ?? "\u2014"}`),
-          h(
-            "span",
-            { title: task.executionEntityId ?? void 0 },
-            `${t(`activity.${task.nativeActivity}`)}${task.executionEntityId ? ` \xB7 ${task.executionEntityId}` : ""}`
-          )
-        ),
-        h(BudgetLine, { task, t, compact: true }),
         progress ? h("p", {
           className: "mega-task-progress",
           title: `${t("progress")}: ${progressBrief(task, TOOLTIP_LIMIT)}`
         }, progress) : null,
+        h(
+          "div",
+          { className: "mega-task-meta" },
+          h("span", { title: task.assigneeId ?? void 0 }, task.assigneeId ?? t("unassigned")),
+          h("span", null, `${t("attempts")} ${task.attempt}/${task.retry?.maxAttempts ?? "\u2014"}`),
+          h("span", { title: task.executionEntityId ?? void 0 }, t(`activity.${task.nativeActivity}`))
+        ),
+        h(BudgetLine, { task, t, locale, compact: true }),
         h(DependencyChips, { task, tasks, t }),
         blockedReasons.length || task.error || budgetAlert ? h(
           "div",
@@ -15407,42 +15430,60 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
         ) : null
       );
     }
-    function Kanban({ tree, selectedTaskId, onSelect, t }) {
+    function StatusStrip({ groups, t }) {
+      return h(
+        "div",
+        { className: "mega-status-strip", role: "list", "aria-label": t("statusOverview") },
+        TASK_STATUSES.map((status) => h(
+          "span",
+          {
+            className: "mega-status-chip",
+            "data-empty": groups[status].length === 0 ? "true" : "false",
+            role: "listitem",
+            key: status
+          },
+          h(StatusDot, { tone: STATUS_TONES[status] }),
+          h("span", null, t(`status.${status}`)),
+          h("span", { className: "mega-status-chip-count" }, groups[status].length)
+        ))
+      );
+    }
+    function Kanban({ tree, selectedTaskId, onSelect, t, locale }) {
       const groups = groupTasksByStatus(tree.tasks);
+      const active = TASK_STATUSES.filter((status) => groups[status].length > 0);
       return h(
         "section",
         { className: "mega-panel", "aria-labelledby": "mega-kanban-title" },
         h(
           "div",
           { className: "mega-panel-heading" },
-          h("h2", { id: "mega-kanban-title" }, t("kanban"))
+          h("h2", { id: "mega-kanban-title" }, t("kanban")),
+          h(StatusStrip, { groups, t })
         ),
-        h(
-          "div",
-          { className: "mega-kanban" },
-          TASK_STATUSES.map((status) => h(
-            "section",
-            {
-              className: "mega-column",
-              key: status,
-              "aria-labelledby": `mega-column-${status}`
-            },
-            h(
-              "div",
-              { className: "mega-column-heading" },
-              h("h3", { id: `mega-column-${status}` }, t(`status.${status}`)),
-              h("span", { className: "mega-column-count" }, groups[status].length)
-            ),
-            groups[status].length ? h("div", { className: "mega-card-list" }, groups[status].map((task) => h(TaskCard, {
-              key: task.id,
-              task,
-              tasks: tree.tasks,
-              selected: task.id === selectedTaskId,
-              onSelect,
-              t
-            }))) : h("p", { className: "mega-column-empty" }, t("emptyColumn"))
-          ))
-        )
+        active.length ? h("div", { className: "mega-board-groups" }, active.map((status) => h(
+          "section",
+          {
+            className: "mega-group",
+            key: status,
+            "aria-labelledby": `mega-column-${status}`
+          },
+          h(
+            "div",
+            { className: "mega-group-heading" },
+            h(StatusDot, { tone: STATUS_TONES[status] }),
+            h("h3", { id: `mega-column-${status}` }, t(`status.${status}`)),
+            h("span", { className: "mega-column-count" }, groups[status].length)
+          ),
+          h("div", { className: "mega-card-list" }, groups[status].map((task) => h(TaskCard, {
+            key: task.id,
+            task,
+            tasks: tree.tasks,
+            selected: task.id === selectedTaskId,
+            onSelect,
+            t,
+            locale
+          })))
+        ))) : h("p", { className: "mega-column-empty" }, t("emptyColumn"))
       );
     }
     function OrgGuides({ depth, guides, last }) {
@@ -15607,14 +15648,18 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
         );
       }));
     }
-    function BudgetAlerts({ tree, t }) {
+    function BudgetAlerts({ tree, t, locale }) {
       const tasks = budgetAlertTasks(tree.tasks);
       if (!tasks.length) return null;
       return h(
         "div",
         { className: "mega-alert", role: "alert" },
         h("p", { className: "mega-alert-title" }, t("treeBudgetWarning")),
-        h("p", { className: "mega-alert-body" }, tasks.map((task) => `${task.id}: ${taskBudget(task).used}/${taskBudget(task).limit ?? t("unlimited")}`).join("\n"))
+        h("p", { className: "mega-alert-body" }, tasks.map((task) => {
+          const budget = taskBudget(task);
+          const limit = budget.limit === null ? t("unlimited") : formatNumber(budget.limit, locale);
+          return `${task.id}: ${formatNumber(budget.used, locale)} / ${limit}`;
+        }).join("\n"))
       );
     }
     return {
@@ -15626,6 +15671,8 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
       LongText,
       OrganizationTree,
       StatusBadge,
+      StatusDot,
+      StatusStrip,
       TaskCard,
       ValuePre,
       formatDate
@@ -15644,12 +15691,27 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
       ValuePre,
       formatDate
     } = views;
-    function DetailSection({ title, wide = false, children }) {
+    function DetailSection({ title, children }) {
       return h(
         "section",
-        { className: "mega-detail-section", "data-wide": wide ? "true" : "false" },
+        { className: "mega-detail-section" },
         h("h3", null, title),
         children
+      );
+    }
+    function Collapsible({ title, count = null, nested = false, children }) {
+      return h(
+        "details",
+        {
+          className: nested ? "mega-collapsible" : "mega-detail-section mega-collapsible"
+        },
+        h(
+          "summary",
+          { className: "mega-collapsible-summary" },
+          h("h3", null, title),
+          count === null ? null : h("span", { className: "mega-column-count" }, count)
+        ),
+        h("div", { className: "mega-collapsible-body" }, children)
       );
     }
     function DefinitionList({ items }) {
@@ -15680,7 +15742,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
       const retryLeft = (task.retry?.maxAttempts ?? 0) - task.attempt;
       return h(
         DetailSection,
-        { title: t("actions"), wide: true },
+        { title: t("actions") },
         h(
           "div",
           { className: "mega-form-row" },
@@ -15880,7 +15942,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
             [t("executionId"), h("code", null, execution.executionId)],
             [t("assignee"), execution.assigneeId ?? t("unassigned")],
             [t("finishedAt"), formatDate(execution.endedAt, locale)],
-            [t("used"), execution.usage?.amount ?? 0]
+            [t("used"), formatNumber(execution.usage?.amount ?? 0, locale)]
           ]
         }),
         execution.error ? h(ValuePre, { value: execution.error }) : null
@@ -15923,94 +15985,109 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
             "div",
             { className: "mega-detail-title" },
             h("h2", null, task.objective),
-            h("p", { className: "mega-detail-id" }, `${t(`role.${task.role}`)} \xB7 ${task.id}`)
+            h(
+              "p",
+              { className: "mega-detail-id" },
+              h("span", { className: "mega-role-badge", "data-role": task.role }, t(`role.${task.role}`)),
+              h("code", null, task.id)
+            )
           ),
           h(StatusBadge, { task, t })
         ),
         h(
           "div",
-          { className: "mega-detail-grid" },
+          { className: "mega-detail-columns" },
           h(
-            DetailSection,
-            { title: t("objective"), wide: true },
-            h("p", { className: "mega-value" }, task.objective)
-          ),
-          h(DetailSection, { title: t("input"), wide: true }, h(ValuePre, { value: task.input })),
-          h(
-            DetailSection,
-            { title: t("completionCriteria"), wide: true },
-            task.completionCriteria?.length ? h("ul", { className: "mega-list" }, task.completionCriteria.map((criterion, index) => h("li", { key: index }, criterion))) : h("p", { className: "mega-value" }, t("noCompletionCriteria"))
-          ),
-          h(TaskActions, { task, t, run, pending }),
-          h(
-            DetailSection,
-            { title: t("taskDetails") },
-            h(DefinitionList, {
-              items: [
-                [t("taskId"), h("code", null, task.id)],
-                [t("sessionId"), h("code", null, task.sessionId)],
-                [t("bossSession"), h("code", null, task.bossSessionId)],
-                [t("revision"), task.revision],
-                [t("depth"), task.depth],
-                [t("parentTask"), h("code", null, task.parentId)],
-                [t("childTasks"), task.childIds?.join(", ")],
-                [t("assignee"), task.assigneeId ?? t("unassigned")],
-                [t("priority"), task.priority],
-                [t("paused"), task.paused ? t("yes") : t("no")],
-                [t("attempts"), `${task.attempt} / ${task.retry?.maxAttempts ?? "\u2014"}`],
-                [t("retryBackoff"), task.retry ? `${task.retry.backoffMs} ${t("milliseconds")} \xD7 ${task.retry.backoffMultiplier} \xB7 max ${task.retry.maxBackoffMs} ${t("milliseconds")}` : "\u2014"],
-                [t("progress"), task.progress ? h(LongText, { value: task.progress, t }) : t("noProgress")],
-                [t("nativeActivity"), t(`activity.${task.nativeActivity}`)],
-                [t("executionEntity"), h("code", null, task.executionEntityId)],
-                [t("executionId"), h("code", null, task.executionId)]
-              ]
-            })
+            "div",
+            { className: "mega-detail-col" },
+            h(
+              DetailSection,
+              { title: t("completionCriteria") },
+              task.completionCriteria?.length ? h("ul", { className: "mega-list" }, task.completionCriteria.map((criterion, index) => h("li", { key: index }, criterion))) : h("p", { className: "mega-value" }, t("noCompletionCriteria"))
+            ),
+            h(
+              DetailSection,
+              { title: t("result") },
+              result ? h(
+                React.Fragment,
+                null,
+                h(DefinitionList, {
+                  items: [
+                    [t("summary"), result.summary ? h(LongText, { value: result.summary, t }) : t("emptyValue")],
+                    [t("completedAt"), formatDate(result.completedAt, locale)],
+                    [t("used"), formatNumber(result.usage?.amount, locale)]
+                  ]
+                }),
+                h(Collapsible, { title: t("resultData"), nested: true }, h(ValuePre, { value: result.data })),
+                result.metadata && Object.keys(result.metadata).length ? h(Collapsible, { title: t("metadata"), nested: true }, h(ValuePre, { value: result.metadata })) : null
+              ) : h("p", { className: "mega-value" }, t("emptyValue"))
+            ),
+            task.error ? h(DetailSection, { title: t("error") }, h(ValuePre, { value: task.error })) : null,
+            blockedReasons.length ? h(DetailSection, { title: t("blockedReasons") }, h(ValuePre, { value: blockedReasons })) : null,
+            h(DetailSection, { title: t("progressReports") }, h(ProgressReports, { task, t, locale })),
+            h(DetailSection, { title: t("artifacts") }, h(ArtifactList, { artifacts: task.artifacts, t }))
           ),
           h(
-            DetailSection,
-            { title: t("executionTimeline") },
-            h(DefinitionList, {
-              items: [
-                [t("created"), formatDate(task.createdAt, locale)],
-                [t("updated"), formatDate(task.updatedAt, locale)],
-                [t("availableAt"), formatDate(task.availableAt, locale)],
-                [t("startedAt"), formatDate(task.startedAt, locale)],
-                [t("finishedAt"), formatDate(task.finishedAt, locale)],
-                [t("timeout"), task.timeoutMs === null ? t("unlimitedTimeout") : `${task.timeoutMs} ${t("milliseconds")}`]
-              ]
-            })
-          ),
-          h(
-            DetailSection,
-            { title: t("dependsOn"), wide: true },
-            h(DependencyChips, { task, tasks: tree.tasks, t })
-          ),
-          h(DetailSection, { title: t("budget"), wide: true }, h(BudgetLine, { task, t })),
-          blockedReasons.length ? h(DetailSection, { title: t("blockedReasons"), wide: true }, h(ValuePre, { value: blockedReasons })) : null,
-          task.error ? h(DetailSection, { title: t("error"), wide: true }, h(ValuePre, { value: task.error })) : null,
-          h(
-            DetailSection,
-            { title: t("result"), wide: true },
-            result ? h(
-              React.Fragment,
-              null,
+            "div",
+            { className: "mega-detail-col" },
+            h(TaskActions, { task, t, run, pending }),
+            h(DetailSection, { title: t("budget") }, h(BudgetLine, { task, t, locale })),
+            task.dependsOn?.length ? h(
+              DetailSection,
+              { title: t("dependsOn") },
+              h(DependencyChips, { task, tasks: tree.tasks, t })
+            ) : null,
+            h(
+              Collapsible,
+              { title: t("taskDetails") },
               h(DefinitionList, {
                 items: [
-                  [t("summary"), result.summary ? h(LongText, { value: result.summary, t }) : t("emptyValue")],
-                  [t("completedAt"), formatDate(result.completedAt, locale)],
-                  [t("used"), result.usage?.amount]
+                  [t("taskId"), h("code", null, task.id)],
+                  [t("sessionId"), h("code", null, task.sessionId)],
+                  [t("bossSession"), h("code", null, task.bossSessionId)],
+                  [t("revision"), task.revision],
+                  [t("depth"), task.depth],
+                  [t("parentTask"), h("code", null, task.parentId)],
+                  [t("childTasks"), task.childIds?.join(", ")],
+                  [t("assignee"), task.assigneeId ?? t("unassigned")],
+                  [t("priority"), task.priority],
+                  [t("paused"), task.paused ? t("yes") : t("no")],
+                  [t("attempts"), `${task.attempt} / ${task.retry?.maxAttempts ?? "\u2014"}`],
+                  [t("retryBackoff"), task.retry ? `${task.retry.backoffMs} ${t("milliseconds")} \xD7 ${task.retry.backoffMultiplier} \xB7 max ${task.retry.maxBackoffMs} ${t("milliseconds")}` : "\u2014"],
+                  [t("progress"), task.progress ? h(LongText, { value: task.progress, t }) : t("noProgress")],
+                  [t("nativeActivity"), t(`activity.${task.nativeActivity}`)],
+                  [t("executionEntity"), h("code", null, task.executionEntityId)],
+                  [t("executionId"), h("code", null, task.executionId)]
                 ]
-              }),
-              h("h4", null, t("resultData")),
-              h(ValuePre, { value: result.data }),
-              result.metadata && Object.keys(result.metadata).length ? h(React.Fragment, null, h("h4", null, t("metadata")), h(ValuePre, { value: result.metadata })) : null
-            ) : h("p", { className: "mega-value" }, t("emptyValue"))
-          ),
-          h(DetailSection, { title: t("artifacts"), wide: true }, h(ArtifactList, { artifacts: task.artifacts, t })),
-          h(DetailSection, { title: t("progressReports"), wide: true }, h(ProgressReports, { task, t, locale })),
-          h(DetailSection, { title: t("executionTimeline"), wide: true }, h(Executions, { task, t, locale })),
-          h(DetailSection, { title: t("events"), wide: true }, h(Events, { task, t, locale })),
-          h(DetailSection, { title: t("metadata"), wide: true }, h(ValuePre, { value: task.metadata }))
+              })
+            ),
+            h(Collapsible, { title: t("input") }, h(ValuePre, { value: task.input })),
+            h(
+              Collapsible,
+              { title: t("timeline") },
+              h(DefinitionList, {
+                items: [
+                  [t("created"), formatDate(task.createdAt, locale)],
+                  [t("updated"), formatDate(task.updatedAt, locale)],
+                  [t("availableAt"), formatDate(task.availableAt, locale)],
+                  [t("startedAt"), formatDate(task.startedAt, locale)],
+                  [t("finishedAt"), formatDate(task.finishedAt, locale)],
+                  [t("timeout"), task.timeoutMs === null ? t("unlimitedTimeout") : `${task.timeoutMs} ${t("milliseconds")}`]
+                ]
+              })
+            ),
+            h(
+              Collapsible,
+              { title: t("executions"), count: task.executions?.length ?? 0 },
+              h(Executions, { task, t, locale })
+            ),
+            h(
+              Collapsible,
+              { title: t("events"), count: task.events?.length ?? 0 },
+              h(Events, { task, t, locale })
+            ),
+            h(Collapsible, { title: t("metadata") }, h(ValuePre, { value: task.metadata }))
+          )
         )
       );
     }
@@ -16035,26 +16112,29 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
         h("p", { className: "mega-form-help" }, t("deliveryIntro")),
         h(
           "div",
-          { className: "mega-detail-grid" },
+          { className: "mega-detail-columns" },
           h(
-            DetailSection,
-            { title: t("result"), wide: true },
-            result ? h(
-              React.Fragment,
-              null,
-              h(DefinitionList, {
-                items: [
-                  [t("summary"), result.summary ? h(LongText, { value: result.summary, t }) : t("emptyValue")],
-                  [t("completedAt"), formatDate(result.completedAt, locale)],
-                  [t("used"), result.usage?.amount]
-                ]
-              }),
-              h("h4", null, t("rawData")),
-              h(ValuePre, { value: result.data })
-            ) : h("p", { className: "mega-value" }, t("emptyDelivery"))
-          ),
-          root?.error ? h(DetailSection, { title: t("error"), wide: true }, h(ValuePre, { value: root.error })) : null,
-          h(DetailSection, { title: t("artifacts"), wide: true }, h(ArtifactList, { artifacts, t }))
+            "div",
+            { className: "mega-detail-col" },
+            h(
+              DetailSection,
+              { title: t("result") },
+              result ? h(
+                React.Fragment,
+                null,
+                h(DefinitionList, {
+                  items: [
+                    [t("summary"), result.summary ? h(LongText, { value: result.summary, t }) : t("emptyValue")],
+                    [t("completedAt"), formatDate(result.completedAt, locale)],
+                    [t("used"), formatNumber(result.usage?.amount, locale)]
+                  ]
+                }),
+                h(Collapsible, { title: t("rawData"), nested: true }, h(ValuePre, { value: result.data }))
+              ) : h("p", { className: "mega-value" }, t("emptyDelivery"))
+            ),
+            root?.error ? h(DetailSection, { title: t("error") }, h(ValuePre, { value: root.error })) : null,
+            h(DetailSection, { title: t("artifacts") }, h(ArtifactList, { artifacts, t }))
+          )
         )
       );
     }
@@ -16066,8 +16146,8 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
     const h = React.createElement;
     const { budgetOverrideRequest: budgetOverrideRequest2, parseBudgetInput: parseBudgetInput2 } = model;
     const inputValue = (value) => value === null || value === void 0 ? "" : String(value);
-    const tokenLimit = (value, t) => value === null || value === void 0 ? t("unlimited") : `${value} ${t("tokens")}`;
-    function DefaultBudgetForm({ value, t, run, pending, createCommandId }) {
+    const tokenLimit = (value, t, locale) => value === null || value === void 0 ? t("unlimited") : `${formatNumber(value, locale)} ${t("tokens")}`;
+    function DefaultBudgetForm({ value, t, locale, run, pending, createCommandId }) {
       const [input, setInput] = React.useState(inputValue(value));
       const [formError, setFormError] = React.useState(null);
       const inputId = React.useId();
@@ -16097,7 +16177,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
           "div",
           { className: "mega-settings-heading" },
           h("h2", { id: "mega-default-budget-title" }, t("defaultBudget")),
-          h("span", { className: "mega-settings-current" }, `${t("currentValue")}: ${tokenLimit(value, t)}`)
+          h("span", { className: "mega-settings-current" }, `${t("currentValue")}: ${tokenLimit(value, t, locale)}`)
         ),
         h(
           "div",
@@ -16134,7 +16214,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
         formError ? h("p", { className: "mega-settings-error", role: "alert" }, t("invalidBudget")) : null
       );
     }
-    function TreeBudgetForm({ tree, override, t, run, pending, createCommandId, formatDate, locale }) {
+    function TreeBudgetForm({ tree, override, t, locale, run, pending, createCommandId, formatDate }) {
       const initialMode = override ? override.limit === null ? "unlimited" : "custom" : "inherit";
       const [mode, setMode] = React.useState(initialMode);
       const [input, setInput] = React.useState(inputValue(override?.limit));
@@ -16166,7 +16246,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
         }));
       };
       const used = typeof tree.budget === "number" && Number.isFinite(tree.budget) ? tree.budget : 0;
-      const overrideValue = !override ? t("inheritDefault") : override.limit === null ? t("explicitUnlimited") : `${override.limit} ${t("tokens")}`;
+      const overrideValue = !override ? t("inheritDefault") : override.limit === null ? t("explicitUnlimited") : `${formatNumber(override.limit, locale)} ${t("tokens")}`;
       return h(
         "article",
         { className: "mega-settings-tree" },
@@ -16187,8 +16267,8 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
         h(
           "dl",
           { className: "mega-settings-values" },
-          h("div", null, h("dt", null, t("used")), h("dd", null, `${used} ${t("tokens")}`)),
-          h("div", null, h("dt", null, t("effectiveLimit")), h("dd", null, tokenLimit(tree.budgetLimit, t))),
+          h("div", null, h("dt", null, t("used")), h("dd", null, `${formatNumber(used, locale)} ${t("tokens")}`)),
+          h("div", null, h("dt", null, t("effectiveLimit")), h("dd", null, tokenLimit(tree.budgetLimit, t, locale))),
           h("div", null, h("dt", null, t("savedOverride")), h("dd", null, overrideValue)),
           override ? h("div", null, h("dt", null, t("updated")), h("dd", null, formatDate(override.updatedAt, locale))) : null
         ),
@@ -16265,6 +16345,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
           h(DefaultBudgetForm, {
             value: defaultBudget,
             t,
+            locale,
             run,
             pending,
             createCommandId
@@ -16285,11 +16366,11 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
             tree,
             override: overridesBySession.get(tree.bossSessionId),
             t,
+            locale,
             run,
             pending,
             createCommandId,
-            formatDate,
-            locale
+            formatDate
           }))) : h("p", { className: "mega-form-help" }, t("noTreeBudgets"))
         )
       );
@@ -16347,6 +16428,8 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
       nodeCount: "\u8282\u70B9",
       levelCount: "\u5C42\u7EA7",
       expandText: "\u5C55\u5F00\u6216\u6536\u8D77\u5168\u6587",
+      statusOverview: "\u4E03\u72B6\u6001\u6982\u89C8",
+      treeEnded: "\u4EFB\u52A1\u6811\u5DF2\u7ED3\u675F",
       kanban: "\u4E03\u72B6\u6001\u770B\u677F",
       taskDetails: "\u4EFB\u52A1\u8BE6\u60C5",
       noTask: "\u8BF7\u9009\u62E9\u4EFB\u52A1",
@@ -16422,7 +16505,8 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
       artifacts: "\u4EA7\u7269",
       noArtifacts: "\u5C1A\u65E0\u4EA7\u7269",
       openArtifact: "\u6253\u5F00\u4EA7\u7269",
-      executionTimeline: "\u6267\u884C\u8BB0\u5F55",
+      executions: "\u6267\u884C\u5386\u53F2",
+      timeline: "\u65F6\u95F4\u7EBF",
       events: "\u4E8B\u4EF6",
       eventData: "\u4E8B\u4EF6\u6570\u636E",
       metadata: "\u5143\u6570\u636E",
@@ -16538,6 +16622,8 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
       nodeCount: "Nodes",
       levelCount: "Levels",
       expandText: "Expand or collapse the full text",
+      statusOverview: "Seven-status overview",
+      treeEnded: "This tree has finished",
       kanban: "Seven-status board",
       taskDetails: "Task details",
       noTask: "Select a task",
@@ -16613,7 +16699,8 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
       artifacts: "Artifacts",
       noArtifacts: "No artifacts yet",
       openArtifact: "Open artifact",
-      executionTimeline: "Executions",
+      executions: "Execution history",
+      timeline: "Timeline",
       events: "Events",
       eventData: "Event data",
       metadata: "Metadata",
@@ -16691,7 +16778,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
   height: 100%;
   min-height: 0;
   overflow: auto;
-  padding: 24px clamp(16px, 3vw, 36px) 48px;
+  padding: 20px clamp(16px, 2.5vw, 32px) 40px;
   color: var(--dsw-alias-label-primary);
   background: var(--dsw-alias-bg-base);
   font-family: var(--dsw-font-family);
@@ -16706,9 +16793,9 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
   outline-offset: 2px;
 }
 .mega-board h1, .mega-board h2, .mega-board h3, .mega-board h4, .mega-board p { margin: 0; }
-.mega-board h1 { font-size: clamp(22px, 3vw, 30px); line-height: 1.25; letter-spacing: -.02em; }
-.mega-board h2 { font-size: 17px; line-height: 1.4; }
-.mega-board h3 { font-size: 14px; line-height: 1.45; }
+.mega-board h1 { font-size: 20px; line-height: 1.3; letter-spacing: -.01em; }
+.mega-board h2 { font-size: 16px; line-height: 1.4; }
+.mega-board h3 { font-size: 13px; line-height: 1.45; }
 .mega-board code, .mega-board pre {
   font-family: var(--ds-font-family-code);
   font-size: 12px;
@@ -16721,37 +16808,39 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
   overflow: auto;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-  border: 1px solid var(--dsw-alias-border-l2);
+  border: 1px solid var(--dsw-alias-border-l1);
   border-radius: var(--dsw-radius-sm);
   color: var(--dsw-alias-label-secondary);
   background: var(--dsw-alias-bg-base);
 }
-.mega-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 20px; margin-bottom: 20px; }
-.mega-header-copy { min-width: 0; }
-.mega-subtitle { margin-top: 6px !important; color: var(--dsw-alias-label-secondary); }
-.mega-header-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
-.mega-connection { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin-bottom: 20px; color: var(--dsw-alias-label-secondary); font-size: 12px; }
-.mega-connection-group { display: inline-flex; align-items: center; gap: 6px; }
-.mega-live-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--dsw-alias-state-idle-primary); }
+
+/* Header: one row, title left, live state and actions right. */
+.mega-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 20px; margin-bottom: 16px; }
+.mega-header-copy { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 12px; min-width: 0; }
+.mega-subtitle { color: var(--dsw-alias-label-secondary); font-size: 13px; }
+.mega-header-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px 12px; }
+.mega-connection { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; color: var(--dsw-alias-label-secondary); font-size: 12px; }
+.mega-live-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--dsw-alias-state-idle-primary); }
 .mega-live-dot[data-connected="true"] { background: var(--dsw-alias-state-success-primary); }
-.mega-capabilities { display: inline-flex; flex-wrap: wrap; gap: 6px; }
+
 .mega-button {
-  min-height: 34px;
-  padding: 6px 12px;
-  border: 1px solid var(--dsw-alias-border-l3);
+  min-height: 32px;
+  padding: 5px 12px;
+  border: 1px solid var(--dsw-alias-border-l2);
   border-radius: var(--dsw-radius-sm);
   color: var(--dsw-alias-label-primary);
   background: var(--dsw-alias-bg-layer-1);
   cursor: pointer;
   transition: background .15s ease, border-color .15s ease;
 }
-.mega-button:hover:not(:disabled) { background: var(--dsw-alias-interactive-bg-hover); border-color: var(--dsw-alias-border-l4); }
+.mega-button:hover:not(:disabled) { background: var(--dsw-alias-interactive-bg-hover); border-color: var(--dsw-alias-border-l2); }
 .mega-button:disabled { opacity: .5; cursor: not-allowed; }
 .mega-button[data-variant="primary"] { border-color: var(--dsw-alias-brand-primary); background: var(--dsw-alias-brand-primary); color: var(--dsw-alias-bg-base); }
 .mega-button[data-variant="danger"] { border-color: var(--dsw-alias-state-error-primary); color: var(--dsw-alias-state-error-primary); }
 .mega-button[data-active="true"] { border-color: var(--dsw-alias-brand-primary); background: var(--dsw-alias-bg-module-platform); }
-.mega-button[data-small="true"] { min-height: 28px; padding: 3px 8px; font-size: 12px; }
-.mega-icon-button { display: inline-flex; align-items: center; justify-content: center; padding: 6px; }
+.mega-button[data-small="true"] { min-height: 28px; padding: 3px 10px; font-size: 12px; }
+.mega-icon-button { display: inline-flex; align-items: center; justify-content: center; padding: 5px; }
+
 .mega-alert {
   margin-bottom: 12px;
   padding: 12px 14px;
@@ -16761,25 +16850,29 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
   background: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 8%, var(--dsw-alias-bg-layer-1));
 }
 .mega-alert[data-tone="error"] { border-color: var(--dsw-alias-state-error-primary); background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 8%, var(--dsw-alias-bg-layer-1)); }
-.mega-alert[data-tone="info"] { border-color: var(--dsw-alias-border-l3); background: var(--dsw-alias-bg-layer-1); }
+.mega-alert[data-tone="info"] { border-color: var(--dsw-alias-border-l2); background: var(--dsw-alias-bg-layer-1); }
 .mega-alert-title { font-weight: 600; }
 .mega-alert-body { margin-top: 4px !important; color: var(--dsw-alias-label-secondary); white-space: pre-wrap; overflow-wrap: anywhere; }
+
 .mega-panel {
   min-width: 0;
-  margin-bottom: 18px;
+  margin-bottom: 16px;
   padding: 16px;
-  border: 1px solid var(--dsw-alias-border-l2);
+  border: 1px solid var(--dsw-alias-border-l1);
   border-radius: var(--dsw-radius-lg);
   background: var(--dsw-alias-bg-layer-1);
 }
-.mega-panel-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 12px; }
+.mega-panel-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; margin-bottom: 14px; }
 .mega-panel-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.mega-main-tabs { margin-bottom: 16px; }
+
+/* Boss list (global board only). */
 .mega-tree-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr)); gap: 8px; }
 .mega-tree-choice {
   min-width: 0;
   padding: 12px;
   text-align: left;
-  border: 1px solid var(--dsw-alias-border-l2);
+  border: 1px solid var(--dsw-alias-border-l1);
   border-radius: var(--dsw-radius-md);
   color: var(--dsw-alias-label-primary);
   background: var(--dsw-alias-bg-base);
@@ -16787,12 +16880,14 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
 }
 .mega-tree-choice[data-active="true"] { border-color: var(--dsw-alias-brand-primary); background: var(--dsw-alias-bg-module-platform); }
 .mega-tree-choice-title { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
-.mega-tree-choice-meta { display: flex; flex-wrap: wrap; gap: 4px 10px; margin-top: 7px; color: var(--dsw-alias-label-secondary); font-size: 12px; }
+.mega-tree-choice-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin-top: 7px; color: var(--dsw-alias-label-secondary); font-size: 12px; }
+
+/* Status vocabulary: one pill, one dot, one strip. */
 .mega-status {
   display: inline-flex;
   align-items: center;
   width: fit-content;
-  padding: 2px 7px;
+  padding: 2px 8px;
   border-radius: 999px;
   color: var(--dsw-alias-label-secondary);
   background: var(--dsw-alias-bg-module-platform);
@@ -16805,35 +16900,93 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
 .mega-status[data-status="blocked"] { color: var(--dsw-alias-state-warn-primary); background: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 10%, transparent); }
 .mega-status[data-status="succeeded"] { color: var(--dsw-alias-state-success-primary); background: color-mix(in srgb, var(--dsw-alias-state-success-primary) 10%, transparent); }
 .mega-status[data-status="failed"] { color: var(--dsw-alias-state-error-primary); background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 10%, transparent); }
-.mega-summary-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 8px; }
-.mega-summary-item { padding: 10px 12px; border-radius: var(--dsw-radius-sm); background: var(--dsw-alias-bg-base); }
-.mega-summary-label { color: var(--dsw-alias-label-secondary); font-size: 12px; }
-.mega-summary-value { margin-top: 3px; overflow-wrap: anywhere; font-weight: 600; }
-.mega-tree-meta { display: flex; flex-wrap: wrap; gap: 6px 16px; margin-top: 12px; color: var(--dsw-alias-label-secondary); font-size: 12px; overflow-wrap: anywhere; }
-.mega-kanban { display: grid; grid-template-columns: repeat(7, minmax(210px, 1fr)); gap: 10px; min-width: 0; padding-bottom: 6px; overflow-x: auto; }
-.mega-column { min-width: 0; padding: 10px; border: 1px solid var(--dsw-alias-border-l2); border-radius: var(--dsw-radius-md); background: var(--dsw-alias-bg-base); }
-.mega-column-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; }
-.mega-column-count { color: var(--dsw-alias-label-secondary); font-size: 12px; }
-.mega-column-empty { padding: 18px 4px; text-align: center; color: var(--dsw-alias-label-tertiary); font-size: 12px; }
-.mega-card-list { display: grid; gap: 8px; }
-.mega-task-card { min-width: 0; padding: 10px; border: 1px solid var(--dsw-alias-border-l2); border-radius: var(--dsw-radius-sm); background: var(--dsw-alias-bg-layer-1); }
-.mega-task-card[data-selected="true"] { border-color: var(--dsw-alias-brand-primary); }
-.mega-task-select { display: block; width: 100%; padding: 0; text-align: left; border: 0; color: inherit; background: transparent; cursor: pointer; }
-.mega-task-select:hover .mega-task-title { color: var(--dsw-alias-brand-primary); }
-.mega-task-topline { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; }
-.mega-role { color: var(--dsw-alias-label-secondary); font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; }
-.mega-task-title { display: -webkit-box; margin-top: 7px; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 4; font-weight: 600; overflow-wrap: anywhere; }
-.mega-task-meta { display: grid; gap: 5px; margin-top: 9px; color: var(--dsw-alias-label-secondary); font-size: 11px; overflow-wrap: anywhere; }
-.mega-task-progress { display: -webkit-box; margin-top: 8px; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; color: var(--dsw-alias-label-secondary); font-size: 12px; overflow-wrap: anywhere; }
-.mega-task-flags { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 8px; }
-.mega-flag { padding: 2px 6px; border-radius: var(--dsw-radius-xs); color: var(--dsw-alias-state-warn-primary); background: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 9%, transparent); font-size: 11px; }
-.mega-flag[data-tone="error"] { color: var(--dsw-alias-state-error-primary); background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 9%, transparent); }
-.mega-org-panel { box-shadow: inset 0 2px 0 var(--dsw-alias-brand-primary); }
-.mega-org-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-.mega-org-legend-item { padding: 2px 8px; border: 1px solid var(--dsw-alias-border-l1); border-radius: 999px; color: var(--dsw-alias-label-secondary); background: var(--dsw-alias-bg-base); font-size: 11px; white-space: nowrap; }
+.mega-status-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--dsw-alias-state-idle-primary); }
+.mega-status-dot[data-tone="brand"] { background: var(--dsw-alias-brand-primary); }
+.mega-status-dot[data-tone="warn"] { background: var(--dsw-alias-state-warn-primary); }
+.mega-status-dot[data-tone="success"] { background: var(--dsw-alias-state-success-primary); }
+.mega-status-dot[data-tone="error"] { background: var(--dsw-alias-state-error-primary); }
+.mega-status-strip { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; }
+.mega-status-chip { display: inline-flex; align-items: center; gap: 6px; color: var(--dsw-alias-label-secondary); font-size: 12px; white-space: nowrap; }
+.mega-status-chip[data-empty="true"] { opacity: .6; }
+.mega-status-chip-count { color: var(--dsw-alias-label-primary); font-weight: 600; font-variant-numeric: tabular-nums; }
+
+/* Role vocabulary: Boss solid, Admin outlined, Worker neutral. */
 .mega-role-badge { flex: none; padding: 1px 7px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 999px; color: var(--dsw-alias-label-secondary); font-size: 11px; font-weight: 700; line-height: 1.5; letter-spacing: .04em; text-transform: uppercase; white-space: nowrap; }
 .mega-role-badge[data-role="boss"] { border-color: var(--dsw-alias-brand-primary); background: var(--dsw-alias-brand-primary); color: var(--dsw-alias-bg-base); }
 .mega-role-badge[data-role="admin"] { border-color: var(--dsw-alias-brand-primary); color: var(--dsw-alias-brand-primary); }
+
+/* Selected tree: identity, vital signs, and only the actions that apply. */
+.mega-tree-card { display: grid; gap: 14px; }
+.mega-tree-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.mega-tree-head-copy { min-width: 0; }
+.mega-tree-title { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; font-weight: 650; overflow-wrap: anywhere; }
+.mega-tree-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; margin-top: 6px; color: var(--dsw-alias-label-secondary); font-size: 12px; overflow-wrap: anywhere; }
+.mega-tree-meta code { color: inherit; }
+.mega-stat-strip {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 1px;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--dsw-alias-border-l1);
+  border-radius: var(--dsw-radius-md);
+  background: var(--dsw-alias-border-l1);
+}
+.mega-stat { min-width: 0; padding: 10px 14px; background: var(--dsw-alias-bg-base); }
+.mega-stat-label { color: var(--dsw-alias-label-secondary); font-size: 12px; }
+.mega-stat-value { margin: 2px 0 0; font-size: 18px; font-weight: 650; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.mega-stat-unit { margin-left: 4px; color: var(--dsw-alias-label-secondary); font-size: 12px; font-weight: 400; }
+.mega-stat[data-tone="error"] .mega-stat-value { color: var(--dsw-alias-state-error-primary); }
+.mega-stat[data-tone="warn"] .mega-stat-value { color: var(--dsw-alias-state-warn-primary); }
+.mega-tree-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; }
+.mega-tree-actions-group { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.mega-tree-ended { color: var(--dsw-alias-label-secondary); font-size: 12px; }
+
+/* Board: status groups, each a responsive grid of cards. */
+.mega-board-groups { display: grid; gap: 18px; }
+.mega-group { display: grid; gap: 8px; min-width: 0; }
+.mega-group-heading { display: flex; align-items: center; gap: 8px; }
+.mega-group-heading h3 { font-weight: 600; }
+.mega-column-count { color: var(--dsw-alias-label-secondary); font-size: 12px; font-variant-numeric: tabular-nums; }
+.mega-column-empty { padding: 18px 4px; text-align: center; color: var(--dsw-alias-label-tertiary); font-size: 12px; }
+.mega-card-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(280px, 100%), 1fr)); gap: 10px; align-items: start; }
+.mega-task-card {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  padding: 12px;
+  border: 1px solid var(--dsw-alias-border-l1);
+  border-radius: var(--dsw-radius-md);
+  background: var(--dsw-alias-bg-base);
+  transition: border-color .15s ease;
+}
+.mega-task-card:hover { border-color: var(--dsw-alias-border-l2); }
+.mega-task-card[data-selected="true"] { border-color: var(--dsw-alias-brand-primary); box-shadow: 0 0 0 1px var(--dsw-alias-brand-primary); }
+.mega-task-select { display: block; width: 100%; padding: 0; text-align: left; border: 0; color: inherit; background: transparent; cursor: pointer; }
+.mega-task-select:hover .mega-task-title { color: var(--dsw-alias-brand-primary); }
+.mega-task-topline { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; }
+.mega-task-title { display: -webkit-box; margin-top: 8px; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 3; font-size: 13px; font-weight: 600; line-height: 1.45; overflow-wrap: anywhere; }
+.mega-task-progress { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; color: var(--dsw-alias-label-secondary); font-size: 12px; overflow-wrap: anywhere; }
+.mega-task-meta { display: flex; flex-wrap: wrap; gap: 2px 6px; color: var(--dsw-alias-label-secondary); font-size: 11px; overflow-wrap: anywhere; }
+.mega-task-meta span + span::before { content: '·'; margin-right: 6px; }
+.mega-task-budget { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; color: var(--dsw-alias-label-secondary); font-size: 11px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.mega-task-flags { display: flex; flex-wrap: wrap; gap: 5px; }
+.mega-flag { padding: 2px 6px; border-radius: var(--dsw-radius-xs); color: var(--dsw-alias-state-warn-primary); background: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 9%, transparent); font-size: 11px; }
+.mega-flag[data-tone="error"] { color: var(--dsw-alias-state-error-primary); background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 9%, transparent); }
+
+/* Budget: one compact line in cards, a meter with context in details. */
+.mega-budget { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; font-variant-numeric: tabular-nums; }
+.mega-budget-amount { font-weight: 600; }
+.mega-budget-unit { color: var(--dsw-alias-label-secondary); font-size: 12px; }
+.mega-budget .mega-meter, .mega-budget .mega-tree-meta, .mega-budget .mega-flag { flex: 1 1 100%; }
+.mega-meter { display: block; width: 100%; height: 8px; margin: 0; accent-color: var(--dsw-alias-brand-primary); }
+.mega-meter[data-alert="true"] { accent-color: var(--dsw-alias-state-warn-primary); }
+
+/* Organization tree: compact chart by default, indented detail on demand. */
+.mega-org-panel { box-shadow: inset 0 2px 0 var(--dsw-alias-brand-primary); }
+.mega-org-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.mega-org-legend-item { padding: 2px 8px; border: 1px solid var(--dsw-alias-border-l1); border-radius: 999px; color: var(--dsw-alias-label-secondary); background: var(--dsw-alias-bg-base); font-size: 11px; white-space: nowrap; }
 .mega-chart-scroll { overflow-x: auto; padding: 2px 0 6px; }
 .mega-chart { display: flex; margin: 0; padding: 0; list-style: none; }
 .mega-chart > li { margin: 0 auto; }
@@ -16904,34 +17057,61 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
 .mega-org-objective { flex: 1 1 160px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 600; }
 .mega-org-progress { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--dsw-alias-label-secondary); font-size: 12px; }
 .mega-org-warning { display: block; color: var(--dsw-alias-state-warn-primary); font-size: 11px; }
+
+/* Long text: a one-line brief that expands in place. */
 .mega-longtext { min-width: 0; }
 .mega-longtext-summary { cursor: pointer; color: var(--dsw-alias-label-secondary); overflow-wrap: anywhere; }
 .mega-longtext-body { margin-top: 6px !important; max-height: 280px; overflow: auto; color: var(--dsw-alias-label-secondary); white-space: pre-wrap; overflow-wrap: anywhere; }
-.mega-detail-header { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 10px; margin-bottom: 14px; }
+
+/* Details: primary content left, controls and diagnostics right. */
+.mega-detail-header { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 10px; }
 .mega-detail-title { min-width: 0; overflow-wrap: anywhere; }
-.mega-detail-id { margin-top: 4px !important; color: var(--dsw-alias-label-secondary); font-size: 12px; }
-.mega-detail-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
-.mega-detail-section { min-width: 0; padding-top: 12px; border-top: 1px solid var(--dsw-alias-border-l2); }
-.mega-detail-section[data-wide="true"] { grid-column: 1 / -1; }
+.mega-detail-id { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 8px !important; color: var(--dsw-alias-label-secondary); font-size: 12px; }
+.mega-detail-columns { display: grid; grid-template-columns: minmax(0, 1.7fr) minmax(280px, 1fr); gap: 0 28px; align-items: start; margin-top: 14px; }
+.mega-detail-col { display: grid; min-width: 0; }
+.mega-detail-section { min-width: 0; padding: 14px 0; border-top: 1px solid var(--dsw-alias-border-l1); }
 .mega-detail-section > h3 { margin-bottom: 8px; }
+.mega-collapsible { min-width: 0; margin-top: 10px; }
+.mega-detail-section.mega-collapsible { margin-top: 0; }
+.mega-collapsible-summary { display: flex; align-items: center; gap: 8px; cursor: pointer; list-style: none; }
+.mega-collapsible-summary::-webkit-details-marker { display: none; }
+.mega-collapsible-summary::before {
+  content: '';
+  flex: none;
+  width: 0;
+  height: 0;
+  border-top: 4px solid transparent;
+  border-bottom: 4px solid transparent;
+  border-left: 5px solid var(--dsw-alias-label-secondary);
+  transition: transform .15s ease;
+}
+.mega-collapsible[open] > .mega-collapsible-summary::before { transform: rotate(90deg); }
+.mega-collapsible-body { margin-top: 10px; }
 .mega-definition-list { display: grid; grid-template-columns: minmax(110px, .45fr) minmax(0, 1fr); gap: 7px 12px; margin: 0; }
 .mega-definition-list dt { color: var(--dsw-alias-label-secondary); }
 .mega-definition-list dd { min-width: 0; margin: 0; overflow-wrap: anywhere; }
 .mega-list { margin: 6px 0 0; padding-left: 20px; }
 .mega-list li + li { margin-top: 5px; }
 .mega-chip-list { display: flex; flex-wrap: wrap; gap: 6px; }
-.mega-chip { padding: 3px 7px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 999px; color: var(--dsw-alias-label-secondary); background: var(--dsw-alias-bg-base); font-size: 11px; overflow-wrap: anywhere; }
+.mega-chip { padding: 3px 7px; border: 1px solid var(--dsw-alias-border-l1); border-radius: 999px; color: var(--dsw-alias-label-secondary); background: var(--dsw-alias-bg-base); font-size: 11px; overflow-wrap: anywhere; }
 .mega-value { color: var(--dsw-alias-label-secondary); white-space: pre-wrap; overflow-wrap: anywhere; }
-.mega-meter { display: block; width: 100%; height: 10px; margin-top: 8px; accent-color: var(--dsw-alias-brand-primary); }
-.mega-meter[data-alert="true"] { accent-color: var(--dsw-alias-state-warn-primary); }
-.mega-form { display: grid; gap: 12px; margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--dsw-alias-border-l2); }
+.mega-board a { color: var(--dsw-alias-brand-primary); }
+.mega-timeline { margin: 0; padding: 0; list-style: none; }
+.mega-timeline-item { padding: 10px 0; border-top: 1px solid var(--dsw-alias-border-l1); }
+.mega-timeline-item:first-child { border-top: 0; padding-top: 0; }
+.mega-timeline-heading { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px 12px; }
+.mega-timeline-time { color: var(--dsw-alias-label-tertiary); font-size: 11px; }
+.mega-timeline-data { margin-top: 5px; color: var(--dsw-alias-label-secondary); overflow-wrap: anywhere; font-size: 12px; }
+
+/* Forms and actions. */
+.mega-form { display: grid; gap: 12px; margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--dsw-alias-border-l1); }
 .mega-form-row { display: grid; gap: 6px; }
 .mega-form-row label, .mega-form-label { color: var(--dsw-alias-label-secondary); font-size: 12px; font-weight: 600; }
 .mega-input {
   width: 100%;
   min-height: 36px;
   padding: 8px 10px;
-  border: 1px solid var(--dsw-alias-border-l3);
+  border: 1px solid var(--dsw-alias-border-l2);
   border-radius: var(--dsw-radius-sm);
   color: var(--dsw-alias-label-primary);
   background: var(--dsw-alias-bg-base);
@@ -16943,11 +17123,12 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
 .mega-action-reason { flex: 1 1 220px; min-width: 0; }
 .mega-reassign { display: flex; flex: 1 1 260px; gap: 8px; }
 .mega-reassign .mega-input { min-width: 0; }
-.mega-artifact { padding: 10px; border: 1px solid var(--dsw-alias-border-l2); border-radius: var(--dsw-radius-sm); background: var(--dsw-alias-bg-base); }
+.mega-artifact { padding: 10px; border: 1px solid var(--dsw-alias-border-l1); border-radius: var(--dsw-radius-sm); background: var(--dsw-alias-bg-base); }
 .mega-artifact + .mega-artifact { margin-top: 8px; }
 .mega-artifact-title { font-weight: 600; overflow-wrap: anywhere; }
 .mega-artifact-meta { margin-top: 4px !important; color: var(--dsw-alias-label-secondary); font-size: 12px; overflow-wrap: anywhere; }
-.mega-main-tabs { margin-bottom: 18px; }
+
+/* Settings. */
 .mega-settings-default { display: grid; gap: 12px; }
 .mega-settings-heading, .mega-settings-tree-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; }
 .mega-settings-current { color: var(--dsw-alias-label-secondary); font-size: 12px; }
@@ -16957,30 +17138,25 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
 .mega-settings-mode { flex: 1 1 180px; max-width: 260px; }
 .mega-settings-hot-save { margin-top: 12px; }
 .mega-settings-error { margin-top: 8px !important; color: var(--dsw-alias-state-error-primary); font-size: 12px; }
-.mega-settings-tree + .mega-settings-tree { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--dsw-alias-border-l2); }
+.mega-settings-tree + .mega-settings-tree { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--dsw-alias-border-l1); }
 .mega-settings-tree-title { min-width: 0; overflow-wrap: anywhere; }
 .mega-settings-tree-title code { display: block; margin-top: 2px; color: var(--dsw-alias-label-secondary); }
 .mega-settings-values { display: flex; flex-wrap: wrap; gap: 5px 16px; margin: 8px 0 12px; font-size: 12px; }
 .mega-settings-values > div { display: inline-flex; flex-wrap: wrap; gap: 4px; }
 .mega-settings-values dt { color: var(--dsw-alias-label-secondary); }
 .mega-settings-values dd { margin: 0; overflow-wrap: anywhere; }
-.mega-board a { color: var(--dsw-alias-brand-primary); }
-.mega-timeline { margin: 0; padding: 0; list-style: none; }
-.mega-timeline-item { padding: 10px 0; border-top: 1px solid var(--dsw-alias-border-l2); }
-.mega-timeline-item:first-child { border-top: 0; padding-top: 0; }
-.mega-timeline-heading { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px 12px; }
-.mega-timeline-time { color: var(--dsw-alias-label-tertiary); font-size: 11px; }
-.mega-timeline-data { margin-top: 5px; color: var(--dsw-alias-label-secondary); overflow-wrap: anywhere; font-size: 12px; }
-.mega-empty { padding: 36px 20px; text-align: center; border: 1px dashed var(--dsw-alias-border-l3); border-radius: var(--dsw-radius-lg); background: var(--dsw-alias-bg-layer-1); }
+
+.mega-empty { padding: 36px 20px; text-align: center; border: 1px dashed var(--dsw-alias-border-l2); border-radius: var(--dsw-radius-lg); background: var(--dsw-alias-bg-layer-1); }
 .mega-empty p { margin-top: 8px !important; color: var(--dsw-alias-label-secondary); }
 .mega-visually-hidden { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+@media (max-width: 900px) {
+  .mega-detail-columns { grid-template-columns: minmax(0, 1fr); }
+}
 @media (max-width: 760px) {
-  .mega-board { padding-top: 18px; }
-  .mega-header { flex-direction: column; }
+  .mega-board { padding-top: 16px; }
+  .mega-header { align-items: flex-start; }
   .mega-header-actions { justify-content: flex-start; }
-  .mega-kanban { grid-template-columns: 1fr; overflow: visible; }
-  .mega-detail-grid { grid-template-columns: 1fr; }
-  .mega-detail-section[data-wide="true"] { grid-column: auto; }
+  .mega-tree-head { flex-direction: column; }
   .mega-definition-list { grid-template-columns: 1fr; gap: 2px; }
   .mega-definition-list dd + dt { margin-top: 8px; }
   .mega-action-bar, .mega-reassign, .mega-settings-controls { align-items: stretch; flex-direction: column; }
@@ -17021,50 +17197,43 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
     function Header({ t, board, action, sessionScoped }) {
       const capabilities = board.snapshot?.capabilities;
       const needsRecovery = (board.snapshot?.recovery?.interrupted?.length ?? 0) > 0;
+      const capabilityText = capabilities ? `${t("dynamicOrganization")}: ${capabilities.dynamicOrganization ? t("available") : t("unavailable")} \xB7 ${t("nativeSubagents")}: ${capabilities.nativeSubagents ? t("available") : t("unavailable")}` : t("capabilities");
       return h(
-        React.Fragment,
-        null,
+        "header",
+        { className: "mega-header" },
         h(
-          "header",
-          { className: "mega-header" },
-          h(
-            "div",
-            { className: "mega-header-copy" },
-            h("h1", null, t(sessionScoped ? "sessionTitle" : "title")),
-            h("p", { className: "mega-subtitle" }, t(sessionScoped ? "sessionSubtitle" : "subtitle"))
-          ),
-          h(
-            "div",
-            { className: "mega-header-actions" },
-            h("button", { type: "button", className: "mega-button", onClick: board.reload }, t("refresh")),
-            needsRecovery ? h("button", {
-              type: "button",
-              className: "mega-button",
-              "data-variant": "primary",
-              disabled: Boolean(action.pending),
-              onClick: () => void action.run(taskActionRequest({
-                type: "start",
-                commandId: globalThis.crypto.randomUUID()
-              }))
-            }, action.pending === "start" ? t("actionPending") : t("resumeScheduler")) : null
-          )
+          "div",
+          { className: "mega-header-copy" },
+          h("h1", null, t(sessionScoped ? "sessionTitle" : "title")),
+          h("p", { className: "mega-subtitle" }, t(sessionScoped ? "sessionSubtitle" : "subtitle"))
         ),
         h(
           "div",
-          { className: "mega-connection" },
+          { className: "mega-header-actions" },
           h(
             "span",
-            { className: "mega-connection-group" },
+            { className: "mega-connection", title: capabilityText },
             h("span", { className: "mega-live-dot", "data-connected": board.connected ? "true" : "false", "aria-hidden": true }),
-            h("span", { role: "status" }, board.connected ? t("connected") : board.loading ? t("connecting") : t("disconnected"))
+            h("span", { role: "status" }, board.connected ? t("connected") : board.loading ? t("connecting") : t("disconnected")),
+            h("span", null, `${t("revision")} ${board.snapshot?.revision ?? "\u2014"}`)
           ),
-          h("span", null, `${t("revision")}: ${board.snapshot?.revision ?? "\u2014"}`),
-          capabilities ? h(
-            "span",
-            { className: "mega-capabilities", "aria-label": t("capabilities") },
-            h("span", null, `${t("dynamicOrganization")}: ${capabilities.dynamicOrganization ? t("available") : t("unavailable")}`),
-            h("span", null, `${t("nativeSubagents")}: ${capabilities.nativeSubagents ? t("available") : t("unavailable")}`)
-          ) : null
+          needsRecovery ? h("button", {
+            type: "button",
+            className: "mega-button",
+            "data-variant": "primary",
+            "data-small": "true",
+            disabled: Boolean(action.pending),
+            onClick: () => void action.run(taskActionRequest({
+              type: "start",
+              commandId: globalThis.crypto.randomUUID()
+            }))
+          }, action.pending === "start" ? t("actionPending") : t("resumeScheduler")) : null,
+          h("button", {
+            type: "button",
+            className: "mega-button",
+            "data-small": "true",
+            onClick: board.reload
+          }, t("refresh"))
         )
       );
     }
@@ -17100,6 +17269,115 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
         )))
       );
     }
+    function TreePanel({
+      tree,
+      root,
+      summary,
+      t,
+      locale: locale2,
+      sessionScoped,
+      action,
+      navigation: navigation2,
+      adminOpen,
+      onToggleAdmin,
+      onShowDelivery,
+      onExecuteTree,
+      canAddAdmin
+    }) {
+      const terminal2 = isTerminalTask(root);
+      const unit = root?.budget?.unit ?? "tokens";
+      const pending = Boolean(action.pending);
+      const stats = [
+        { label: t("taskCount"), value: formatNumber(summary.total, locale2) },
+        { label: t("failedCount"), value: formatNumber(summary.failed, locale2), tone: summary.failed > 0 ? "error" : null },
+        { label: t("blockedCount"), value: formatNumber(summary.blocked, locale2), tone: summary.blocked > 0 ? "warn" : null },
+        { label: t("used"), value: formatNumber(summary.used, locale2), unit },
+        ...summary.reserved > 0 ? [{ label: t("reserved"), value: formatNumber(summary.reserved, locale2), unit }] : [],
+        {
+          label: t("limit"),
+          value: summary.limit === null ? t("unlimited") : formatNumber(summary.limit, locale2),
+          unit: summary.limit === null ? null : unit
+        },
+        { label: t("budgetSource"), value: summary.budgetSource === "override" ? t("sourceOverride") : t("sourceDefault") }
+      ];
+      return h(
+        "section",
+        { className: "mega-panel mega-tree-card", "aria-labelledby": "mega-selected-tree-title" },
+        h(
+          "div",
+          { className: "mega-tree-head" },
+          h(
+            "div",
+            { className: "mega-tree-head-copy" },
+            h("h2", { id: "mega-selected-tree-title", className: "mega-tree-title", title: tree.title }, tree.title),
+            h(
+              "div",
+              { className: "mega-tree-meta" },
+              sessionScoped ? null : h("span", null, `${t("bossSession")} `, h("code", null, tree.bossSessionId)),
+              h("span", null, `${t("created")} ${formatDate(tree.createdAt, locale2)}`),
+              h("span", null, `${t("updated")} ${formatDate(tree.updatedAt, locale2)}`)
+            )
+          ),
+          h(StatusBadge, { task: root, t })
+        ),
+        h("dl", { className: "mega-stat-strip" }, stats.map((stat) => h(
+          "div",
+          {
+            className: "mega-stat",
+            "data-tone": stat.tone ?? "default",
+            key: stat.label
+          },
+          h("dt", { className: "mega-stat-label" }, stat.label),
+          h(
+            "dd",
+            { className: "mega-stat-value" },
+            stat.value,
+            stat.unit ? h("span", { className: "mega-stat-unit" }, stat.unit) : null
+          )
+        ))),
+        h(
+          "div",
+          { className: "mega-tree-actions" },
+          h(
+            "div",
+            { className: "mega-tree-actions-group" },
+            canAction(root, "pause") ? h("button", { type: "button", className: "mega-button", disabled: pending, onClick: () => onExecuteTree("pause") }, t("pauseTree")) : null,
+            canAction(root, "resume") ? h("button", { type: "button", className: "mega-button", disabled: pending, onClick: () => onExecuteTree("resume") }, t("resumeTree")) : null,
+            canAction(root, "cancel") ? h("button", {
+              type: "button",
+              className: "mega-button",
+              "data-variant": "danger",
+              disabled: pending,
+              onClick: () => onExecuteTree("cancel")
+            }, t("cancelTree")) : null,
+            terminal2 ? h("span", { className: "mega-tree-ended" }, t("treeEnded")) : null
+          ),
+          h(
+            "div",
+            { className: "mega-tree-actions-group" },
+            !sessionScoped && navigation2 ? h("button", {
+              type: "button",
+              className: "mega-button mega-icon-button",
+              title: t("openConversation"),
+              "aria-label": t("openConversation"),
+              onClick: () => {
+                const target = bossSessionTarget(tree);
+                if (target) navigation2.openSession(target);
+              }
+            }, "\u2197") : null,
+            h("button", { type: "button", className: "mega-button", onClick: onShowDelivery }, t("finalDelivery")),
+            terminal2 ? null : h("button", {
+              type: "button",
+              className: "mega-button",
+              "data-active": adminOpen ? "true" : "false",
+              disabled: !canAddAdmin || pending,
+              onClick: onToggleAdmin
+            }, t("addAdmin"))
+          )
+        ),
+        adminOpen && !terminal2 ? h(AdminForm, { key: tree.id, tree, t, run: action.run, pending: action.pending, onClose: () => onToggleAdmin(false) }) : null
+      );
+    }
     function MegaBoard({ sessionId, useWorkspaces } = {}) {
       const subscribeLocale = React.useCallback((callback) => locale.subscribe(callback), [locale]);
       const getLocale = React.useCallback(() => locale.getSnapshot(), [locale]);
@@ -17130,6 +17408,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
       const summary = summarizeTree(tree);
       const recovery = board.snapshot?.recovery;
       const showSettings = !sessionScoped && mainTab === "settings";
+      const activeLocale = localeSnapshot.active;
       const selectMainTab = (tab) => {
         setMainTab(tab);
         action.clear();
@@ -17175,6 +17454,10 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
           task: root,
           recursive: true
         }));
+      };
+      const toggleAdmin = (value) => {
+        setAdminOpen(typeof value === "boolean" ? value : (current) => !current);
+        setDetailTab("task");
       };
       return h(
         "main",
@@ -17250,114 +17533,36 @@ ${t("reconnect")}`)
         ) : h(
           React.Fragment,
           null,
-          h(TreeList, { snapshot: visibleSnapshot, tree, onSelect: selectTree, t }),
-          h(
-            "section",
-            { className: "mega-panel", "aria-labelledby": "mega-selected-tree-title" },
-            h(
-              "div",
-              { className: "mega-panel-heading" },
-              h(
-                "div",
-                null,
-                h("h2", { id: "mega-selected-tree-title" }, tree.title),
-                h(
-                  "div",
-                  { className: "mega-tree-meta" },
-                  h("span", null, `${t("rootTask")}: ${tree.rootTaskId}`),
-                  h("span", null, `${t("bossSession")}: ${tree.bossSessionId}`)
-                )
-              ),
-              h(
-                "div",
-                { className: "mega-panel-tools" },
-                h(StatusBadge, { task: root, t }),
-                !sessionScoped && navigation ? h("button", {
-                  type: "button",
-                  className: "mega-button mega-icon-button",
-                  title: t("openConversation"),
-                  "aria-label": t("openConversation"),
-                  onClick: () => {
-                    const target = bossSessionTarget(tree);
-                    if (target) navigation.openSession(target);
-                  }
-                }, "\u2197") : null,
-                h("button", { type: "button", className: "mega-button", onClick: showDelivery }, t("finalDelivery")),
-                h("button", {
-                  type: "button",
-                  className: "mega-button",
-                  "data-active": adminOpen ? "true" : "false",
-                  disabled: !board.snapshot.capabilities.dynamicOrganization || Boolean(action.pending),
-                  onClick: () => {
-                    setAdminOpen((value) => !value);
-                    setDetailTab("task");
-                  }
-                }, t("addAdmin"))
-              )
-            ),
-            h(
-              "div",
-              { className: "mega-summary-grid" },
-              [
-                [t("taskCount"), summary.total],
-                [t("failedCount"), summary.failed],
-                [t("blockedCount"), summary.blocked],
-                [t("used"), `${summary.used} ${root?.budget?.unit ?? "tokens"}`],
-                [t("reserved"), summary.reserved],
-                [t("limit"), summary.limit ?? t("unlimited")],
-                [t("budgetSource"), summary.budgetSource === "override" ? t("sourceOverride") : t("sourceDefault")]
-              ].map(([label, value]) => h(
-                "div",
-                { className: "mega-summary-item", key: label },
-                h("div", { className: "mega-summary-label" }, label),
-                h("div", { className: "mega-summary-value" }, value)
-              ))
-            ),
-            h(
-              "div",
-              { className: "mega-tree-meta" },
-              h("span", null, `${t("created")}: ${formatDate(tree.createdAt, localeSnapshot.active)}`),
-              h("span", null, `${t("updated")}: ${formatDate(tree.updatedAt, localeSnapshot.active)}`)
-            ),
-            h(
-              "div",
-              { className: "mega-panel-tools", style: { marginTop: 12 } },
-              h("button", {
-                type: "button",
-                className: "mega-button",
-                disabled: Boolean(action.pending) || !canAction(root, "pause"),
-                onClick: () => executeTree("pause")
-              }, t("pauseTree")),
-              h("button", {
-                type: "button",
-                className: "mega-button",
-                disabled: Boolean(action.pending) || !canAction(root, "resume"),
-                onClick: () => executeTree("resume")
-              }, t("resumeTree")),
-              h("button", {
-                type: "button",
-                className: "mega-button",
-                "data-variant": "danger",
-                disabled: Boolean(action.pending) || !canAction(root, "cancel"),
-                onClick: () => executeTree("cancel")
-              }, t("cancelTree"))
-            ),
-            adminOpen ? h(AdminForm, { key: tree.id, tree, t, run: action.run, pending: action.pending, onClose: () => setAdminOpen(false) }) : null
-          ),
+          sessionScoped ? null : h(TreeList, { snapshot: visibleSnapshot, tree, onSelect: selectTree, t }),
+          h(TreePanel, {
+            tree,
+            root,
+            summary,
+            t,
+            locale: activeLocale,
+            sessionScoped,
+            action,
+            navigation,
+            adminOpen,
+            onToggleAdmin: toggleAdmin,
+            onShowDelivery: showDelivery,
+            onExecuteTree: executeTree,
+            canAddAdmin: Boolean(board.snapshot.capabilities.dynamicOrganization)
+          }),
           summary.failed > 0 || summary.blocked > 0 ? h(
             "div",
             { className: "mega-alert", "data-tone": summary.failed > 0 ? "error" : "warning", role: "alert" },
             h("p", { className: "mega-alert-title" }, t("treeFailures")),
             h("p", { className: "mega-alert-body" }, t("treeFailuresBody"))
           ) : null,
-          h(BudgetAlerts, { tree, t }),
+          h(BudgetAlerts, { tree, t, locale: activeLocale }),
           h(OrganizationTree, {
             tree,
             selectedTaskId: task?.id,
             onSelect: (id) => selectTask(id, true),
             t
           }),
-          h(Kanban, { tree, selectedTaskId: task?.id, onSelect: selectTask, t }),
+          h(Kanban, { tree, selectedTaskId: task?.id, onSelect: selectTask, t, locale: activeLocale }),
           h(
             "section",
             { className: "mega-panel", ref: detailRef, "aria-label": t("taskDetails") },
@@ -17399,7 +17604,7 @@ ${t("reconnect")}`)
               id: "mega-detail-content",
               role: "tabpanel",
               "aria-labelledby": detailTab === "delivery" ? "mega-delivery-tab" : "mega-task-tab"
-            }, detailTab === "delivery" ? h(FinalDelivery, { tree, t, locale: localeSnapshot.active }) : task ? h(TaskDetails, { task, tree, t, locale: localeSnapshot.active, run: action.run, pending: action.pending }) : h("div", { className: "mega-empty" }, h("h2", null, t("noTask")), h("p", null, t("noTaskBody"))))
+            }, detailTab === "delivery" ? h(FinalDelivery, { tree, t, locale: activeLocale }) : task ? h(TaskDetails, { task, tree, t, locale: activeLocale, run: action.run, pending: action.pending }) : h("div", { className: "mega-empty" }, h("h2", null, t("noTask")), h("p", null, t("noTaskBody"))))
           )
         )) : null,
         showSettings ? h("div", {
@@ -17413,7 +17618,7 @@ ${t("reconnect")}`)
           pending: action.pending,
           createCommandId: () => globalThis.crypto.randomUUID(),
           formatDate,
-          locale: localeSnapshot.active
+          locale: activeLocale
         })) : null
       );
     }
