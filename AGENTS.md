@@ -1,13 +1,14 @@
 # AGENTS.md — mega_dsh 协作指南
 
 本文件写给在本仓库工作的 AI Agent 和开发者：先看这里，再动代码。
-面向人的完整文档在 `docs/`（架构、安装、验证、API 证据）。
+
+只记录稳定的规则、语义与结构。版本号、测试数量、当前进度、已知缺口这类易变信息不在这里维护，以 `package.json` 和 `docs/verification.md` 为准。
 
 ## 1. 项目是什么
 
-- `@mega-dsh/mega`：DeepSeek Harness **0.2.2-rc.1** 的原生插件，提供动态 **Boss—Admin—Worker** 组织、持久化调度器和独立实时看板。
+- `@mega-dsh/mega`：DeepSeek Harness 的原生插件，提供动态 **Boss—Admin—Worker** 组织、持久化调度器和独立实时看板。
 - Mega 与 Standard / PTC / Minimal 等基础 Preset **正交**，它不是 Agent Preset，不替换 Preset 选择器。
-- 当前版本 `0.1.12`；Cordis `4.1.0`；ESM JavaScript；React 来自浏览器 ModuleLoader。
+- 受支持的 DSH 版本以 `package.json` 的 `engines.dsh` 为准（`pnpm run check` 会校验）；其余依赖同样看 `package.json`。
 
 ## 2. 红线（不可违反）
 
@@ -31,8 +32,8 @@
 pnpm install                 # 依赖（仓库自带 .pnpm-store）
 pnpm run build               # esbuild：src/client.js → client.js（已提交，改 UI 必须重建）
 pnpm run check               # node --check 全部 src/scripts/test，并校验 engines.dsh
-pnpm test                    # 单元测试（85 个）
-pnpm run test:integration    # 集成测试（24 个，约 18 秒，脚本模型）
+pnpm test                    # 单元测试
+pnpm run test:integration    # 集成测试（脚本模型 + 真实 DSH 运行时）
 
 # 文档指定的原生示例
 node --test --test-name-pattern="real DSH spawn" test/integration/organization.test.js
@@ -55,7 +56,7 @@ node scripts/inspect-session.js <sessionId> [...]
 | `src/client.js` | 客户端入口与 Slot 注册。 |
 | `src/typert.js` | Host↔Client 远程契约。 |
 | `client.js` | 构建产物（已提交）。 |
-| `cordis.patch.yml` | Bundle 补丁（行 `mega`、`mega-agent`）。 |
+| `cordis.patch.yml` | Bundle 补丁（行 `mega`、`mega-agent`）与调度默认配置。 |
 | `locale/*.json` | 仅插件元信息；界面文案在 `src/ui/locale.js`。 |
 | `test/unit/`、`test/integration/` | 单元 / 集成测试及 helpers。 |
 | `scripts/` | build、check、e2e、inspect。 |
@@ -65,12 +66,12 @@ node scripts/inspect-session.js <sessionId> [...]
 
 - **角色与层级**：Boss = 用户根 Session（depth 0，container，永不执行）；Admin = 原生 spawn depth 1；Worker = depth 2。
 - **状态**：pending / ready / running / blocked / succeeded / failed / cancelled。`blocked` 只留给可行动的原因（如依赖失败）；依赖阻塞的后代在聚合、监督、finalize、恢复中按"已结算但失败"处理。
-- **预算**：每棵 Boss 树独立，默认不限，由用户在 Mega 设置里修改；**只做准入门槛**。已完成的有效结果不会被事后改判，超支记 `budget.overrun` 并标记；超限的树不再准入新执行。固定预留 4000 tokens。
+- **预算**：每棵 Boss 树独立，默认不限，由用户在 Mega 设置里修改；**只做准入门槛**。已完成的有效结果不会被事后改判，超支记 `budget.overrun` 并标记；超限的树不再准入新执行。Host 侧另有固定的执行预留，数值看 `src/host/service.js`。
 - **懒创建**：只有真实的委派或结算才创建 Boss 任务树；普通回答不建树、不发内部纠偏。
 - **结算**：`mega_finalize` 返回精简结果（taskId/status/summary/error）；同一 Turn 已有可见回答时使用 `concludeTurn()`。
 - **一棵 Session 一棵树**：树结束后再委派返回结构化的 `session_objective_finished`，历史树不改写。
 - **调用者身份**：以精确的 `ToolRunContext.agent` 为准。
-- **默认配置**（`cordis.patch.yml`）：`maxDepth 2`、`maxChildren 16`、`maxAgents 64`、`maxConcurrent 4`、`maxAttempts 3`、`taskTimeoutMs 600000`（仅 Worker；Admin 协调无总时限）、`allowNestedAdmins false`。
+- **调度上限与超时**：层级、直接子任务数、全局 Agent 数、并发、尝试次数、超时的默认值都在 `cordis.patch.yml`。要点：等待后代的协调者不占用 Worker 准入名额；Admin 协调没有总时限，Worker 有执行期限。
 
 ## 6. UI 结构约定（改动时保持）
 
@@ -96,7 +97,7 @@ node scripts/inspect-session.js <sessionId> [...]
 2. 改核心 → 补单元测试（确定性、注入计时器）；改 Host / 客户端契约 → 补集成测试。
 3. 改 UI → 运行 `pnpm run build`，并把 `client.js` 一起提交。
 4. `pnpm run check`、`pnpm test`、`pnpm run test:integration` 全部通过。
-5. 更新 `docs/verification.md`（测试数量、证据、限制）和 `README.md` 里的计数。
+5. 同步更新 `docs/verification.md` 与 `README.md` 中受影响的说明。
 6. 升 `package.json` 版本 → `plugin_manager` 先 `remove_bundle` 再 `install_bundle`（目标用绝对路径）→ 确认 `application: applied` → 提示用户刷新页面。
 7. 不 push，除非用户明确要求。
 
@@ -114,16 +115,8 @@ node scripts/inspect-session.js <sessionId> [...]
 - 客户端改动后需要刷新页面（未运行 `dev:web` 时 HMR 不会自动重载）；不要另起 Web 服务器。
 - 视觉验收：在连接了 browser-use 的 Session 里，用 `mcp__playwright-mcp__*` 打开真实 GUI 页面截图检查（浅色、深色主题各一次），把结论写进 `docs/verification.md`；没有截图就不写"已验收"。
 
-## 10. 已知限制
+## 10. Git
 
-- `assigneeId` 不改变原生路由。
-- Activation 被 reject 时可能漏记已观察到的 token 用量。
-- 同名且 URI 为空的 artifact 在聚合时会合并。
-- 一个 Mega Session 只拥有一棵 Boss 树。
-- 看板的浏览器视觉验收尚未完成；需要在连接了 browser-use 的 Session 中进行（见第 2 节）。
-
-## 11. Git
-
-- 分支 `main`，远程 `origin`（`git@github.com:feida-zoo/mega_dsh.git`）；目前只有本地提交，未 push。
+- 分支 `main`，远程 `origin`（`git@github.com:feida-zoo/mega_dsh.git`）。
 - 提交信息用 Conventional Commits（`feat` / `fix` / `refactor` / `docs` / `test`）。
-- `artifacts/` 不提交。
+- `artifacts/` 与 `.playwright-mcp/` 不提交。

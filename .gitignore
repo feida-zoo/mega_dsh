@@ -4,6 +4,7 @@ coverage/
 .dsh-test/
 artifacts/test-*
 artifacts/real-e2e/
+.playwright-mcp/
 scripts/e2e/*.local.patch.yml
 *.log
 .DS_Store
