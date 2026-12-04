@@ -6,7 +6,7 @@ The final local commands are run without installing or triggering Mega in the us
 
 | Command | Result | Meaning |
 | --- | --- | --- |
-| `pnpm test` | **78 passed, 0 failed** | Deterministic scheduler, per-tree hot budgets, native parent replacement, result-semantics, Session filtering, archive recovery and UI pure-function unit tests |
+| `pnpm test` | **79 passed, 0 failed** | Deterministic scheduler, per-tree hot budgets, native parent replacement, result-semantics, Session filtering, archive recovery and UI pure-function unit tests |
 | `pnpm run test:integration` | **24 passed, 0 failed** | Real Cordis/AgentLoop/Session/Subagent/Remote runtime with scripted models, including nonblocking Boss interactivity, persisted budget settings, cross-fiber injection, native Admin replacement and supervision presentation |
 | `pnpm run build` | Browser bundle generated successfully | `client.js` is rebuilt from `src/client.js` and UI modules |
 | `pnpm run check` | Syntax and target-version checks passed | Host, Client source, scripts and tests |
@@ -144,6 +144,15 @@ A user-run Session completed normally, and the user reported three board defects
 - **The organization tree is the primary structural view.** It moved from a narrow lower-left column to a full-width panel directly under the selected tree, above the seven-status board. Rows now carry real connectors (`guides` / `last` computed from the authoritative parent/child graph), role badges (filled Boss, outlined Admin, neutral Worker), status pills, a one-line objective and a one-line progress brief, plus a node/level/role legend. Selecting a node reveals the details panel below.
 
 This revision is verified by unit tests of the projection functions, `pnpm run build`, `pnpm run check` and live Client Slot inspection after installation. No browser screenshot or visual pass was available, so the rendered appearance in light and dark themes is not claimed as verified.
+
+### Compact organization chart and composer Mega indicator (0.1.11)
+
+A user screenshot of the 0.1.10 board showed two remaining problems: the organization tree still read as a long indented list, and the Mega indicator sat among the Session header utilities where a non-interactive badge does not belong and is rarely noticed.
+
+- **Compact chart is the default.** The organization panel now opens in a top-down chart: small cards (role badge, status pill, two-line objective) joined by real connectors, with the Boss on top and each level centered below its parent. A **精简 / 详细** toggle switches to the previous indented list with objectives and progress briefs. The chart is built from the same authoritative parent/child graph; a cycle is cut at the first repeated ancestor and an orphan stays visible as an extra root. The real Boss root always leads, so an orphan can never be drawn above it.
+- **The Mega indicator moved to the composer.** The badge left `conversation.session.header.utilities` and is now registered in `conversation.input.left`, which the host renders immediately after the permission and plan controls in the composer tool row. It is a brand-tinted pill matching the 28px tool-row controls and appears only for Sessions whose authoritative binding is `mega`.
+
+Verified by unit tests of the nested projection (79 unit tests), `pnpm run build`, `pnpm run check` and live Client Slot inspection after installation. No browser screenshot was available, so the rendered chart geometry and pill alignment are not claimed as visually verified.
 
 ## Not executed
 

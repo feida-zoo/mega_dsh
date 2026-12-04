@@ -35,8 +35,11 @@ window.__ModuleLoader__.load({
           const disposeSessionView = inner.slots.inject('conversation.view', () => inner.slots.register({
             name: 'conversation.view', id: 'mega', order: 20, label: () => 'Mega', locale: NS,
           }, MegaBoard))
-          const disposeBadge = inner.slots.inject('conversation.session.header.utilities', () => inner.slots.register({
-            name: 'conversation.session.header.utilities', id: 'mega-mode-badge', order: 5,
+          // The Mega indicator belongs in the composer tool row, right after the
+          // permission and plan controls; the Session header utilities are for
+          // interactive controls and are rarely looked at while reading a Session.
+          const disposeBadge = inner.slots.inject('conversation.input.left', () => inner.slots.register({
+            name: 'conversation.input.left', id: 'mega-mode-badge', order: 5,
           }, MegaSessionBadge))
           inner.effect(() => () => {
             disposeBadge()

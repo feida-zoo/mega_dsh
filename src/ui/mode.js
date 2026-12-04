@@ -135,7 +135,7 @@ const modeStyles = String.raw`
 .mega-mode-switch[data-enabled="true"] .mega-mode-track { background: var(--dsw-alias-brand-primary); }
 .mega-mode-switch[data-enabled="true"] .mega-mode-thumb { transform: translateX(10px); }
 .mega-mode-error { display: inline-flex; width: 14px; height: 14px; align-items: center; justify-content: center; margin-left: 3px; border-radius: 50%; color: var(--dsw-alias-bg-base); background: var(--dsw-alias-state-error-primary); font-size: 10px; font-weight: 700; }
-.mega-session-badge { display: inline-flex; align-items: center; gap: 4px; padding: 2px 4px; color: var(--dsw-alias-brand-primary); font-size: 11px; font-weight: 500; line-height: 18px; white-space: nowrap; }
+.mega-session-badge { display: inline-flex; flex: none; align-items: center; gap: 5px; height: 28px; padding: 0 10px; border: 1px solid color-mix(in srgb, var(--dsw-alias-brand-primary) 30%, transparent); border-radius: 999px; color: var(--dsw-alias-brand-primary); background: color-mix(in srgb, var(--dsw-alias-brand-primary) 10%, transparent); font-size: 12px; font-weight: 600; line-height: 1; white-space: nowrap; }
 .mega-session-badge svg { flex: none; }
 @media (prefers-reduced-motion: reduce) { .mega-mode-track, .mega-mode-thumb { transition: none; } }
 `

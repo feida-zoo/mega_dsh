@@ -84,7 +84,8 @@ export function organizationRows(tasks = []) {
     }
   }
   for (const list of children.values()) list.sort(compareTasks)
-  roots.sort(compareTasks)
+  // The real Boss root leads; an orphan or a detached task never precedes it.
+  roots.sort((left, right) => Number(Boolean(left.parentId)) - Number(Boolean(right.parentId)) || compareTasks(left, right))
 
   const rows = []
   const visited = new Set()
@@ -125,6 +126,59 @@ export function organizationRows(tasks = []) {
 }
 
 export const ORG_ROLES = Object.freeze(['boss', 'admin', 'worker'])
+
+/**
+ * Nest the authoritative parent/child graph for the compact chart. A cycle is
+ * cut at the first repeated ancestor (and that ancestor is flagged), while an
+ * orphan stays visible as an extra root instead of disappearing.
+ */
+export function organizationTree(tasks = []) {
+  const byId = new Map(tasks.map(task => [task.id, task]))
+  const children = new Map(tasks.map(task => [task.id, []]))
+  const roots = []
+  for (const task of tasks) {
+    if (task.parentId && byId.has(task.parentId) && task.parentId !== task.id) {
+      children.get(task.parentId).push(task)
+    } else {
+      roots.push(task)
+    }
+  }
+  for (const list of children.values()) list.sort(compareTasks)
+  // The real Boss root leads; an orphan or a detached task never precedes it.
+  roots.sort((left, right) => Number(Boolean(left.parentId)) - Number(Boolean(right.parentId)) || compareTasks(left, right))
+
+  const nodes = new Map()
+  const visited = new Set()
+  const build = (task, ancestry) => {
+    visited.add(task.id)
+    const cyclic = ancestry.has(task.id) || task.parentId === task.id
+    const nextAncestry = new Set(ancestry).add(task.id)
+    const node = {
+      task,
+      cyclic,
+      orphan: Boolean(task.parentId) && !byId.has(task.parentId),
+      children: [],
+    }
+    nodes.set(task.id, node)
+    if (!cyclic) {
+      for (const child of children.get(task.id) ?? []) {
+        if (nextAncestry.has(child.id)) {
+          const ancestor = nodes.get(child.id)
+          if (ancestor) ancestor.cyclic = true
+          continue
+        }
+        node.children.push(build(child, nextAncestry))
+      }
+    }
+    return node
+  }
+  const result = roots.map(task => build(task, new Set()))
+  // A cycle has no root, so explicitly retain every otherwise unreachable task.
+  for (const task of [...tasks].sort(compareTasks)) {
+    if (!visited.has(task.id)) result.push(build(task, new Set()))
+  }
+  return result
+}
 
 /** Role counts and authoritative depth span for the organization tree legend. */
 export function organizationSummary(tasks = []) {

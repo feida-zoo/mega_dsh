@@ -88,7 +88,7 @@ The board does not mutate task records locally. Tree selection and expanded deta
 
 The same `MegaBoard` component is registered as a Session view at `conversation.view` with `id: mega` and `order: 20`, after Chat and Trajectory. When its public props contain `sessionId`, the snapshot is strictly filtered by `tree.bossSessionId === sessionId`; unknown Sessions never fall back to another tree.
 
-The public Slot registry is global, so the accepted fallback allows the Mega Tab on all Sessions. Ordinary Sessions show an explicit off/empty state. A compact badge in `conversation.session.header.utilities` renders only when the authoritative `executionMode` binding is `mega`, including before the first task is created.
+The public Slot registry is global, so the accepted fallback allows the Mega Tab on all Sessions. Ordinary Sessions show an explicit off/empty state. A compact pill in `conversation.input.left` (the composer tool row, right after the permission control) renders only when the authoritative `executionMode` binding is `mega`, including before the first task is created.
 
 The global selected-tree action calls public `ctx.uiWorkspace.openSession()` with `tree.bossSessionId`. It never opens a child execution entity. This opens the Conversation and preserves the Session's existing view selection rather than claiming to force Chat.
 

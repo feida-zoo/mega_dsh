@@ -9,6 +9,7 @@ import {
   isLongText,
   organizationRows,
   organizationSummary,
+  organizationTree,
   progressBrief,
   safeHttpUrl,
   stringifyValue,
@@ -196,7 +197,7 @@ export function createTaskViews(React) {
         onClick: () => onSelect(task.id),
       },
         h('span', { className: 'mega-org-topline' },
-          h('span', { className: 'mega-org-role' }, t(`role.${task.role}`)),
+          h('span', { className: 'mega-role-badge', 'data-role': task.role }, t(`role.${task.role}`)),
           h(StatusBadge, { task, t }),
           h('span', { className: 'mega-org-objective', title: task.objective }, task.objective)),
         progress
@@ -210,33 +211,82 @@ export function createTaskViews(React) {
           : null))
   }
 
+  /** One compact chart card; its children hang below it as a nested list. */
+  function ChartNode({ node, selectedTaskId, onSelect, t }) {
+    const { task } = node
+    return h('li', { className: 'mega-chart-item' },
+      h('button', {
+        type: 'button',
+        className: 'mega-chart-node',
+        'data-role': task.role,
+        'data-active': task.id === selectedTaskId ? 'true' : 'false',
+        'aria-pressed': task.id === selectedTaskId,
+        title: task.objective,
+        onClick: () => onSelect(task.id),
+      },
+        h('span', { className: 'mega-chart-topline' },
+          h('span', { className: 'mega-role-badge', 'data-role': task.role }, t(`role.${task.role}`)),
+          h(StatusBadge, { task, t })),
+        h('span', { className: 'mega-chart-objective' }, task.objective),
+        node.cyclic || node.orphan
+          ? h('span', { className: 'mega-org-warning' }, node.cyclic ? t('cyclicReference') : t('orphanTask'))
+          : null),
+      node.children.length
+        ? h('ul', { className: 'mega-chart-children' }, node.children.map(child => h(ChartNode, {
+          key: child.task.id,
+          node: child,
+          selectedTaskId,
+          onSelect,
+          t,
+        })))
+        : null)
+  }
+
   /**
-   * The organization tree is the primary structural view: real connectors,
-   * role badges and one-line nodes make Boss → Admin → Worker obvious.
+   * The organization tree is the primary structural view. The default compact
+   * mode is a top-down chart of small cards with real connectors; the detailed
+   * mode keeps the indented list with objectives and progress briefs.
    */
   function OrganizationTree({ tree, selectedTaskId, onSelect, t }) {
-    const rows = organizationRows(tree.tasks)
+    const [mode, setMode] = React.useState('compact')
     const ids = new Set(tree.tasks.map(task => task.id))
     const summary = organizationSummary(tree.tasks)
+    const modeButton = (value, label) => h('button', {
+      type: 'button',
+      className: 'mega-button',
+      'data-small': 'true',
+      'data-active': mode === value ? 'true' : 'false',
+      'aria-pressed': mode === value,
+      onClick: () => setMode(value),
+    }, label)
     return h('section', { className: 'mega-panel mega-org-panel', 'aria-labelledby': 'mega-organization-title' },
       h('div', { className: 'mega-panel-heading' },
         h('h2', { id: 'mega-organization-title' }, t('organization')),
-        h('div', { className: 'mega-org-legend', 'aria-label': t('organizationLegend') },
-          h('span', { className: 'mega-org-legend-item' }, `${t('nodeCount')} ${summary.total}`),
-          h('span', { className: 'mega-org-legend-item' }, `${t('levelCount')} ${summary.levels}`),
-          summary.roles.map(({ role, count }) => h('span', {
-            className: 'mega-org-legend-item',
-            'data-role': role,
-            key: role,
-          }, `${t(`role.${role}`)} ${count}`)))),
-      h('ul', { className: 'mega-org-list' }, rows.map(row => h(OrgRow, {
-        key: row.task.id,
-        row,
-        ids,
-        selected: row.task.id === selectedTaskId,
-        onSelect,
-        t,
-      }))))
+        h('div', { className: 'mega-panel-tools' },
+          h('div', { className: 'mega-org-legend', 'aria-label': t('organizationLegend') },
+            h('span', { className: 'mega-org-legend-item' }, `${t('nodeCount')} ${summary.total}`),
+            h('span', { className: 'mega-org-legend-item' }, `${t('levelCount')} ${summary.levels}`),
+            summary.roles.map(({ role, count }) => h('span', {
+              className: 'mega-role-badge',
+              'data-role': role,
+              key: role,
+            }, `${t(`role.${role}`)} ${count}`))),
+          h('div', { className: 'mega-panel-tools', role: 'group', 'aria-label': t('orgViewMode') },
+            modeButton('compact', t('orgCompact')),
+            modeButton('detailed', t('orgDetailed'))))),
+      mode === 'compact'
+        ? h('div', { className: 'mega-chart-scroll' }, organizationTree(tree.tasks).map(node => h('ul', {
+          className: 'mega-chart',
+          key: node.task.id,
+        }, h(ChartNode, { node, selectedTaskId, onSelect, t }))))
+        : h('ul', { className: 'mega-org-list' }, organizationRows(tree.tasks).map(row => h(OrgRow, {
+          key: row.task.id,
+          row,
+          ids,
+          selected: row.task.id === selectedTaskId,
+          onSelect,
+          t,
+        }))))
   }
 
   function ArtifactList({ artifacts, t }) {

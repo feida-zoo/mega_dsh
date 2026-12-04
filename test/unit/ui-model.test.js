@@ -19,6 +19,7 @@ import {
   isMegaSession,
   organizationRows,
   organizationSummary,
+  organizationTree,
   parseAdminForm,
   parseBudgetInput,
   progressBrief,
@@ -130,6 +131,36 @@ test('organization rows carry connector guides and last-child flags for a visibl
   assert.deepEqual(rows.map(row => row.last), [true, false, true, true, true])
   // Every guide list is exactly as long as the depth, so connectors never misalign.
   for (const row of rows) assert.equal(row.guides.length, row.depth)
+})
+
+test('compact organization tree nests children, cuts cycles, and keeps orphans as roots', () => {
+  const root = makeTask('root', { role: 'boss' })
+  const a = makeTask('a', { parentId: 'root', role: 'admin', metadata: { order: 1 } })
+  const b = makeTask('b', { parentId: 'root', role: 'admin', metadata: { order: 2 } })
+  const a1 = makeTask('a1', { parentId: 'a', metadata: { order: 1 } })
+  const orphan = makeTask('orphan', { parentId: 'absent' })
+  const [tree, orphanRoot] = organizationTree([root, a, b, a1, orphan])
+  assert.equal(tree.task.id, 'root')
+  assert.deepEqual(tree.children.map(node => node.task.id), ['a', 'b'])
+  assert.deepEqual(tree.children[0].children.map(node => node.task.id), ['a1'])
+  assert.equal(tree.children[1].children.length, 0)
+  assert.equal(orphanRoot.task.id, 'orphan')
+  assert.equal(orphanRoot.orphan, true)
+  assert.equal(tree.orphan, false)
+
+  const cycleA = makeTask('cycle-a', { parentId: 'cycle-b' })
+  const cycleB = makeTask('cycle-b', { parentId: 'cycle-a' })
+  const cycle = organizationTree([cycleA, cycleB])
+  assert.equal(cycle.length, 1)
+  assert.equal(cycle[0].task.id, 'cycle-a')
+  assert.equal(cycle[0].cyclic, true, 'the repeated ancestor is flagged')
+  assert.deepEqual(cycle[0].children.map(node => node.task.id), ['cycle-b'])
+  assert.equal(cycle[0].children[0].children.length, 0, 'the back-edge is cut instead of recursing')
+
+  const seen = []
+  const walk = nodes => nodes.forEach(node => { seen.push(node.task.id); walk(node.children) })
+  walk(organizationTree([root, a, b, a1, orphan]))
+  assert.deepEqual(seen.sort(), ['a', 'a1', 'b', 'orphan', 'root'], 'every task appears exactly once')
 })
 
 test('organization summary counts roles in hierarchy order and spans authoritative depth', () => {

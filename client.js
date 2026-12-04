@@ -14828,7 +14828,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
       }
     }
     for (const list of children.values()) list.sort(compareTasks);
-    roots.sort(compareTasks);
+    roots.sort((left, right) => Number(Boolean(left.parentId)) - Number(Boolean(right.parentId)) || compareTasks(left, right));
     const rows = [];
     const visited = /* @__PURE__ */ new Set();
     const visit = (task, depth, ancestry, guides, last) => {
@@ -14866,6 +14866,50 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
     return rows;
   }
   var ORG_ROLES = Object.freeze(["boss", "admin", "worker"]);
+  function organizationTree(tasks = []) {
+    const byId = new Map(tasks.map((task) => [task.id, task]));
+    const children = new Map(tasks.map((task) => [task.id, []]));
+    const roots = [];
+    for (const task of tasks) {
+      if (task.parentId && byId.has(task.parentId) && task.parentId !== task.id) {
+        children.get(task.parentId).push(task);
+      } else {
+        roots.push(task);
+      }
+    }
+    for (const list of children.values()) list.sort(compareTasks);
+    roots.sort((left, right) => Number(Boolean(left.parentId)) - Number(Boolean(right.parentId)) || compareTasks(left, right));
+    const nodes = /* @__PURE__ */ new Map();
+    const visited = /* @__PURE__ */ new Set();
+    const build = (task, ancestry) => {
+      visited.add(task.id);
+      const cyclic = ancestry.has(task.id) || task.parentId === task.id;
+      const nextAncestry = new Set(ancestry).add(task.id);
+      const node = {
+        task,
+        cyclic,
+        orphan: Boolean(task.parentId) && !byId.has(task.parentId),
+        children: []
+      };
+      nodes.set(task.id, node);
+      if (!cyclic) {
+        for (const child of children.get(task.id) ?? []) {
+          if (nextAncestry.has(child.id)) {
+            const ancestor = nodes.get(child.id);
+            if (ancestor) ancestor.cyclic = true;
+            continue;
+          }
+          node.children.push(build(child, nextAncestry));
+        }
+      }
+      return node;
+    };
+    const result = roots.map((task) => build(task, /* @__PURE__ */ new Set()));
+    for (const task of [...tasks].sort(compareTasks)) {
+      if (!visited.has(task.id)) result.push(build(task, /* @__PURE__ */ new Set()));
+    }
+    return result;
+  }
   function organizationSummary(tasks = []) {
     const counts = /* @__PURE__ */ new Map();
     let maxDepth = 0;
@@ -15440,7 +15484,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
           h(
             "span",
             { className: "mega-org-topline" },
-            h("span", { className: "mega-org-role" }, t(`role.${task.role}`)),
+            h("span", { className: "mega-role-badge", "data-role": task.role }, t(`role.${task.role}`)),
             h(StatusBadge, { task, t }),
             h("span", { className: "mega-org-objective", title: task.objective }, task.objective)
           ),
@@ -15452,10 +15496,52 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
         )
       );
     }
+    function ChartNode({ node, selectedTaskId, onSelect, t }) {
+      const { task } = node;
+      return h(
+        "li",
+        { className: "mega-chart-item" },
+        h(
+          "button",
+          {
+            type: "button",
+            className: "mega-chart-node",
+            "data-role": task.role,
+            "data-active": task.id === selectedTaskId ? "true" : "false",
+            "aria-pressed": task.id === selectedTaskId,
+            title: task.objective,
+            onClick: () => onSelect(task.id)
+          },
+          h(
+            "span",
+            { className: "mega-chart-topline" },
+            h("span", { className: "mega-role-badge", "data-role": task.role }, t(`role.${task.role}`)),
+            h(StatusBadge, { task, t })
+          ),
+          h("span", { className: "mega-chart-objective" }, task.objective),
+          node.cyclic || node.orphan ? h("span", { className: "mega-org-warning" }, node.cyclic ? t("cyclicReference") : t("orphanTask")) : null
+        ),
+        node.children.length ? h("ul", { className: "mega-chart-children" }, node.children.map((child) => h(ChartNode, {
+          key: child.task.id,
+          node: child,
+          selectedTaskId,
+          onSelect,
+          t
+        }))) : null
+      );
+    }
     function OrganizationTree({ tree, selectedTaskId, onSelect, t }) {
-      const rows = organizationRows(tree.tasks);
+      const [mode, setMode] = React.useState("compact");
       const ids = new Set(tree.tasks.map((task) => task.id));
       const summary = organizationSummary(tree.tasks);
+      const modeButton = (value, label) => h("button", {
+        type: "button",
+        className: "mega-button",
+        "data-small": "true",
+        "data-active": mode === value ? "true" : "false",
+        "aria-pressed": mode === value,
+        onClick: () => setMode(value)
+      }, label);
       return h(
         "section",
         { className: "mega-panel mega-org-panel", "aria-labelledby": "mega-organization-title" },
@@ -15465,17 +15551,30 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
           h("h2", { id: "mega-organization-title" }, t("organization")),
           h(
             "div",
-            { className: "mega-org-legend", "aria-label": t("organizationLegend") },
-            h("span", { className: "mega-org-legend-item" }, `${t("nodeCount")} ${summary.total}`),
-            h("span", { className: "mega-org-legend-item" }, `${t("levelCount")} ${summary.levels}`),
-            summary.roles.map(({ role, count }) => h("span", {
-              className: "mega-org-legend-item",
-              "data-role": role,
-              key: role
-            }, `${t(`role.${role}`)} ${count}`))
+            { className: "mega-panel-tools" },
+            h(
+              "div",
+              { className: "mega-org-legend", "aria-label": t("organizationLegend") },
+              h("span", { className: "mega-org-legend-item" }, `${t("nodeCount")} ${summary.total}`),
+              h("span", { className: "mega-org-legend-item" }, `${t("levelCount")} ${summary.levels}`),
+              summary.roles.map(({ role, count }) => h("span", {
+                className: "mega-role-badge",
+                "data-role": role,
+                key: role
+              }, `${t(`role.${role}`)} ${count}`))
+            ),
+            h(
+              "div",
+              { className: "mega-panel-tools", role: "group", "aria-label": t("orgViewMode") },
+              modeButton("compact", t("orgCompact")),
+              modeButton("detailed", t("orgDetailed"))
+            )
           )
         ),
-        h("ul", { className: "mega-org-list" }, rows.map((row) => h(OrgRow, {
+        mode === "compact" ? h("div", { className: "mega-chart-scroll" }, organizationTree(tree.tasks).map((node) => h("ul", {
+          className: "mega-chart",
+          key: node.task.id
+        }, h(ChartNode, { node, selectedTaskId, onSelect, t })))) : h("ul", { className: "mega-org-list" }, organizationRows(tree.tasks).map((row) => h(OrgRow, {
           key: row.task.id,
           row,
           ids,
@@ -16242,6 +16341,9 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
       finalDelivery: "\u6700\u7EC8\u4EA4\u4ED8",
       organization: "Agent \u7EC4\u7EC7\u6811",
       organizationLegend: "\u7EC4\u7EC7\u6811\u8282\u70B9\u4E0E\u89D2\u8272\u7EDF\u8BA1",
+      orgViewMode: "\u7EC4\u7EC7\u6811\u663E\u793A\u65B9\u5F0F",
+      orgCompact: "\u7CBE\u7B80",
+      orgDetailed: "\u8BE6\u7EC6",
       nodeCount: "\u8282\u70B9",
       levelCount: "\u5C42\u7EA7",
       expandText: "\u5C55\u5F00\u6216\u6536\u8D77\u5168\u6587",
@@ -16430,6 +16532,9 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
       finalDelivery: "Final delivery",
       organization: "Agent organization tree",
       organizationLegend: "Organization tree nodes and role counts",
+      orgViewMode: "Organization tree display mode",
+      orgCompact: "Compact",
+      orgDetailed: "Detailed",
       nodeCount: "Nodes",
       levelCount: "Levels",
       expandText: "Expand or collapse the full text",
@@ -16726,8 +16831,47 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
 .mega-org-panel { box-shadow: inset 0 2px 0 var(--dsw-alias-brand-primary); }
 .mega-org-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .mega-org-legend-item { padding: 2px 8px; border: 1px solid var(--dsw-alias-border-l1); border-radius: 999px; color: var(--dsw-alias-label-secondary); background: var(--dsw-alias-bg-base); font-size: 11px; white-space: nowrap; }
-.mega-org-legend-item[data-role="boss"] { border-color: var(--dsw-alias-brand-primary); background: var(--dsw-alias-brand-primary); color: var(--dsw-alias-bg-base); }
-.mega-org-legend-item[data-role="admin"] { border-color: var(--dsw-alias-brand-primary); color: var(--dsw-alias-brand-primary); }
+.mega-role-badge { flex: none; padding: 1px 7px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 999px; color: var(--dsw-alias-label-secondary); font-size: 11px; font-weight: 700; line-height: 1.5; letter-spacing: .04em; text-transform: uppercase; white-space: nowrap; }
+.mega-role-badge[data-role="boss"] { border-color: var(--dsw-alias-brand-primary); background: var(--dsw-alias-brand-primary); color: var(--dsw-alias-bg-base); }
+.mega-role-badge[data-role="admin"] { border-color: var(--dsw-alias-brand-primary); color: var(--dsw-alias-brand-primary); }
+.mega-chart-scroll { overflow-x: auto; padding: 2px 0 6px; }
+.mega-chart { display: flex; margin: 0; padding: 0; list-style: none; }
+.mega-chart > li { margin: 0 auto; }
+.mega-chart ul { position: relative; display: flex; justify-content: center; margin: 0; padding: 22px 0 0; list-style: none; }
+.mega-chart ul::before { content: ''; position: absolute; top: 0; left: 50%; width: 0; height: 22px; border-left: 2px solid var(--dsw-alias-border-l2); }
+.mega-chart li { position: relative; display: flex; flex: none; flex-direction: column; align-items: center; padding: 22px 10px 0; }
+.mega-chart li::before, .mega-chart li::after { content: ''; position: absolute; top: 0; width: 50%; height: 22px; border-top: 2px solid var(--dsw-alias-border-l2); }
+.mega-chart li::before { right: 50%; }
+.mega-chart li::after { left: 50%; border-left: 2px solid var(--dsw-alias-border-l2); }
+.mega-chart li:first-child::before { border: 0 none; }
+.mega-chart li:first-child::after { border-radius: 6px 0 0 0; }
+.mega-chart li:last-child::after { border: 0 none; }
+.mega-chart li:last-child::before { border-right: 2px solid var(--dsw-alias-border-l2); border-radius: 0 6px 0 0; }
+.mega-chart li:only-child { padding-top: 0; }
+.mega-chart li:only-child::before, .mega-chart li:only-child::after { display: none; }
+.mega-chart-node {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 5px;
+  width: 176px;
+  min-height: 64px;
+  padding: 8px 10px;
+  text-align: left;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-top: 3px solid var(--dsw-alias-border-l2);
+  border-radius: var(--dsw-radius-md);
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-bg-base);
+  cursor: pointer;
+}
+.mega-chart-node:hover { background: var(--dsw-alias-interactive-bg-hover); }
+.mega-chart-node[data-active="true"] { border-color: var(--dsw-alias-brand-primary); background: var(--dsw-alias-bg-module-platform); }
+.mega-chart-node[data-role="boss"] { border-top-color: var(--dsw-alias-brand-primary); }
+.mega-chart-node[data-role="admin"] { border-top-color: color-mix(in srgb, var(--dsw-alias-brand-primary) 50%, var(--dsw-alias-border-l2)); }
+.mega-chart-topline { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; }
+.mega-chart-topline .mega-status { flex: none; }
+.mega-chart-objective { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; font-size: 12px; font-weight: 600; line-height: 1.4; overflow-wrap: anywhere; }
 .mega-org-list { margin: 0; padding: 0; list-style: none; }
 .mega-org-row { display: flex; align-items: stretch; min-width: 0; }
 .mega-org-guides { display: flex; flex: none; }
@@ -16757,9 +16901,6 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
 .mega-org-row[data-role="admin"] .mega-org-node { border-left-color: color-mix(in srgb, var(--dsw-alias-brand-primary) 50%, var(--dsw-alias-border-l2)); }
 .mega-org-topline { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-width: 0; }
 .mega-org-topline .mega-status { flex: none; }
-.mega-org-role { flex: none; padding: 1px 7px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 999px; color: var(--dsw-alias-label-secondary); font-size: 11px; font-weight: 700; line-height: 1.5; letter-spacing: .04em; text-transform: uppercase; white-space: nowrap; }
-.mega-org-row[data-role="boss"] .mega-org-role { border-color: var(--dsw-alias-brand-primary); background: var(--dsw-alias-brand-primary); color: var(--dsw-alias-bg-base); }
-.mega-org-row[data-role="admin"] .mega-org-role { border-color: var(--dsw-alias-brand-primary); color: var(--dsw-alias-brand-primary); }
 .mega-org-objective { flex: 1 1 160px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 600; }
 .mega-org-progress { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--dsw-alias-label-secondary); font-size: 12px; }
 .mega-org-warning { display: block; color: var(--dsw-alias-state-warn-primary); font-size: 11px; }
@@ -17431,7 +17572,7 @@ ${t("reconnect")}`)
 .mega-mode-switch[data-enabled="true"] .mega-mode-track { background: var(--dsw-alias-brand-primary); }
 .mega-mode-switch[data-enabled="true"] .mega-mode-thumb { transform: translateX(10px); }
 .mega-mode-error { display: inline-flex; width: 14px; height: 14px; align-items: center; justify-content: center; margin-left: 3px; border-radius: 50%; color: var(--dsw-alias-bg-base); background: var(--dsw-alias-state-error-primary); font-size: 10px; font-weight: 700; }
-.mega-session-badge { display: inline-flex; align-items: center; gap: 4px; padding: 2px 4px; color: var(--dsw-alias-brand-primary); font-size: 11px; font-weight: 500; line-height: 18px; white-space: nowrap; }
+.mega-session-badge { display: inline-flex; flex: none; align-items: center; gap: 5px; height: 28px; padding: 0 10px; border: 1px solid color-mix(in srgb, var(--dsw-alias-brand-primary) 30%, transparent); border-radius: 999px; color: var(--dsw-alias-brand-primary); background: color-mix(in srgb, var(--dsw-alias-brand-primary) 10%, transparent); font-size: 12px; font-weight: 600; line-height: 1; white-space: nowrap; }
 .mega-session-badge svg { flex: none; }
 @media (prefers-reduced-motion: reduce) { .mega-mode-track, .mega-mode-thumb { transition: none; } }
 `;
@@ -17475,8 +17616,8 @@ ${t("reconnect")}`)
               label: () => "Mega",
               locale: NS
             }, MegaBoard));
-            const disposeBadge = inner.slots.inject("conversation.session.header.utilities", () => inner.slots.register({
-              name: "conversation.session.header.utilities",
+            const disposeBadge = inner.slots.inject("conversation.input.left", () => inner.slots.register({
+              name: "conversation.input.left",
               id: "mega-mode-badge",
               order: 5
             }, MegaSessionBadge));
