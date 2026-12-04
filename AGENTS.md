@@ -19,7 +19,11 @@
 - Boss 必须保持可交互；内部纠偏不得显示成用户消息。
 - 不向 Session 日志追加新的 event type；不 `require` 任何 Harness Client 包（如 `@deepseek-ai/dsh-client-ui-primitives`）。
 - 样式只用 `--dsw-alias-*` 主题 token。
-- 本环境没有浏览器控制：**不得声称做过视觉验收**，也不得用 React/DOM 模拟或截图脚手架冒充验证。
+- 视觉验收只能用 DSH 的 **browser-use** 工具（Playwright MCP，工具名 `mcp__playwright-mcp__*`）在**已连接浏览器的 Session** 里完成：真正截图或读取页面之后，才可以声称验收过。
+  - browser-use 只在 Session **创建或恢复时**接入；配置生效前就已存在的 Session 没有浏览器工具，需要新建 Session（或卸载后恢复）。
+  - `mode: launch` 启动的是全新的无头 Chrome，没有 Web GUI 的登录 Cookie。要验收真实看板，需要用 `mode: attach` 接已登录的浏览器，或由用户提供带启动令牌的 URL；**不要自行搜寻认证令牌**。
+  - 截图需要支持图像的模型路由。
+  - 仍然禁止用 React/DOM 模拟、静态 HTML 或截图脚手架冒充对运行中插件的验证。
 
 ## 3. 常用命令
 
@@ -108,6 +112,7 @@ node scripts/inspect-session.js <sessionId> [...]
 - 安装：`plugin_manager` 的 `install_bundle`，目标为项目绝对路径；卸载 `remove_bundle`；只禁用用 `set_bundle`。
 - 判断是否生效：看返回的 `application` 与 `warnings`，再用 `cordis_inspect_query` 查 Host Config 和 Client Slots。Slot 激活只是注册证据，不是视觉证明。
 - 客户端改动后需要刷新页面（未运行 `dev:web` 时 HMR 不会自动重载）；不要另起 Web 服务器。
+- 视觉验收：在连接了 browser-use 的 Session 里，用 `mcp__playwright-mcp__*` 打开真实 GUI 页面截图检查（浅色、深色主题各一次），把结论写进 `docs/verification.md`；没有截图就不写"已验收"。
 
 ## 10. 已知限制
 
@@ -115,7 +120,7 @@ node scripts/inspect-session.js <sessionId> [...]
 - Activation 被 reject 时可能漏记已观察到的 token 用量。
 - 同名且 URI 为空的 artifact 在聚合时会合并。
 - 一个 Mega Session 只拥有一棵 Boss 树。
-- 本环境无法做浏览器视觉验收，由用户刷新后确认。
+- 看板的浏览器视觉验收尚未完成；需要在连接了 browser-use 的 Session 中进行（见第 2 节）。
 
 ## 11. Git
 
