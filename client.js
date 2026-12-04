@@ -16438,6 +16438,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
       const [model2, setModel] = React.useState(saved?.model ?? "");
       const [effort, setEffort] = React.useState(saved?.reasoningEffort ?? "");
       const [formError, setFormError] = React.useState(null);
+      const [cleared, setCleared] = React.useState(false);
       const modeId = React.useId();
       const providerId = React.useId();
       const modelId = React.useId();
@@ -16447,6 +16448,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
         setProvider(saved?.provider ?? groups[0]?.id ?? "");
         setModel(saved?.model ?? "");
         setEffort(saved?.reasoningEffort ?? "");
+        setCleared(false);
         setFormError(null);
       }, [role, saved?.provider, saved?.model, saved?.reasoningEffort, catalog]);
       const withSaved = (options, savedId) => savedId && !options.some((option) => option.id === savedId) ? [...options, { id: savedId, name: savedId, unavailable: true }] : options;
@@ -16455,8 +16457,12 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
       const modelOptions = withSaved(catalogModels(catalog, provider), matchesSaved ? saved.model : null);
       const effortOptions = withSaved(catalogEfforts(catalog, provider, model2), matchesSaved ? saved.reasoningEffort : null);
       const optionLabel = (option) => option.unavailable ? `${option.name} (${t("modelUnavailable")})` : option.name;
+      const showClear = mode === "inherit" && Boolean(saved) && !cleared;
+      const showAction = showClear || mode === "custom";
+      const displayed = cleared ? null : saved;
       const submit = async (event) => {
         event.preventDefault();
+        if (!showAction) return;
         const request = roleModelRequest({
           commandId: createCommandId(),
           role,
@@ -16470,7 +16476,8 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
           return;
         }
         setFormError(null);
-        await run(request.value);
+        const accepted = await run(request.value);
+        if (accepted && request.value.selection === null) setCleared(true);
       };
       return h(
         "article",
@@ -16485,13 +16492,13 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
             h(
               "span",
               { className: "mega-settings-current" },
-              saved ? roleModelLabel(saved) : t(role === "boss" ? "roleModelSession" : "roleModelInherit")
+              displayed ? roleModelLabel(displayed) : t(role === "boss" ? "roleModelSession" : "roleModelInherit")
             )
           ),
           h(
             "span",
-            { className: "mega-status", "data-status": saved ? "ready" : "pending" },
-            saved ? t("roleModelCustom") : t(role === "boss" ? "roleModelSession" : "roleModelInherit")
+            { className: "mega-status", "data-status": displayed ? "ready" : "pending" },
+            displayed ? t("roleModelCustom") : t(role === "boss" ? "roleModelSession" : "roleModelInherit")
           )
         ),
         h(
@@ -16583,12 +16590,14 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
                 effortOptions.map((option) => h("option", { key: option.id, value: option.id, disabled: Boolean(option.unavailable) }, optionLabel(option)))
               )
             ) : null,
-            h("button", {
+            // Only a saved default can be cleared: an inherited role shows no
+            // action at all instead of a button that would submit a no-op.
+            showAction ? h("button", {
               type: "submit",
               className: "mega-button",
               "data-variant": mode === "inherit" ? void 0 : "primary",
               disabled: Boolean(pending)
-            }, pending === "set_role_model" ? t("actionPending") : mode === "inherit" ? t("clearRoleModel") : t("saveRoleModel"))
+            }, pending === "set_role_model" ? t("actionPending") : mode === "inherit" ? t("clearRoleModel") : t("saveRoleModel")) : null
           ),
           formError ? h(
             "p",

@@ -185,6 +185,12 @@ The user asked for per-role default models and thinking levels in Mega settings.
 
 Six new native integration tests cover Admin/Worker routes on real child model calls, the first Boss call using the default, an explicit Session selection winning, a started Session not being re-routed, rejection/idempotency/restart of the setting, and the strict Host and Client Typert boundaries. Two of them were mutation-checked: with the Boss default disabled and with `agentOptions` withheld, the corresponding tests fail. This is scripted native runtime evidence; no real-model or browser pass was performed for this change.
 
+### Role action only when it can act (0.1.14)
+
+The first installed build offered 「清除并继承」 even for a role that never had a default, so the button could submit a command that changed nothing. The action now renders only when it would do something: a saved default can be cleared, and a custom route can be saved. An unset role shows no button at all, and an accepted clear hides it immediately (and reads as inherited) instead of waiting for the next snapshot. Unit view-structure tests cover the hidden action, the post-clear state, and the no-op submit guard.
+
+Rebuilt and reinstalled as 0.1.14 with `application: applied`. **The running Host keeps the previously imported Typert manifest for the process lifetime** (`dsh-typert-loader`: "Package verdicts and imported manifests are cached per package name and never expire"), so a wire-schema change needs a DSH restart; the earlier `set_role_model` failure ("wire field \"request\" failed boundary validation") was that cache serving the old `megaBoard/action` schema until the Host was restarted. No browser pass was performed for this change.
+
 ## Not executed
 
 - No controlled real-model E2E signoff was performed. User-run Sessions were inspected as diagnostic evidence, not represented as an acceptance pass.

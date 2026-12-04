@@ -55,6 +55,10 @@ function optionValues(select) {
   return collect(select, 'option').map(option => option.props.value)
 }
 
+function submitButtons(node) {
+  return collectWhere(node, candidate => candidate.type === 'button' && candidate.props.type === 'submit')
+}
+
 test('settings forms emit the exact default and per-tree hot-save action contracts', async () => {
   const requests = []
   const snapshot = {
@@ -79,16 +83,16 @@ test('settings forms emit the exact default and per-tree hot-save action contrac
   const view = renderSettings(snapshot, requests)
   const forms = collect(view, 'form')
   assert.equal(forms.length, 7, 'three role forms, the default budget form and three tree forms')
+  // An unset role has nothing to clear, so it renders no action at all.
+  assert.equal(submitButtons(view).length, 5, 'Admin save, default budget and three tree forms')
 
   for (const form of forms) await form.props.onSubmit({ preventDefault() {} })
   assert.deepEqual(requests, [
-    { type: 'set_role_model', commandId: 'command-1', role: 'boss', selection: null },
-    { type: 'set_role_model', commandId: 'command-2', role: 'admin', selection: { provider: 'mock', model: 'mock-admin', reasoningEffort: 'high' } },
-    { type: 'set_role_model', commandId: 'command-3', role: 'worker', selection: null },
-    { type: 'set_default_budget', commandId: 'command-4', limit: null },
-    { type: 'clear_tree_budget', commandId: 'command-5', sessionId: 'boss-inherit' },
-    { type: 'set_tree_budget', commandId: 'command-6', sessionId: 'boss-custom', limit: 250 },
-    { type: 'set_tree_budget', commandId: 'command-7', sessionId: 'boss-unlimited', limit: null },
+    { type: 'set_role_model', commandId: 'command-1', role: 'admin', selection: { provider: 'mock', model: 'mock-admin', reasoningEffort: 'high' } },
+    { type: 'set_default_budget', commandId: 'command-2', limit: null },
+    { type: 'clear_tree_budget', commandId: 'command-3', sessionId: 'boss-inherit' },
+    { type: 'set_tree_budget', commandId: 'command-4', sessionId: 'boss-custom', limit: 250 },
+    { type: 'set_tree_budget', commandId: 'command-5', sessionId: 'boss-unlimited', limit: null },
   ])
 
   const copy = text(view)
@@ -137,8 +141,12 @@ test('role model forms render the Host catalog and keep an unadvertised saved ro
   assert.deepEqual(optionValues(adminSelects[3]), ['', 'low', 'high'])
   assert.deepEqual(optionValues(adminSelects[1]), ['mock'])
 
-  // Worker: inherit mode exposes no route controls at all.
+  // Worker: inherit mode exposes no route controls and, with no saved default,
+  // no action either — there would be nothing to clear.
   assert.deepEqual(collect(worker, 'select').map(select => select.props.value), ['inherit'])
+  assert.equal(submitButtons(worker).length, 0)
+  assert.equal(submitButtons(boss).length, 1)
+  assert.equal(submitButtons(admin).length, 1)
 
   // The effort row exists exactly for a model that advertises efforts.
   const effortView = renderSettings({
@@ -167,7 +175,25 @@ test('role model forms render the Host catalog and keep an unadvertised saved ro
   for (const form of collect(view, 'form')) await form.props.onSubmit({ preventDefault() {} })
   assert.deepEqual(requests[0], { type: 'set_role_model', commandId: 'command-1', role: 'boss', selection: { provider: 'gone', model: 'gone-boss' } })
   assert.deepEqual(requests[1].selection, { provider: 'mock', model: 'mock-admin' })
-  assert.deepEqual(requests[2].selection, null)
+  // The unset Worker form stays silent even when submitted programmatically.
+  assert.equal(requests.some(request => request.role === 'worker'), false)
+
+  // After a clear the snapshot reports no default, so the action disappears and
+  // the row reads as inherited until a new route is saved.
+  const clearedView = renderSettings({
+    settings: {
+      defaultBudget: null,
+      overrides: [],
+      roleModels: { boss: null, admin: null, worker: null },
+    },
+    trees: [],
+  }, [])
+  for (const role of roleForms(clearedView)) {
+    assert.equal(submitButtons(role).length, 0)
+    assert.deepEqual(collect(role, 'select').map(select => select.props.value), ['inherit'])
+  }
+  // Only the default-budget form keeps an action once every role is inherited.
+  assert.equal(submitButtons(clearedView).length, 1)
 })
 
 test('role model forms report catalog failures and an empty catalog without inventing routes', async () => {
@@ -180,8 +206,10 @@ test('role model forms report catalog failures and an empty catalog without inve
   assert.match(text(view), /modelCatalogFailures: Mock \(unauthorized\)/)
   const [boss] = collect(view, 'form')
   assert.deepEqual(collect(boss, 'select').map(select => select.props.value), ['inherit'])
+  // Nothing is saved and the catalog is empty, so no role offers an action.
+  assert.equal(submitButtons(boss).length, 0)
   await boss.props.onSubmit({ preventDefault() {} })
-  assert.deepEqual(requests, [{ type: 'set_role_model', commandId: 'command-1', role: 'boss', selection: null }])
+  assert.deepEqual(requests, [])
 })
 
 test('settings tolerate an empty active tree list and retain the default form', () => {
