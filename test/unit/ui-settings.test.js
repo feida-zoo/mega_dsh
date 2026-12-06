@@ -253,15 +253,17 @@ function boardTree(id, bossSessionId, title) {
   }
 }
 
-test('global Mega settings defaults to Board and the Session view stays board-only', () => {
+test('global Mega settings defaults to Settings and the Session view stays board-only', () => {
   const { MegaBoard } = createMegaBoard(reactStub(), {}, locale)
   const globalView = materialize(MegaBoard({}))
   const tabs = collectWhere(globalView, node => node.props.role === 'tab')
   assert.deepEqual(tabs.map(tab => [tab.props.id, tab.props['aria-selected']]), [
-    ['mega-board-tab', true],
-    ['mega-settings-tab', false],
+    ['mega-settings-tab', true],
+    ['mega-board-tab', false],
   ])
-  assert.match(text(globalView), /title/)
+  assert.equal(collectWhere(globalView, node => node.props.id === 'mega-settings-panel').length, 1)
+  assert.equal(collectWhere(globalView, node => node.props.id === 'mega-board-panel').length, 0)
+  assert.match(text(globalView), /roleModelsHelp/)
 
   const sessionView = materialize(MegaBoard({ sessionId: 'ordinary' }))
   assert.equal(collectWhere(sessionView, node => node.props.role === 'tab').length, 0)

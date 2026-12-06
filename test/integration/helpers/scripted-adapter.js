@@ -8,7 +8,7 @@ function deferred() {
 
 /** A deterministic model script; execution beneath it is the real DSH loop. */
 export class OrganizationAdapter extends LlmAdapter {
-  constructor({ workerParallelism = 2, workerCount = 2, invalidOutputOnce = false, stall = 'never', holdUntilRelease = false, useDefaultTimeouts = false } = {}) {
+  constructor({ workerParallelism = 2, workerCount = 2, invalidOutputOnce = false, stall = 'never', holdUntilRelease = false, useDefaultTimeouts = false, adminTimeoutMs = undefined } = {}) {
     super()
     this.workerCount = workerCount
     this.invalidOutputOnce = invalidOutputOnce
@@ -17,6 +17,7 @@ export class OrganizationAdapter extends LlmAdapter {
     this.stall = stall
     this.holdUntilRelease = holdUntilRelease
     this.useDefaultTimeouts = useDefaultTimeouts
+    this.adminTimeoutMs = adminTimeoutMs
     this.releaseDeferred = deferred()
     this.stalled = false
     this.startWaiters = new Map()
@@ -131,7 +132,7 @@ export class OrganizationAdapter extends LlmAdapter {
       const children = status.tasks.filter(task => task.id !== root.id)
       if (children.length === 0) return { name: 'mega_delegate', args: {
         idempotencyKey: 'boss-plan-v1',
-        tasks: [{ key: 'domain', objective: 'Own the bounded domain and coordinate its work', input: 'Use dynamic Workers', completionCriteria: ['All necessary work has evidence'], dependsOn: [], ...(this.useDefaultTimeouts ? {} : { timeoutMs: Math.max(5000, service.config.taskTimeoutMs) }) }],
+        tasks: [{ key: 'domain', objective: 'Own the bounded domain and coordinate its work', input: 'Use dynamic Workers', completionCriteria: ['All necessary work has evidence'], dependsOn: [], ...(this.adminTimeoutMs !== undefined ? { timeoutMs: this.adminTimeoutMs } : this.useDefaultTimeouts ? {} : { timeoutMs: Math.max(5000, service.config.taskTimeoutMs) }) }],
       } }
       if (children.some(task => task.status !== 'succeeded')) return { text: 'Admin is running; awaiting native completion.' }
       if (root.status !== 'succeeded') return { name: 'mega_finalize', args: {

@@ -25,3 +25,22 @@ test('Admin coordination outlives a Worker timeout and bounded replacement', { t
   assert.equal(worker.executions.some(execution => execution.outcome === 'timeout'), true)
   assert.equal(worker.status, 'succeeded')
 })
+
+test('an explicit Admin timeout settles a held Worker without leaving native work behind', { timeout: 30000 }, async t => {
+  const adapter = new OrganizationAdapter({ workerCount: 1, workerParallelism: 1, holdUntilRelease: true, useDefaultTimeouts: true, adminTimeoutMs: 1000 })
+  const { service, boss } = await createMegaRuntime(t, adapter, { taskTimeoutMs: 10000, maxAttempts: 1 })
+  boss.followup({
+    id: 'explicit-admin-timeout', role: 'user', source: { kind: 'user' },
+    content: [{ type: 'text', text: 'Verify explicit Admin timeout cleanup' }],
+  })
+  await adapter.waitForWorkers(1)
+  const started = await service.scheduler.listTasks({ sessionId: boss.id })
+  const adminId = started.find(task => task.role === 'admin').id
+  const workerId = started.find(task => task.role === 'worker').id
+  const admin = await waitForTask(service, adminId, task => task.status === 'failed', 25000)
+  assert.equal(admin.error.code, 'execution_timeout')
+  const worker = await waitForTask(service, workerId, task => task.status === 'failed')
+  assert.equal(worker.status, 'failed')
+  await service.executor.whenSettled()
+  assert.ok(service.currentSnapshot().trees[0].tasks.every(task => task.nativeActivity === 'inactive'))
+})

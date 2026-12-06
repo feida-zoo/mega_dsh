@@ -2,14 +2,14 @@
 
 ## Final local results
 
-The final local commands are run without installing or triggering Mega in the user's current Web Profile.
+The final local commands are run in isolated test harnesses and do not trigger a Mega user task in the current Web Profile.
 
 | Command | Result | Meaning |
 | --- | --- | --- |
-| `pnpm test` | **90 passed, 0 failed** | Deterministic scheduler, per-tree hot budgets, native parent replacement, result-semantics, Session filtering, archive recovery, UI pure-function and view-structure unit tests |
-| `pnpm run test:integration` | **30 passed, 0 failed** | Real Cordis/AgentLoop/Session/Subagent/Remote runtime with scripted models, including nonblocking Boss interactivity, persisted budget settings, cross-fiber injection, native Admin replacement, supervision presentation and per-role model defaults |
+| `pnpm test` | **103 passed, 0 failed** | Deterministic scheduler, per-tree hot budgets, native parent replacement, durable Admin child barriers, admission guards for terminal parents / retry limits / exhausted budgets, settlement that includes Admin descendant disposal, pre-publication fallback, result-semantics, Session filtering, archive recovery, UI pure-function and view-structure unit tests |
+| `pnpm run test:integration` | **33 passed, 0 failed** | Real Cordis/AgentLoop/Session/Subagent/Remote runtime with scripted models on DSH `0.2.2-rc.5`, including nonblocking Boss interactivity, persisted budget settings, cross-fiber injection, native Admin replacement and timeout cleanup, pre-publication fallback, supervision presentation and per-role model defaults |
 | `pnpm run build` | Browser bundle generated successfully | `client.js` is rebuilt from `src/client.js` and UI modules |
-| `pnpm run check` | Syntax and target-version checks passed | Host, Client source, scripts and tests |
+| `pnpm run check` | Syntax and minimum-version checks passed | Host, Client source, scripts and tests |
 | `npm pack --dry-run --json` | Package dry run succeeded | Host/Client/core/UI/docs included; nothing published |
 
 Integration coverage:
@@ -38,12 +38,15 @@ Integration coverage:
 22. Budgets: no per-task token knob exists in the `mega_delegate` schema and a direct caller-supplied budget is ignored.
 23. Blocked liveness: a failed Admin plus a dependency-blocked Admin steers the Boss once, finalizes the tree as `descendant_failed`, and never runs the blocked task.
 24. Finished Sessions: a terminal Boss tree refuses further delegation with `session_objective_finished` and creates no task.
-25. Role defaults: configured Admin and Worker routes reach the real child model calls through `request.agentOptions`, while the Boss keeps its own Session route.
+25. Role defaults: configured Admin and Worker routes reach the real child model calls through the flattened `agentOptions` activation field, while the Boss keeps its own Session route.
 26. Boss default: the first Boss model call of a Mega Session without a recorded selection already uses the default, and unset children inherit it.
 27. Explicit selection: a `model/selection` recorded in the Session before the first message is never overwritten by the Boss default.
 28. Started Session: a later Boss default does not re-route a Mega Session that already began, and records no selection.
 29. Role settings: an unknown provider, an unadvertised model, an unsupported effort, an unknown role and a malformed selection are all rejected without changing state; a valid update replays idempotently and survives restart.
 30. Role payloads: `set_role_model` (with a selection and with `null`) and `megaBoard/models()` pass both the strict Host Typert boundary and the official Client `$mount` path.
+31. Explicit Admin timeout: a held Worker is failed and its native execution is cleaned up, while the default Admin with no total deadline still survives a Worker timeout and bounded replacement.
+32. Pre-publication failure: after an Admin enters its durable wait, a rejected Worker `startActivation` produces one fallback notice because no accepted Activation or native completion notice exists; a retry must prove its own accepted Activation separately.
+33. Paused child barrier: pausing a running Worker keeps the Admin's native execution alive (status `running`, no stored result); resuming it re-dispatches the Worker and the same tree reaches `succeeded`.
 
 The integration model is **scripted**, not an actual model provider. It verifies native DSH runtime behavior, not model planning quality. The test carrier is not presented as browser proof.
 
@@ -191,10 +194,48 @@ The first installed build offered 「清除并继承」 even for a role that nev
 
 Rebuilt and reinstalled as 0.1.14 with `application: applied`. **The running Host keeps the previously imported Typert manifest for the process lifetime** (`dsh-typert-loader`: "Package verdicts and imported manifests are cached per package name and never expire"), so a wire-schema change needs a DSH restart; the earlier `set_role_model` failure ("wire field \"request\" failed boundary validation") was that cache serving the old `megaBoard/action` schema until the Host was restarted. No browser pass was performed for this change.
 
+### Minimum DSH runtime version (0.1.15)
+
+The manifest now declares `engines.dsh: >=0.2.2-rc.1`, and `scripts/check.js` checks that minimum-version contract. The manifest was passed to DSH's own `evaluatePluginCompatibility`: `0.2.2-rc.0` was rejected, while `0.2.2-rc.1`, `0.2.2`, `0.2.3-rc.1` and `0.3.0` were accepted. This verifies the version gate, not those later runtimes' API behavior.
+
+The linked Bundle was removed and reinstalled as 0.1.15 with `application: applied`, no Bundle warnings and package-manager exit code 0. All 90 unit tests and 30 isolated native integration tests passed on the installed DSH `0.2.2-rc.1`; no user Mega task or real-model/browser pass was triggered.
+
+### Settings-first global page (0.1.16)
+
+The global Mega page now opens **Settings** by default and renders its tabs in the order **Settings**, **Board**. `Home` and `End` move to the first and last tab respectively. The Session-scoped Mega view remains board-only and does not show these global tabs.
+
+The updated view-structure test checks the default selected panel, tab order and unchanged Session view. The Client bundle was rebuilt; `pnpm run check`, all 90 unit tests and all 30 isolated native integration tests passed. The linked Bundle was reinstalled as 0.1.16 with `application: applied` and no Bundle warnings. Playwright navigation to the direct GUI URL returned HTTP 401, so no authenticated visual pass or screenshot is claimed for this change.
+
+### DSH 0.2.2-rc.5 native execution compatibility (0.1.17)
+
+The unmodified 0.1.16 implementation failed against an isolated `rc.5` dependency set: 15 integration tests passed, 12 failed and 3 were cancelled. The failures identified two independent native contract changes: flattened `startActivation` task options replace the nested `request`, and an Admin Activation no longer waits for or cleans up its creation descendants.
+
+Version 0.1.17 aligns every `@deepseek-ai/dsh-*` dependency and the minimum `engines.dsh` with `0.2.2-rc.5`. Native spawn now uses flattened `parent`/`prompt`/`maxDepth`/`outputSchema`/`agentOptions`. Mega owns an event-driven Admin barrier over durable Scheduler states, validates the exact Admin execution generation, prioritizes current execution bindings when resolving parents, and disposes leftover descendants only for the exact old native parent. Fallback steering requires an accepted Activation for the latest execution, so a pre-publication failure cannot masquerade as a delivered native notice. Abort and plugin close release all barrier listeners.
+
+The final `pnpm run build` and `pnpm run check` passed. All **95 unit tests and 32 isolated native integration tests** pass on DSH `0.2.2-rc.5`, including parallel Workers, automatic/manual retry, Admin replacement, Boss interactivity, cancellation/recovery, role routes, an explicit Admin timeout with a held Worker, and a deferred Worker publication failure while the Admin is waiting. The timeout case also passed three consecutive focused runs before the final full-suite pass. The linked Bundle was reinstalled as 0.1.17 with `application: applied`, no Bundle warnings and package-manager exit code 0. No real-model E2E or authenticated browser pass was performed.
+
+### Settlement-barrier closure (0.1.18)
+
+A read-only acceptance Session (`session-ebf4bf30…`, Boss + three Admins, zero Workers) validated the rc.5 port but left seven barrier gaps open. This revision closes them:
+
+| Defect | Fix | Regression |
+| --- | --- | --- |
+| F1: an abort between `startActivation()` publication and activation assignment never disposed the published Activation | The executor disposes a published Activation whenever the caller signal is already aborted at the assignment point, and re-checks after publication | `an abort between publication and assignment disposes the published Activation` |
+| F2: `parent_closed` carried no `retryable:false`, so a pending-start child was auto-retried against a dead parent | Descendant disposal aborts pending starts with a real `Error` (`retryable:false`), and aborted admissions surface as non-retryable failures | `descendant disposal aborts pending starts with a non-retryable parent_closed failure` |
+| F3: a paused child released the Admin turn barrier while the scheduler still kept the parent unsettled, so resuming it later found no live native parent | The barrier treats every unsettled child (paused, ready, running, pending) as busy and releases only after it settles | `a paused child keeps the Admin barrier until it settles` (fails against the previous condition); native runtime: `a paused Worker holds the Admin barrier and resuming finishes the same tree` |
+| F4: manual retry under a terminal parent started an execution that could only fail `parent_unavailable` | `retry` rejects with `parent_unavailable` before admission, and admission fails a child whose parent is missing or terminal without calling the executor | `manual retry under a terminal parent is rejected instead of starting a doomed execution` (fails when the guard is removed) |
+| F5: the `retry_limit` and `budget_exhausted` admission branches flipped a parent to failed while descendants were still unsettled | Admission failures go through one guard: with unsettled descendants the parent waits in `children` state and settles to failed only after they resolve | `retry_limit…` and `budget exhaustion…` guard tests |
+| F6: single-task cancel/pause used `recursive:false` and left running descendants under a dead parent | Pause, resume and cancel always cover the subtree of a task that owns descendants; leaves keep single-task semantics | `single-task pause and cancel still cover a parent subtree` |
+| F7: `whenSettled` waited one `setImmediate`, which is not a guarantee for the Admin's asynchronous descendant disposal | The executor records one completion promise per execution (resolved after its own cleanup) and settlement awaits it plus the Activation results, in bounded passes | `whenSettled waits for Admin descendant disposal, not just the native result` (fails against the previous heuristic) |
+
+Tests were mutation-checked where the previous implementation can be restored locally: the paused-child barrier, the retry-parent guard and the settlement heuristic each fail against the old code and pass against this revision. The remaining fixes are covered by their regression tests; no claim is made beyond what those tests assert.
+
+Version 0.1.18 keeps DSH `>=0.2.2-rc.5`. `pnpm run build`, `pnpm run check`, **103 unit tests** and **33 isolated native integration tests** pass. No real-model E2E or authenticated browser pass was performed for this change.
+
 ## Not executed
 
 - No controlled real-model E2E signoff was performed. User-run Sessions were inspected as diagnostic evidence, not represented as an acceptance pass.
-- No final browser visual/interaction pass was completed. The direct unauthenticated GUI URL returned HTTP 401, and no browser automation dependency was available.
+- No final browser visual/interaction pass was completed. Playwright navigation to the direct unauthenticated GUI URL returned HTTP 401, and no authenticated browser URL was supplied.
 - No genuine board screenshot or recording is supplied.
 - The latest installation was not used to start another user task; live Slot activation is not visual or model-quality proof.
 
@@ -221,7 +262,7 @@ That manual scenario is an instruction for reproducibility, not a claim that it 
 
 ## Current limitations and risks
 
-- Only DSH `0.2.2-rc.1` is supported by this implementation and evidence.
+- The DSH installation gate is `>=0.2.2-rc.5`, and the current implementation and runtime evidence cover DSH `0.2.2-rc.5`. Later versions, including prereleases, pass the version gate without a claim that their APIs have been verified.
 - Pause/resume starts a bounded new execution using durable state; it does not snapshot model memory.
 - A native parent must be live to create a child. An unavailable parent fails explicitly and requires replanning rather than blind repeated spawning.
 - Native activation ownership and capacity are process-local. Multiple Host processes must not concurrently drive the same durable tree.

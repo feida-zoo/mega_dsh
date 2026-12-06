@@ -718,18 +718,63 @@ export class Scheduler {
     return usage;
   }
 
-  async #startTask(task, allTasks) {
-    if (task.container) return { started: false, changed: false };
-    if (task.attempt >= task.retry.maxAttempts) {
-      const from = task.status;
+  /**
+   * Fail a task that could not be admitted without orphaning its descendants.
+   * The scheduler aggregates children before the parent settles, so a rejected
+   * admission must not flip a parent to failed while a child can still publish.
+   */
+  async #failAdmission(task, error, allTasks) {
+    const from = task.status;
+    const byId = new Map(allTasks.map((item) => [item.id, item]));
+    const descendants = this.#descendants(task.id, byId).filter((item) => item.id !== task.id);
+    const unsettled = this.#unsettledDescendants(descendants);
+    task.error = { ...error, at: this.#now() };
+    task.availableAt = null;
+    if (unsettled.length > 0) {
+      task.status = 'pending';
+      task.finishedAt = null;
+      // A stored failed result lets the aggregation path settle the parent to
+      // failed once every descendant is resolved, and only then.
+      task.result = {
+        ok: false,
+        summary: error.message,
+        data: null,
+        completedAt: this.#now(),
+      };
+      task.blockedReasons = [{ type: 'children', taskIds: unsettled.map((item) => item.id), reason: 'children_incomplete' }];
+    } else {
       task.status = 'failed';
       task.finishedAt = this.#now();
-      task.availableAt = null;
-      task.error = {
+    }
+    await this.#commit(task, task.revision, 'admission_failed', {
+      from, to: task.status, error, waitingOn: unsettled.map((item) => item.id),
+    });
+    return { started: false, changed: true };
+  }
+
+  async #startTask(task, allTasks) {
+    if (task.container) return { started: false, changed: false };
+    if (task.parentId) {
+      const parent = allTasks.find((item) => item.id === task.parentId);
+      if (!parent) {
+        return this.#failAdmission(task, {
+          code: 'parent_unavailable',
+          message: `Parent task ${task.parentId} does not exist; no native parent can admit this task`,
+          retryable: false,
+        }, allTasks);
+      }
+      if (TERMINAL.has(parent.status)) {
+        return this.#failAdmission(task, {
+          code: 'parent_unavailable',
+          message: `Parent task ${parent.id} is ${parent.status}; a native parent must exist to admit work`,
+          retryable: false,
+        }, allTasks);
+      }
+    }
+    if (task.attempt >= task.retry.maxAttempts) {
+      return this.#failAdmission(task, {
         code: 'retry_limit', message: `Task ${task.id} has reached maxAttempts=${task.retry.maxAttempts}`, retryable: false,
-      };
-      await this.#commit(task, task.revision, 'retry_limit', { from, attempt: task.attempt });
-      return { started: false, changed: true };
+      }, allTasks);
     }
     const reserve = task.budget.reserve;
     const usage = this.#budgetUsage(this.#treeTasks(allTasks, task.sessionId));
@@ -737,18 +782,12 @@ export class Scheduler {
     const taskExceeded = task.budget.limit !== null && task.budget.used + reserve > task.budget.limit;
     const treeExceeded = treeLimit !== null && usage.used + usage.reserved + reserve > treeLimit;
     if (taskExceeded || treeExceeded) {
-      const from = task.status;
-      task.status = 'failed';
-      task.finishedAt = this.#now();
-      task.availableAt = null;
-      task.error = {
+      return this.#failAdmission(task, {
         code: 'budget_exhausted',
         message: taskExceeded ? 'Task budget is exhausted' : 'Tree budget is exhausted',
         retryable: false,
         details: { reserve, taskBudget: task.budget, treeBudget: { ...usage, limit: treeLimit } },
-      };
-      await this.#commit(task, task.revision, 'budget_exhausted', { from, scope: taskExceeded ? 'task' : 'tree' });
-      return { started: false, changed: true };
+      }, allTasks);
     }
     const from = task.status;
     const executionId = this.#idGenerator('execution');
@@ -1144,6 +1183,21 @@ export class Scheduler {
     for (const task of this.#descendants(taskId, byId)) await operation(task);
   }
 
+  /**
+   * Apply a lifecycle command to a task and, whenever it owns descendants, to
+   * its whole subtree. A single-task cancel/pause of a parent would otherwise
+   * leave children running under a native parent that no longer exists.
+   */
+  async #applyLifecycle(taskId, options, operation) {
+    const root = await this.#requireTask(taskId);
+    this.#checkRevision(root, options.expectedRevision);
+    if (options.recursive === false && root.childIds.length === 0) {
+      await operation(root);
+      return;
+    }
+    await this.#forTree(taskId, operation);
+  }
+
   reassign(taskId, assigneeId, options = {}) {
     requireString(assigneeId, 'assigneeId');
     return this.#enqueue(() => this.#command(options.commandId, 'reassign', async () => {
@@ -1190,6 +1244,18 @@ export class Scheduler {
       const task = await this.#requireTask(taskId);
       this.#checkRevision(task, options.expectedRevision);
       if (task.container) throw new InvalidStateError('invalid_retry', 'The root Boss container cannot be retried as an execution');
+      if (task.parentId) {
+        // A native child needs a live native parent. Retrying under a terminal
+        // parent would start an execution that can only fail parent_unavailable,
+        // so reject the command instead of fabricating a doomed attempt.
+        const parent = await this.#requireTask(task.parentId).catch(() => null);
+        if (!parent || TERMINAL.has(parent.status)) {
+          throw new InvalidStateError(
+            'parent_unavailable',
+            `Cannot retry ${task.id}: parent ${task.parentId} is ${parent?.status ?? 'missing'}`,
+          );
+        }
+      }
       if (task.attempt >= task.retry.maxAttempts) {
         throw new LimitError('retry_limit', `Task ${task.id} has reached maxAttempts=${task.retry.maxAttempts}`);
       }
@@ -1246,15 +1312,7 @@ export class Scheduler {
         task.status = 'pending';
         await this.#commit(task, task.revision, 'task_paused', { from });
       };
-      if (options.recursive === false) {
-        const task = await this.#requireTask(taskId);
-        this.#checkRevision(task, options.expectedRevision);
-        await apply(task);
-      } else {
-        const root = await this.#requireTask(taskId);
-        this.#checkRevision(root, options.expectedRevision);
-        await this.#forTree(taskId, apply);
-      }
+      await this.#applyLifecycle(taskId, options, apply);
       await this.#pump();
       return this.#requireTask(taskId);
     }));
@@ -1268,13 +1326,9 @@ export class Scheduler {
         task.status = 'pending';
         await this.#commit(task, task.revision, 'task_resumed', {});
       };
-      if (options.recursive === false) {
-        const task = await this.#requireTask(taskId);
-        this.#checkRevision(task, options.expectedRevision);
-        await apply(task);
-      } else {
-        await this.#forTree(taskId, apply);
-      }
+      // Resume mirrors pause: a parent whose subtree was paused must bring the
+      // subtree back, or it would wait forever on descendants nobody resumed.
+      await this.#applyLifecycle(taskId, options, apply);
       await this.#pump();
       return this.#requireTask(taskId);
     }));
@@ -1299,15 +1353,7 @@ export class Scheduler {
         task.error = { code: 'task_cancelled', message: reason, retryable: false };
         await this.#commit(task, task.revision, 'task_cancelled', { from, reason });
       };
-      if (options.recursive === false) {
-        const task = await this.#requireTask(taskId);
-        this.#checkRevision(task, options.expectedRevision);
-        await apply(task);
-      } else {
-        const root = await this.#requireTask(taskId);
-        this.#checkRevision(root, options.expectedRevision);
-        await this.#forTree(taskId, apply);
-      }
+      await this.#applyLifecycle(taskId, options, apply);
       await this.#pump();
       return this.#requireTask(taskId);
     }));

@@ -98,3 +98,72 @@ test('plugin restart restores the same persisted tree without claiming native wo
   assert.equal(second.service.currentSnapshot().trees.length, 1)
   assert.equal(restored.bossSessionId, first.boss.id)
 })
+
+test('a paused Worker holds the Admin barrier and resuming finishes the same tree', { timeout: 30000 }, async t => {
+  const adapter = new OrganizationAdapter({ workerCount: 1, workerParallelism: 1, stall: 'first' })
+  const { service, boss } = await createMegaRuntime(t, adapter)
+  boss.followup(prompt('Exercise pause and resume under the Admin barrier'))
+  await adapter.waitForWorkers(1)
+  const tasks = await service.scheduler.listTasks({ sessionId: boss.id })
+  const admin = tasks.find(task => task.role === 'admin')
+  const worker = tasks.find(task => task.role === 'worker')
+  await service.action({
+    type: 'pause', taskId: worker.id, recursive: false, reason: 'Hold the Worker', commandId: 'pause-worker',
+  }, t.signal)
+  const paused = await waitForTask(service, worker.id, task => task.paused && task.status === 'pending', 10000)
+  assert.equal(paused.paused, true)
+  await new Promise(resolve => setTimeout(resolve, 500))
+  const held = await service.scheduler.getTask(admin.id)
+  assert.equal(held.status, 'running', 'the Admin must stay live while a paused child is unsettled')
+  assert.equal(held.result, null)
+  await service.action({
+    type: 'resume', taskId: worker.id, recursive: false, reason: 'Resume the Worker', commandId: 'resume-worker',
+  }, t.signal)
+  const root = await waitForTask(service, `boss:${boss.id}`, task => task.status === 'succeeded', 25000)
+  assert.equal(root.status, 'succeeded')
+  const finished = await service.scheduler.listTasks({ sessionId: boss.id })
+  assert.ok(finished.every(task => task.status === 'succeeded'), JSON.stringify(finished.map(task => [task.id, task.status])))
+})
+
+test('a Worker publication failure produces an Admin fallback notice', { timeout: 15000 }, async t => {
+  const adapter = new OrganizationAdapter({ workerCount: 1, workerParallelism: 1 })
+  const { ctx, service, boss } = await createMegaRuntime(t, adapter, { maxAttempts: 1 })
+  const startActivation = ctx.subagents.startActivation.bind(ctx.subagents)
+  const publication = Promise.withResolvers()
+  ctx.subagents.startActivation = spec => spec.parent.session.header.delegationDepth === 1
+    ? publication.promise
+    : startActivation(spec)
+  const barrierEntered = Promise.withResolvers()
+  const waitForAdminChildren = service.waitForAdminChildren.bind(service)
+  service.waitForAdminChildren = async (...args) => {
+    barrierEntered.resolve()
+    return waitForAdminChildren(...args)
+  }
+  let notify
+  const fallback = new Promise(resolve => { notify = resolve })
+  ctx.on('session/event', (session, event) => {
+    if (event.type !== 'user/message') return
+    const copy = (event.data.content ?? []).filter(block => block.type === 'text').map(block => block.text).join('\n')
+    if (event.data.source?.kind === 'mega') t.diagnostic(`Mega notice ${session.id}: ${copy}`)
+    if (event.data.source?.kind !== 'mega') return
+    if (copy.includes('without a native notice')) notify(session.id)
+  })
+  boss.followup(prompt('Exercise Worker publication failure'))
+  await barrierEntered.promise
+  const error = new Error('Forced pre-publication failure')
+  error.retryable = false
+  publication.reject(error)
+  let timeout
+  const adminSessionId = await Promise.race([
+    fallback,
+    new Promise((_, reject) => { timeout = setTimeout(() => reject(new Error(`No Admin fallback: ${JSON.stringify(adapter.calls)}`)), 10000) }),
+  ]).finally(() => clearTimeout(timeout))
+  const tasks = await service.scheduler.listTasks({ sessionId: boss.id })
+  const admin = tasks.find(task => task.role === 'admin')
+  const worker = tasks.find(task => task.role === 'worker')
+  const nativeAdminId = [...admin.progressReports].reverse().find(report => report.data?.kind === 'native_execution')?.data?.childId
+  assert.equal(adminSessionId, nativeAdminId)
+  assert.equal(worker.status, 'failed')
+  assert.match(worker.error.message, /Forced pre-publication failure/)
+  await service.action({ type: 'cancel', taskId: `boss:${boss.id}`, recursive: true, reason: 'Publication test complete', commandId: 'cancel-publication-test' }, t.signal)
+})

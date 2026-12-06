@@ -200,7 +200,7 @@ export function createMegaBoard(React, remote, locale, navigation = null) {
       ? board.snapshot?.bindings?.find(binding => binding.sessionId === sessionId)
       : null
     const action = useActionRunner(remote)
-    const [mainTab, setMainTab] = React.useState('board')
+    const [mainTab, setMainTab] = React.useState('settings')
     const boardTabRef = React.useRef(null)
     const settingsTabRef = React.useRef(null)
     const [selectedTreeId, setSelectedTreeId] = React.useState(null)
@@ -225,8 +225,8 @@ export function createMegaBoard(React, remote, locale, navigation = null) {
     const onMainTabKeyDown = event => {
       let next = null
       if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') next = mainTab === 'board' ? 'settings' : 'board'
-      if (event.key === 'Home') next = 'board'
-      if (event.key === 'End') next = 'settings'
+      if (event.key === 'Home') next = 'settings'
+      if (event.key === 'End') next = 'board'
       if (!next) return
       event.preventDefault()
       selectMainTab(next)
@@ -301,19 +301,6 @@ export function createMegaBoard(React, remote, locale, navigation = null) {
       !sessionScoped
         ? h('div', { className: 'mega-panel-tools mega-main-tabs', role: 'tablist', 'aria-label': t('settingsTabs') },
             h('button', {
-              id: 'mega-board-tab',
-              ref: boardTabRef,
-              type: 'button',
-              className: 'mega-button',
-              role: 'tab',
-              'aria-controls': 'mega-board-panel',
-              'aria-selected': mainTab === 'board',
-              'data-active': mainTab === 'board' ? 'true' : 'false',
-              tabIndex: mainTab === 'board' ? 0 : -1,
-              onClick: () => selectMainTab('board'),
-              onKeyDown: onMainTabKeyDown,
-            }, t('boardTab')),
-            h('button', {
               id: 'mega-settings-tab',
               ref: settingsTabRef,
               type: 'button',
@@ -325,7 +312,20 @@ export function createMegaBoard(React, remote, locale, navigation = null) {
               tabIndex: mainTab === 'settings' ? 0 : -1,
               onClick: () => selectMainTab('settings'),
               onKeyDown: onMainTabKeyDown,
-            }, t('settingsTab')))
+            }, t('settingsTab')),
+            h('button', {
+              id: 'mega-board-tab',
+              ref: boardTabRef,
+              type: 'button',
+              className: 'mega-button',
+              role: 'tab',
+              'aria-controls': 'mega-board-panel',
+              'aria-selected': mainTab === 'board',
+              'data-active': mainTab === 'board' ? 'true' : 'false',
+              tabIndex: mainTab === 'board' ? 0 : -1,
+              onClick: () => selectMainTab('board'),
+              onKeyDown: onMainTabKeyDown,
+            }, t('boardTab')))
         : null,
       !showSettings ? h('div', {
         id: sessionScoped ? undefined : 'mega-board-panel',

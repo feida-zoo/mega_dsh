@@ -14519,7 +14519,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
   // node_modules/.pnpm/zod@4.4.3/node_modules/zod/v4/classic/external.js
   config(en_default());
 
-  // node_modules/.pnpm/@deepseek-ai+dsh-typert-protocol@0.2.2-rc.1_@deepseek-ai+cordis@4.1.0/node_modules/@deepseek-ai/dsh-typert-protocol/lib/types/remote-info.js
+  // node_modules/.pnpm/@deepseek-ai+dsh-typert-protocol@0.2.2-rc.5_@deepseek-ai+cordis@4.1.0/node_modules/@deepseek-ai/dsh-typert-protocol/lib/types/remote-info.js
   function createTypertRemoteInfo(spec, zod) {
     return new RemoteInfo(spec, zod);
   }
@@ -17754,7 +17754,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
       }, [board.snapshot, archivedSessionIds, sessionId, sessionScoped]);
       const sessionBinding = sessionScoped ? board.snapshot?.bindings?.find((binding) => binding.sessionId === sessionId) : null;
       const action = useActionRunner(remote);
-      const [mainTab, setMainTab] = React.useState("board");
+      const [mainTab, setMainTab] = React.useState("settings");
       const boardTabRef = React.useRef(null);
       const settingsTabRef = React.useRef(null);
       const [selectedTreeId, setSelectedTreeId] = React.useState(null);
@@ -17777,8 +17777,8 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
       const onMainTabKeyDown = (event) => {
         let next = null;
         if (event.key === "ArrowLeft" || event.key === "ArrowRight") next = mainTab === "board" ? "settings" : "board";
-        if (event.key === "Home") next = "board";
-        if (event.key === "End") next = "settings";
+        if (event.key === "Home") next = "settings";
+        if (event.key === "End") next = "board";
         if (!next) return;
         event.preventDefault();
         selectMainTab(next);
@@ -17856,19 +17856,6 @@ ${t("reconnect")}`)
           "div",
           { className: "mega-panel-tools mega-main-tabs", role: "tablist", "aria-label": t("settingsTabs") },
           h("button", {
-            id: "mega-board-tab",
-            ref: boardTabRef,
-            type: "button",
-            className: "mega-button",
-            role: "tab",
-            "aria-controls": "mega-board-panel",
-            "aria-selected": mainTab === "board",
-            "data-active": mainTab === "board" ? "true" : "false",
-            tabIndex: mainTab === "board" ? 0 : -1,
-            onClick: () => selectMainTab("board"),
-            onKeyDown: onMainTabKeyDown
-          }, t("boardTab")),
-          h("button", {
             id: "mega-settings-tab",
             ref: settingsTabRef,
             type: "button",
@@ -17880,7 +17867,20 @@ ${t("reconnect")}`)
             tabIndex: mainTab === "settings" ? 0 : -1,
             onClick: () => selectMainTab("settings"),
             onKeyDown: onMainTabKeyDown
-          }, t("settingsTab"))
+          }, t("settingsTab")),
+          h("button", {
+            id: "mega-board-tab",
+            ref: boardTabRef,
+            type: "button",
+            className: "mega-button",
+            role: "tab",
+            "aria-controls": "mega-board-panel",
+            "aria-selected": mainTab === "board",
+            "data-active": mainTab === "board" ? "true" : "false",
+            tabIndex: mainTab === "board" ? 0 : -1,
+            onClick: () => selectMainTab("board"),
+            onKeyDown: onMainTabKeyDown
+          }, t("boardTab"))
         ) : null,
         !showSettings ? h("div", {
           id: sessionScoped ? void 0 : "mega-board-panel",

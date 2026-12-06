@@ -2,7 +2,7 @@
 
 ## Scope and version
 
-Mega targets DSH **0.2.2-rc.1**. It is a persistent Host + Web Client bundle, not a DSH fork. No DSH core file is changed. The exact public API evidence is recorded in [api-evidence.md](api-evidence.md).
+Mega requires DSH **>=0.2.2-rc.5**. It is a persistent Host + Web Client bundle, not a DSH fork. No DSH core file is changed. The public API evidence was recorded against DSH `0.2.2-rc.5` in [api-evidence.md](api-evidence.md); satisfying the minimum-version range does not by itself verify a newer runtime.
 
 ## Native mapping
 
@@ -51,7 +51,7 @@ Per-task token budgets are not model-settable. `mega_delegate` accepts no budget
 
 **Mega 设置** stores one default per role (`boss`, `admin`, `worker`): either `null` (inherit) or a complete `{ provider, model, reasoningEffort? }` route. The values are user policy, never model-settable, and are persisted in the same durable `settings` table as the budgets.
 
-- **Admin / Worker** receive the role default as `request.agentOptions` of the native `spawn` activation. An absent default sends no override, so the child keeps native inheritance of its parent's live route. A different route without an explicit effort deliberately drops the parent's effort, so the selected model resolves its own default.
+- **Admin / Worker** receive the role default as the flattened `agentOptions` field of the native `spawn` activation. An absent default sends no override, so the child keeps native inheritance of its parent's live route. A different route without an explicit effort deliberately drops the parent's effort, so the selected model resolves its own default.
 - **Boss** is the user's own root Agent, so its default is applied through the public `agent.model.select()` as an ordinary `model/selection` event. The step's selection is captured before `agent/pre-step` runs, so Mega applies it on the synchronous `agent/status` wake that precedes step preparation. It applies only to a Mega Session that has not started its first turn and has never recorded a model selection: an explicit Session choice always wins, and a later settings change never re-routes a started Session.
 - Saving validates against the live LLM registry: the provider must be registered, the model must be advertised, and `resolveCallConfig` must accept the effort for that exact model. A rejected update changes nothing.
 - The board exposes `megaBoard.models()` (provider-grouped models with their advertised efforts) for the settings UI, and each child task records the role model it was started with.
@@ -62,11 +62,11 @@ Role defaults are global to the Profile and apply to roles created after the cha
 
 1. `mega_report` stores a self-contained report, evidence and artifact previews through `recordProgress`. It deliberately does **not** mark the task successful.
 2. The child calls native `structured_output`; DSH validates the output schema.
-3. The native Activation settles after execution and descendant cleanup. Only then does the executor call `submitResult` with the validated result and real Session usage.
+3. The native Activation settles its own execution. Mega separately waits for durable child state and cleans up any remaining descendants by exact parent generation before the executor submits the validated result and real Session usage.
 4. Admin results return through native parent delivery. The same process applies to Boss.
 5. `mega_finalize` requires `verified: true`, checks every descendant and preserves per-task results, failures and artifact entries. Failed or unfinished descendants cannot become overall success.
 
-`agent/turn-stopping` supplies bounded corrective steering. In particular, an Admin retry may have a native ownership gap between an old Worker settling and its replacement publishing. Mega holds that exact turn until the persisted retry boundary and steers once, rather than spinning or pretending the old Worker is alive.
+`agent/turn-stopping` supplies bounded corrective steering. DSH `0.2.2-rc.5` no longer holds an Admin Activation until its creation descendants settle, so Mega owns an event-driven barrier over the Scheduler's persisted `pending`/`ready`/`running` child states. Native notices addressed to the current Admin drive aggregation; only a replaced or unpublished parent receives a bounded fallback steer. Admin teardown disposes remaining descendants by exact native parent generation, without touching replacement executions.
 
 ## Cancellation, pause, and recovery
 

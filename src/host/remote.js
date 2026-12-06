@@ -3,7 +3,7 @@ import { Remote } from '@deepseek-ai/dsh-typert-protocol'
 /**
  * Apply DSH's public standard Remote decorator from plain JavaScript.
  * The callback shape and addInitializer semantics are defined by
- * dsh-typert-protocol/lib/index.js:363-469 in DSH 0.2.2-rc.1.
+ * dsh-typert-protocol/lib/index.js:363-469 in DSH 0.2.2-rc.5.
  */
 export function markRemote(service, method, options = { name: method }) {
   Remote(options)(service[method], {

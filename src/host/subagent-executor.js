@@ -22,6 +22,10 @@ export class SubagentExecutor {
     this.activations = new Map()
     this.pendingStarts = new Map()
     this.tokenUsage = new Map()
+    // One promise per execution, resolved only after the adapter's own cleanup
+    // (including Admin descendant disposal) has finished. Settlement waits on it
+    // instead of guessing that one event-loop turn is enough.
+    this.settlements = new Map()
   }
 
   observeSessionEvent(session, event) {
@@ -37,7 +41,29 @@ export class SubagentExecutor {
     return error
   }
 
+  abortFailure(reason, executionId) {
+    const error = failure(
+      typeof reason?.code === 'string' ? reason.code : 'execution_aborted',
+      typeof reason?.message === 'string' ? reason.message : 'Execution aborted before it could run',
+      false,
+      { executionId },
+    )
+    if (reason?.details !== undefined) error.details = reason.details
+    return error
+  }
+
   async execute({ task, executionId, attempt, signal }) {
+    const settlement = Promise.withResolvers()
+    this.settlements.set(executionId, settlement.promise)
+    try {
+      return await this.#run({ task, executionId, attempt, signal })
+    } finally {
+      settlement.resolve()
+      this.settlements.delete(executionId)
+    }
+  }
+
+  async #run({ task, executionId, attempt, signal }) {
     if (task.container || task.role === 'boss') {
       throw failure('invalid_root_execution', 'The existing root Boss Agent must not be spawned by the executor', false)
     }
@@ -61,39 +87,59 @@ export class SubagentExecutor {
     const pending = { parent, childId, taskId: task.id, executionId, roleModel: agentOptions ?? null }
     this.host.bindExecution(pending)
     let activation
+    let disposedByAbort = false
+    const controller = new AbortController()
+    const onAbort = () => {
+      controller.abort(signal.reason)
+      if (!activation) return
+      disposedByAbort = true
+      void activation.dispose().catch(error => this.host.logError('subagent_dispose', error))
+    }
+    signal.addEventListener('abort', onAbort, { once: true })
+    if (signal.aborted) onAbort()
     try {
       const starting = this.ctx.subagents.startActivation({
         provider: 'spawn', childId,
         label: `${task.role}:${task.objective.slice(0, 80)}`,
         delivery: 'parent',
-        signal,
-        request: {
-          parent,
-          prompt: text(prompt),
-          // Fresh spawn inherits the parent's exact Mega preset revision without
-          // copying its conversation. Role/depth policy is enforced by Mega tools.
-          maxDepth: this.host.config.maxDepth,
-          outputSchema: nativeResultSchema,
-          ...agentOptions ? { agentOptions } : {},
-        },
+        signal: controller.signal,
+        parent,
+        prompt: text(prompt),
+        // Fresh spawn inherits the parent's exact Mega preset revision without
+        // copying its conversation. Role/depth policy is enforced by Mega tools.
+        maxDepth: this.host.config.maxDepth,
+        outputSchema: nativeResultSchema,
+        ...agentOptions ? { agentOptions } : {},
       })
-      this.pendingStarts.set(executionId, starting)
+      this.pendingStarts.set(executionId, { ...pending, promise: starting, controller })
       activation = await starting
+      // An abort while the publication promise was pending cannot reach the
+      // abort listener (it never saw an Activation), so dispose the published
+      // Activation here instead of leaking a live native child.
+      if (signal.aborted) {
+        await activation.dispose().catch(error => this.host.logError('subagent_dispose', error))
+        throw this.abortFailure(signal.reason, executionId)
+      }
     } catch (error) {
       this.pendingStarts.delete(executionId)
+      signal.removeEventListener('abort', onAbort)
       this.host.unbindExecution(executionId)
       throw error
     }
     this.tokenUsage.set(childId, 0)
-    const record = { ...pending, activation }
+    const record = { ...pending, activation, controller }
     this.activations.set(executionId, record)
     this.host.bindExecution(record)
     this.pendingStarts.delete(executionId)
-    const onAbort = () => {
-      void activation.dispose().catch(error => this.host.logError('subagent_dispose', error))
+    if (signal.aborted) {
+      // The abort listener only disposes an Activation it has already observed;
+      // close the accept→assign window before waiting on the native result.
+      signal.removeEventListener('abort', onAbort)
+      this.activations.delete(executionId)
+      this.host.unbindExecution(executionId)
+      if (!disposedByAbort) await activation.dispose().catch(error => this.host.logError('subagent_dispose', error))
+      throw this.abortFailure(signal.reason, executionId)
     }
-    signal.addEventListener('abort', onAbort, { once: true })
-    if (signal.aborted) onAbort()
     try {
       const result = await activation.result
       if (result.stopReason !== 'completed') {
@@ -145,23 +191,56 @@ export class SubagentExecutor {
       }
     } finally {
       signal.removeEventListener('abort', onAbort)
+      if (task.role === 'admin') {
+        await this.disposeDescendants(childId, { code: 'parent_closed', message: 'The Mega Admin execution ended' })
+      }
       this.activations.delete(executionId)
       this.host.unbindExecution(executionId)
     }
   }
 
+  /** Reproduce Mega's former child-first cleanup without relying on native parent ownership. */
+  async disposeDescendants(parentId, reason = { code: 'parent_cleanup', message: 'Parent execution ended' }) {
+    const abortReason = reason instanceof Error
+      ? reason
+      : failure(reason?.code ?? 'parent_cleanup', reason?.message ?? 'Parent execution ended', false)
+    const records = new Map()
+    const queue = [parentId]
+    for (let index = 0; index < queue.length; index += 1) {
+      const current = queue[index]
+      for (const record of [...this.activations.values(), ...this.pendingStarts.values()]) {
+        if (record.parent.id !== current || records.has(record.executionId)) continue
+        records.set(record.executionId, record)
+        queue.push(record.childId)
+      }
+    }
+    const disposed = await Promise.allSettled([...records.values()].reverse().map(async record => {
+      // The abort reason must be a real failure with retryable:false, or a child
+      // whose parent closed would be auto-retried against a dead native parent.
+      record.controller.abort(abortReason)
+      const activation = record.activation ?? await record.promise.catch(() => null)
+      await activation?.dispose()
+    }))
+    for (const result of disposed) {
+      if (result.status === 'rejected') this.host.logError('subagent_dispose', result.reason)
+    }
+  }
+
   async whenSettled(executionIds = undefined) {
     const selected = executionIds ? new Set(executionIds) : null
-    const active = [...this.activations.values()]
-      .filter(record => !selected || selected.has(record.executionId))
-      .map(record => record.activation.result)
-    const starting = [...this.pendingStarts.entries()]
-      .filter(([executionId]) => !selected || selected.has(executionId))
-      .map(([, promise]) => promise.then(activation => activation.result))
-    await Promise.allSettled([...active, ...starting])
-    // Activation settlement resolves before the adapter's own finally callback;
-    // cross one event-loop boundary so executionById is actually cleaned up.
-    await new Promise(resolve => setImmediate(resolve))
+    const pick = entries => [...entries].filter(([executionId]) => !selected || selected.has(executionId))
+    for (let pass = 0; pass < 3; pass += 1) {
+      const active = pick(this.activations).map(([, record]) => record.activation.result)
+      const starting = pick(this.pendingStarts).map(([, record]) => record.promise.then(activation => activation.result))
+      // The adapter's own finally (Admin descendant disposal) runs after the
+      // Activation result resolves, so its completion promise is part of
+      // settlement; one event-loop turn alone was never a guarantee.
+      const completions = pick(this.settlements).map(([, promise]) => promise)
+      if (active.length + starting.length + completions.length === 0) return
+      await Promise.allSettled([...active, ...starting, ...completions])
+      await new Promise(resolve => setImmediate(resolve))
+      if (pick(this.activations).length + pick(this.pendingStarts).length + pick(this.settlements).length === 0) return
+    }
   }
 
   taskPrompt(task, executionId, attempt, dependencies = []) {

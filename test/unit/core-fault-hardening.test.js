@@ -143,11 +143,15 @@ test('pause/resume preserves parent aggregation instead of starting a duplicate 
   await Promise.all(['parent', 'child'].map(id => executor.waitForStart(id)))
   executor.complete('parent', { summary: 'own result' })
   await waitFor(scheduler, 'parent', task => task.status === 'pending' && task.result?.ok === true)
+  // A single-task pause of a parent still covers its subtree: children must not
+  // keep executing under a native parent that cannot admit or settle them.
   await scheduler.pause('parent', { recursive: false })
+  assert.equal((await scheduler.getTask('child')).paused, true)
   await scheduler.resume('parent', { recursive: false })
   assert.equal((await scheduler.getTask('parent')).status, 'pending')
   assert.equal(executor.starts.filter(start => start.taskId === 'parent').length, 1)
-  executor.complete('child', { summary: 'child result' })
+  await executor.waitForStart('child', 2)
+  executor.complete('child', { summary: 'child result' }, 2)
   assert.equal((await waitFor(scheduler, 'parent', task => task.status === 'succeeded')).status, 'succeeded')
   await scheduler.whenIdle()
 })

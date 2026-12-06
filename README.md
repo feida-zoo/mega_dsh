@@ -1,6 +1,6 @@
 # Mega for DeepSeek Harness
 
-A native DSH **0.2.2-rc.1** plugin for dynamic **Boss—Admin—Worker** organization, with a persistent scheduler and an independent real-time task board.
+A native DSH plugin (**DSH >=0.2.2-rc.5**) for dynamic **Boss—Admin—Worker** organization, with a persistent scheduler and an independent real-time task board.
 
 - Keep Standard/PTC/Minimal as the base Preset and independently enable **Mega dynamic organization** before a root Session's first message.
 - Boss and Admin dynamically decide the actual child tasks; no fixed team size or fixed SOP.
@@ -28,4 +28,4 @@ pnpm test
 pnpm run test:integration
 ```
 
-The corrected implementation passes **90 unit tests + 30 isolated native integration tests**. Integration uses scripted models and is not represented as real-model or browser E2E. See the verification record for live installation evidence and its exact boundary.
+The corrected implementation passes **103 unit tests + 33 isolated native integration tests**. Integration uses scripted models and is not represented as real-model or browser E2E. See the verification record for live installation evidence and its exact boundary.

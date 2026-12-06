@@ -2,9 +2,11 @@
 
 ## Requirements
 
-- DSH **0.2.2-rc.1** exactly; other versions are not claimed compatible.
+- DSH `>=0.2.2-rc.5`. This is a minimum-version installation gate; DSH's compatibility evaluator also accepts later prereleases.
 - Node `>=24.9.0` and pnpm 11 for development.
 - A configured model route supplied by DSH. Mega does not store API keys.
+
+The current verification evidence covers DSH `0.2.2-rc.5`. A later version satisfying the range is allowed to install, but is not thereby claimed to be runtime-compatible; breaking DSH API changes may still require a plugin update.
 
 Official `plugin_manager` operations change every Session in the selected Profile and require danger-full-access or an approved operation. Bundle installation invokes pnpm through the official installer; pnpm is not only a development-time tool.
 
@@ -50,7 +52,7 @@ Leaving the switch off preserves ordinary DSH behavior with the selected base Pr
 
 ## Open the board and Mega settings
 
-After the Client plugin activates, use the global **Mega 设置 / Mega settings** entry in the left panel navigation. Its **看板 / Board** tab contains the task board; **设置 / Settings** contains the per-role default models, the default tree budget and per-tree overrides. The global selected-tree `↗` action opens the corresponding Boss Session's Conversation.
+After the Client plugin activates, use the global **Mega 设置 / Mega settings** entry in the left panel navigation. It opens **设置 / Settings** by default, with **看板 / Board** as the second tab. Settings contains the per-role default models, the default tree budget and per-tree overrides; Board contains the task board. The global selected-tree `↗` action opens the corresponding Boss Session's Conversation.
 
 The global board reads DSH's native `archivedSessionIds` and omits archived Boss trees by default. Unarchiving restores the same durable task tree; archiving never deletes Mega execution history.
 

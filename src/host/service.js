@@ -34,6 +34,9 @@ export const ROLE_MODEL_ROLES = Object.freeze(['boss', 'admin', 'worker'])
 const dependencyBlocked = task => task.status === 'blocked'
   && (task.blockedReasons ?? []).some(reason => reason.type === 'dependencies' && reason.reason === 'dependency_failed')
 
+/** A child that already settled durably, so the Admin can safely be released. */
+const childSettled = task => terminal.has(task.status) || dependencyBlocked(task)
+
 /** One authoritative Host service shared by model tools and the board. */
 export class MegaService extends TypertRemoteService {
   static inject = ['storageDomain', 'agents', 'sessions', 'subagents', 'systemPrompt', 'llm']
@@ -776,14 +779,17 @@ export class MegaService extends TypertRemoteService {
     const parentTask = task.parentId
       ? await this.scheduler.getTask(task.parentId).catch(() => null)
       : null
+    const execution = parentTask?.executionId ? this.executionById.get(parentTask.executionId) : null
+    const bound = execution?.activation ? this.hostCtx.agents.get(execution.childId) : null
+    if (bound) return bound
+    if (parentTask?.status === 'running' && parentTask.executionId) {
+      return this.waitForParentAgent(parentTask.id, parentTask.executionId, signal)
+    }
     const currentNativeId = parentTask
       ? [...parentTask.progressReports].reverse().find(report => report.data?.kind === 'native_execution')?.data?.childId
       : undefined
     const current = this.hostCtx.agents.get(currentNativeId ?? task.metadata?.parentAgentId)
     if (current) return current
-    if (parentTask?.status === 'running' && parentTask.executionId) {
-      return this.waitForParentAgent(parentTask.id, parentTask.executionId, signal)
-    }
     throw new Error(`Parent Agent for ${task.id} is not live; escalate for replanning`)
   }
 
@@ -832,7 +838,7 @@ export class MegaService extends TypertRemoteService {
     void this.scheduler.recordProgress(record.taskId, {
       id: `native:${record.executionId}`,
       summary: 'Native Subagent execution published',
-      data: { kind: 'native_execution', childId: record.childId, ...record.roleModel ? { roleModel: record.roleModel } : {} },
+      data: { kind: 'native_execution', childId: record.childId, parentAgentId: record.parent?.id ?? null, ...record.roleModel ? { roleModel: record.roleModel } : {} },
       evidence: [], artifacts: [],
     }, {
       commandId: `native:${record.executionId}:published`, executionId: record.executionId,
@@ -919,32 +925,100 @@ export class MegaService extends TypertRemoteService {
     })
   }
 
+  adminExecutionIsCurrent(agent, parent, current) {
+    const binding = this.executionById.get(parent.executionId)
+    return current?.status === 'running' && current.executionId === parent.executionId
+      && binding?.childId === agent.id && Boolean(binding.activation)
+  }
+
+  /** Wait for durable child state, including ready tasks without a native Activation yet. */
+  async waitForAdminChildren(agent, parent, signal) {
+    if (signal?.aborted || this.closed) return
+    let gate = Promise.withResolvers()
+    const notify = () => {
+      const current = gate
+      gate = Promise.withResolvers()
+      current.resolve()
+    }
+    const unsubscribe = this.scheduler.onEvent(event => {
+      if (event.sessionId === parent.sessionId) notify()
+    })
+    const closed = record => { if (record?.closed) notify() }
+    this.executionListeners.add(closed)
+    signal?.addEventListener('abort', notify, { once: true })
+    try {
+      while (!signal?.aborted && !this.closed) {
+        // Capture the gate before reading: an event before, during, or after the
+        // durable read can only cause an immediate recheck, never a lost wake.
+        const waiting = gate.promise
+        const tasks = await this.scheduler.listTasks({ sessionId: parent.sessionId })
+        const current = tasks.find(task => task.id === parent.id)
+        if (!this.adminExecutionIsCurrent(agent, parent, current)) return
+        // Paused children stay unsettled in the scheduler, so a released barrier
+        // would let the Admin finish and leave them without a live native parent.
+        const busy = tasks.some(task => task.parentId === parent.id && !childSettled(task))
+        if (!busy) return
+        await waiting
+      }
+    } finally {
+      unsubscribe()
+      this.executionListeners.delete(closed)
+      signal?.removeEventListener('abort', notify)
+    }
+  }
+
+  /** Native completion notices suffice when they target this exact Admin generation. */
+  async adminChildrenNeedSteer(agent, parent) {
+    const tasks = await this.scheduler.listTasks({ sessionId: parent.sessionId })
+    const current = tasks.find(task => task.id === parent.id)
+    if (!this.adminExecutionIsCurrent(agent, parent, current)) return false
+    return tasks.some(task => {
+      if (task.parentId !== parent.id) return false
+      const native = [...task.progressReports ?? []].reverse().find(report => report.data?.kind === 'native_execution')
+      if (!native) return true
+      const execution = this.executionHistory.get(native.executionId)
+      return !execution?.activation || execution.parent?.id !== agent.id
+    })
+  }
+
   async onAdminTurnStopping(agent, signal) {
-    if (signal?.aborted) return
+    if (signal?.aborted || this.closed) return
     const current = await this.taskForAgent(agent)
     if (!current || current.role !== 'admin' || current.paused) return
     const all = await this.scheduler.listTasks({ sessionId: current.sessionId })
+    if (!this.adminExecutionIsCurrent(agent, current, all.find(task => task.id === current.id))) return
     const children = all.filter(task => task.parentId === current.id)
-    if (children.length === 0 || children.some(task => task.status === 'running' || task.status === 'ready')) return
+    if (children.length === 0) return
+    if (children.some(task => !childSettled(task))) {
+      await this.waitForAdminChildren(agent, current, signal)
+      if (signal?.aborted || this.closed) return
+      if (!await this.adminChildrenNeedSteer(agent, current)) return
+      const latest = await this.scheduler.getTask(current.id).catch(() => null)
+      if (!this.adminExecutionIsCurrent(agent, current, latest)) return
+      const count = this.turnNudges.get(agent.id) ?? 0
+      if (count >= 3) return
+      this.turnNudges.set(agent.id, count + 1)
+      agent.steer({
+        id: `mega-${randomUUID()}`, role: 'user', source: megaSupervisionSource(),
+        content: [{ type: 'text', text: 'Mega child state changed without a native notice for this Admin. Inspect mega_status, incorporate every current Worker result, and continue supervision; do not finish before every necessary Worker succeeds.' }],
+      })
+      return
+    }
     const failed = children.filter(task => task.status === 'failed' || task.status === 'cancelled' || dependencyBlocked(task))
-    const waiting = children.filter(task => task.status === 'pending' && !task.paused)
-    if (failed.length === 0 && waiting.length === 0 && children.every(task => task.status === 'succeeded')) return
+    const paused = children.filter(task => task.paused)
+    if (failed.length === 0 && paused.length === 0 && children.every(task => task.status === 'succeeded')) return
+    const latest = await this.scheduler.getTask(current.id).catch(() => null)
+    if (!this.adminExecutionIsCurrent(agent, current, latest)) return
     const count = this.turnNudges.get(agent.id) ?? 0
     if (count >= 3) return
-    if (failed.length === 0 && waiting.length > 0) {
-      // Native Activation settlement observes no owned child between an old
-      // failure and its replacement. Hold this exact turn until the persisted
-      // retry deadline, then steer once; this is not a polling/sleep loop.
-      const nextAt = Math.min(...waiting.map(task => task.availableAt ?? Date.now()))
-      await waitForNativeRetry(Math.max(0, nextAt - Date.now()), signal)
-      if (signal?.aborted) return
-    }
     this.turnNudges.set(agent.id, count + 1)
     agent.steer({
       id: `mega-${randomUUID()}`, role: 'user', source: megaSupervisionSource(),
-      content: [{ type: 'text', text: failed.length
-        ? `Mega child failures: ${failed.map(task => task.id).join(', ')}. Use mega_status and bounded mega_retry when allowed; otherwise report the failure explicitly. Do not finish as if all Workers succeeded.`
-        : 'A Worker replacement is being admitted. Use mega_status and continue supervision; do not submit a final result before every necessary Worker succeeds.' }],
+      content: [{ type: 'text', text: paused.length
+        ? `Mega child tasks are paused: ${paused.map(task => task.id).join(', ')}. Inspect mega_status and resume or replan explicitly; do not report them as completed.`
+        : failed.length
+          ? `Mega child failures: ${failed.map(task => task.id).join(', ')}. Use mega_status and bounded mega_retry when allowed; otherwise report the failure explicitly. Do not finish as if all Workers succeeded.`
+          : 'A Mega child needs attention. Inspect mega_status and continue supervision; do not submit a final result before every necessary Worker succeeds.' }],
     })
   }
 }
@@ -971,19 +1045,6 @@ function normalizeRoleSelection(value) {
 function normalizeRoleModels(value) {
   const roles = value !== null && typeof value === 'object' ? value : {}
   return Object.fromEntries(ROLE_MODEL_ROLES.map(role => [role, normalizeRoleSelection(roles[role] ?? null)]))
-}
-
-function waitForNativeRetry(delayMs, signal) {
-  if (delayMs <= 0 || signal?.aborted) return Promise.resolve()
-  return new Promise(resolve => {
-    const timer = setTimeout(done, delayMs)
-    function done() {
-      clearTimeout(timer)
-      signal?.removeEventListener('abort', done)
-      resolve()
-    }
-    signal?.addEventListener('abort', done, { once: true })
-  })
 }
 
 function megaSupervisionSource() {

@@ -100,7 +100,7 @@ test('a configured role default reaches native spawn as Agent options', async ()
   const ctx = {
     agents: { get: () => parent },
     subagents: { startActivation: async spec => {
-      request = spec.request
+      request = spec
       return {
         childId: spec.childId,
         result: Promise.resolve({ stopReason: 'completed', output: [], structured: valid }),
