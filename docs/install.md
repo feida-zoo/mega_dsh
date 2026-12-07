@@ -62,6 +62,30 @@ Budgets are independent per Boss tree and unlimited by default. In **设置**, l
 
 Role default models are configured in the same **设置** tab, one row per role (Boss, Admin, Worker). Each row either inherits or names a provider, a model and optionally a thinking level (reasoning effort) from the live DSH catalog. An unset Admin or Worker inherits its parent's live route through native spawn. The Boss default is a true default: it applies only before a Mega Session's first turn and only while that Session has never recorded a model selection, so an explicit choice in the Session always wins and a started Session is never re-routed. A route the exact model does not advertise, or a thinking level it does not support, is rejected when saving instead of failing at the next spawn. Changes apply to roles created afterwards; the task details show the role model each child was started with.
 
+### Ask the Boss for a specific Admin model
+
+You can include a child model in the initial objective instead of changing the global role default. Give the Boss the exact registered provider ID and advertised model ID, plus an optional supported thinking level:
+
+```text
+请创建一个专门负责安全审计的 Admin。
+这个 Admin 使用 provider=`your-provider`、model=`your-model`，思考等级使用 `high`。
+让它只读检查认证与授权问题，并为每个结论提供文件位置和证据。
+```
+
+Replace the placeholders with a route available in this DSH Profile. The Boss should translate that request into this structured field on `mega_delegate`:
+
+```json
+{
+  "objective": "只读审计认证与授权问题",
+  "completionCriteria": ["每个结论都有文件位置和证据"],
+  "model": { "provider": "your-provider", "model": "your-model", "reasoningEffort": "high" }
+}
+```
+
+The Host validates the route before creating the Boss or child task, persists it for retries and restart recovery, and passes it to native spawn as `agentOptions`. A model name written only in task prose has no routing effect. Provider/model nicknames are not automatically resolved, and an unknown route or unsupported effort is rejected. The same field works when an Admin creates Workers, so sibling Admins or Workers can use different models.
+
+Routing precedence is **task override → role default → parent inheritance**. This changes only the selected child, not the existing Boss or the global role defaults.
+
 Budgets gate admission. A completed task whose spend crossed the limit keeps its verified result and is flagged as over budget, and that tree admits no further work until the limit is raised. Agents cannot set per-task token budgets, because a guessed limit used to fail otherwise successful executions.
 
 A Mega Session owns one Boss tree. After that tree finishes (succeeded or failed) the Session can still answer normally, but it cannot create new Admins or Workers; start a new Session for a new objective. Historical trees are never rewritten or reopened.

@@ -339,6 +339,9 @@ export class Scheduler {
       dependsOn: [...new Set(spec.dependsOn ?? [])],
       depth: parent ? parent.depth + 1 : integer(spec.depth, 'task.depth', role === 'boss' ? 0 : role === 'admin' ? 1 : 2, 0),
       role,
+      // An optional Host-validated task route is durable so retries do not
+      // silently drift to a later role default or a different parent route.
+      ...spec.model === undefined || spec.model === null ? {} : { model: copy(spec.model) },
       // Boss containers represent the user's existing root Agent. They never
       // acquire an executionId and are never sent to executor.execute().
       container: role === 'boss' || spec.container === true,

@@ -324,6 +324,12 @@ export class MegaService extends TypertRemoteService {
   async delegate(agent, args, signal) {
     signal.throwIfAborted()
     if (!await this.canDelegate(agent, signal)) throw new Error('Delegation is denied at this role/depth')
+    // Validate every requested route before lazily adopting a Boss or persisting
+    // any child. A model name embedded only in objective text never reaches here.
+    const requestedModels = args.tasks.map(spec => normalizeRoleSelection(spec.model ?? null))
+    for (const selection of requestedModels) {
+      if (selection) await this.assertRoleModelAvailable(selection)
+    }
     const root = await this.ensureBossForAgent(agent)
     const parent = agent.session.header.origin === 'subagent'
       ? await this.taskForAgent(agent)
@@ -359,6 +365,7 @@ export class MegaService extends TypertRemoteService {
       // Admins coordinate native descendants; a Worker-style total deadline
       // would abort healthy children while they are still executing.
       timeoutMs: spec.timeoutMs ?? (parent.role === 'boss' ? null : this.config.taskTimeoutMs),
+      ...requestedModels[index] ? { model: requestedModels[index] } : {},
       // Token budgets are user policy (Mega settings), never a per-task model
       // guess: an Agent cannot estimate consumption and a mistaken limit used
       // to fail an otherwise successful execution.
@@ -379,7 +386,7 @@ export class MegaService extends TypertRemoteService {
       parentTaskId: parent.id,
       tasks: created.map(task => ({
         id: task.id, key: task.metadata.key, role: task.role, objective: task.objective,
-        status: task.status, dependsOn: task.dependsOn,
+        status: task.status, dependsOn: task.dependsOn, model: task.model ?? null,
       })),
       message: 'Tasks persisted. Independent tasks execute in parallel; parent completion notices arrive through native Subagent delivery.',
     }
@@ -509,11 +516,11 @@ export class MegaService extends TypertRemoteService {
   }
 
   /**
-   * Per-child Agent options for one role. An absent role default inherits the
-   * parent's live route through native spawn; a configured one overrides it.
+   * Per-child Agent options. A Host-validated task route wins over the role
+   * default. With neither, native spawn inherits the parent's live route.
    */
-  roleAgentOptions(role) {
-    const selection = this.roleModels[role]
+  roleAgentOptions(role, requestedModel = null) {
+    const selection = requestedModel ?? this.roleModels[role]
     return selection ? clone(selection) : undefined
   }
 
@@ -888,7 +895,7 @@ export class MegaService extends TypertRemoteService {
         : 'Execute only this bounded Worker task. Do not delegate. Use mega_report and then structured_output with complete evidence, artifacts, errors, and unresolved items.'
     const disposer = systemPrompt.section({
       name: 'mega:policy', order: 650,
-      text: `You are the ${role} in a Mega dynamic organization. ${responsibility} Use mega_status for authoritative task state. Never use unrelated subagent/workflow/team tools for Mega work. Never claim unfinished or failed work succeeded.`,
+      text: `You are the ${role} in a Mega dynamic organization. ${responsibility} Use mega_status for authoritative task state. When delegating, use the optional per-task model field for a user-requested child model; naming a model only in objective text does not change the route. Never use unrelated subagent/workflow/team tools for Mega work. Never claim unfinished or failed work succeeded.`,
     })
     this.promptDisposers.set(agent.id, disposer)
     agent.ctx.effect(() => disposer, 'mega: agent policy')

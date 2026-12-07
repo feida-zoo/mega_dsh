@@ -78,9 +78,9 @@ export class SubagentExecutor {
     const dependencies = await Promise.all(task.dependsOn.map(id => this.host.scheduler.getTask(id)))
 
     const prompt = this.taskPrompt(task, executionId, attempt, dependencies)
-    // A configured role default overrides the parent's inherited route; an
-    // absent one keeps native inheritance.
-    const agentOptions = this.host.roleAgentOptions(task.role)
+    // A durable per-task route wins over the configured role default; an
+    // absent one keeps the existing role-default/native-inheritance behavior.
+    const agentOptions = this.host.roleAgentOptions(task.role, task.model)
     // Reserve the public local-child identity before publication. Tool
     // preparation in the child can then resolve its task without a startup race.
     const childId = `mega-${randomUUID()}`

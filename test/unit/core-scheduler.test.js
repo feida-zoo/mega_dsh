@@ -56,6 +56,7 @@ test('persists the complete task model, structured result, artifacts, and execut
     role: 'admin',
     assigneeId: 'agent-a',
     input: { query: 'mega' },
+    model: { provider: 'mock', model: 'mock-task', reasoningEffort: 'high' },
     completionCriteria: ['structured result'],
     priority: 7,
     metadata: { source: 'unit-test' },
@@ -64,7 +65,7 @@ test('persists the complete task model, structured result, artifacts, and execut
 
   for (const field of [
     'id', 'sessionId', 'parentId', 'childIds', 'dependsOn', 'depth', 'role',
-    'container', 'assigneeId', 'executionId', 'objective', 'input', 'completionCriteria',
+    'container', 'assigneeId', 'executionId', 'objective', 'input', 'model', 'completionCriteria',
     'status', 'priority', 'attempt', 'retry', 'timeoutMs', 'budget', 'result',
     'artifacts', 'progressReports', 'error', 'blockedReasons', 'executions', 'events', 'paused',
     'revision', 'createdAt', 'updatedAt', 'availableAt', 'startedAt', 'finishedAt',

@@ -113,13 +113,24 @@ test('a configured role default reaches native spawn as Agent options', async ()
   const host = {
     config: { maxDepth: 2 }, resolveParentAgent: async () => parent,
     scheduler: { getTask: async () => null },
-    roleAgentOptions: role => selections[role],
+    roleAgentOptions: (role, requestedModel) => requestedModel ?? selections[role],
     bindExecution: record => bound.push(record), unbindExecution() {}, logError() {},
   }
   const executor = new SubagentExecutor(ctx, host)
   await executor.execute({ task: task(), executionId: 'role-model', attempt: 1, signal: new AbortController().signal })
   assert.deepEqual(request.agentOptions, { provider: 'mock', model: 'mock-worker', reasoningEffort: 'high' })
   assert.deepEqual(bound[0].roleModel, { provider: 'mock', model: 'mock-worker', reasoningEffort: 'high' })
+
+  // A durable task route wins over the role default and remains stable across
+  // attempts even if that role default changes later.
+  const taskModel = { provider: 'mock', model: 'mock-task', reasoningEffort: 'low' }
+  const overridden = { ...task(), model: taskModel }
+  await executor.execute({ task: overridden, executionId: 'task-model-1', attempt: 1, signal: new AbortController().signal })
+  assert.deepEqual(request.agentOptions, taskModel)
+  selections.worker = { provider: 'mock', model: 'mock-new-default' }
+  await executor.execute({ task: overridden, executionId: 'task-model-2', attempt: 2, signal: new AbortController().signal })
+  assert.deepEqual(request.agentOptions, taskModel)
+  assert.deepEqual(bound.at(-1).roleModel, taskModel)
 
   // A role without a default keeps native inheritance: no override is sent at all.
   selections.worker = undefined

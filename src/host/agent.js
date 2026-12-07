@@ -18,6 +18,15 @@ const taskSpecProperties = {
   dependsOn: { type: 'array', items: { type: 'string' }, description: 'IDs of sibling tasks that must succeed first.' },
   priority: { type: 'number', description: 'Higher values run first when capacity is available.' },
   timeoutMs: { type: 'number', description: 'Positive execution deadline in milliseconds.' },
+  model: {
+    type: 'object', additionalProperties: false,
+    description: 'Optional exact model route for this child task. It overrides the role default and parent inheritance, is validated against the live catalog, and is persisted for retries. Use it when the user requests a specific child model or when an advertised route is known; never invent provider or model IDs. Naming a model in objective text alone does not change the route.',
+    properties: {
+      provider: { type: 'string', required: true, description: 'Exact registered provider ID.' },
+      model: { type: 'string', required: true, description: 'Exact model ID advertised by that provider.' },
+      reasoningEffort: { type: 'string', description: 'Optional reasoning effort supported by this exact model.' },
+    },
+  },
 }
 
 function liveAgent(service, exec) {

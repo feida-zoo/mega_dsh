@@ -9,7 +9,7 @@ This is a DSH adaptation, not the MegaAgent authors' official implementation or 
 - Admin/Worker execute as native spawn Subagents and never render as ordinary sidebar Sessions.
 - Dependency-aware parallel execution, bounded retries, cancellation, recovery, structured evidence and artifacts.
 - Independent per-Boss-tree token budgets, unlimited by default, with live default and per-tree overrides in **Mega settings**.
-- Per-role default model and thinking level (Boss, Admin, Worker) in **Mega settings**; unset Admin/Worker roles inherit their parent's live route.
+- Per-task Admin/Worker model overrides requested through the Boss/Admin delegator, with Host validation and durable retries; role defaults remain configurable in **Mega settings**, and unset routes inherit the parent's live route.
 - One authoritative Host state drives both model tools and the Web board.
 
 ## Documentation
@@ -31,4 +31,4 @@ pnpm test
 pnpm run test:integration
 ```
 
-The corrected implementation passes **103 unit tests + 33 isolated native integration tests**. Integration uses scripted models and is not represented as real-model or browser E2E. See the verification record for live installation evidence and its exact boundary.
+The corrected implementation passes **103 unit tests + 35 isolated native integration tests**. Integration uses scripted models and is not represented as real-model or browser E2E. See the verification record for live installation evidence and its exact boundary.

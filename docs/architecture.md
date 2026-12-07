@@ -53,16 +53,24 @@ A budget is an admission gate, never a retroactive verdict. When an execution th
 
 Per-task token budgets are not model-settable. `mega_delegate` accepts no budget fields, and the Host ignores any budget supplied by a caller. An Agent cannot estimate its own consumption, and a guessed limit previously marked completed Admins as `budget_exhausted`.
 
-## Role default models and thinking levels
+## Task and role model routing
 
-**Mega 设置** stores one default per role (`boss`, `admin`, `worker`): either `null` (inherit) or a complete `{ provider, model, reasoningEffort? }` route. The values are user policy, never model-settable, and are persisted in the same durable `settings` table as the budgets.
+Admin and Worker routes resolve in this order:
 
-- **Admin / Worker** receive the role default as the flattened `agentOptions` field of the native `spawn` activation. An absent default sends no override, so the child keeps native inheritance of its parent's live route. A different route without an explicit effort deliberately drops the parent's effort, so the selected model resolves its own default.
-- **Boss** is the user's own root Agent, so its default is applied through the public `agent.model.select()` as an ordinary `model/selection` event. The step's selection is captured before `agent/pre-step` runs, so Mega applies it on the synchronous `agent/status` wake that precedes step preparation. It applies only to a Mega Session that has not started its first turn and has never recorded a model selection: an explicit Session choice always wins, and a later settings change never re-routes a started Session.
-- Saving validates against the live LLM registry: the provider must be registered, the model must be advertised, and `resolveCallConfig` must accept the effort for that exact model. A rejected update changes nothing.
-- The board exposes `megaBoard.models()` (provider-grouped models with their advertised efforts) for the settings UI, and each child task records the role model it was started with.
+1. The optional durable `tasks[].model` supplied to `mega_delegate` for that exact child.
+2. The role default configured in **Mega 设置**.
+3. Native inheritance of the parent's live route when neither override exists.
 
-Role defaults are global to the Profile and apply to roles created after the change; a running child keeps the route it started with.
+A user can therefore ask the Boss in natural language to create a specialized Admin with a particular model. The Boss must translate that request into a complete `{ provider, model, reasoningEffort? }` in the task's `model` field; naming a model only in `objective` or `input` never changes execution. The same mechanism lets an Admin assign a Worker route, and sibling tasks can use different models.
+
+The Host validates every task route against the live LLM registry before lazy Boss adoption or child persistence: the provider must be registered, the model must be advertised, and `resolveCallConfig` must accept the effort for that exact model. An invalid route creates no Boss or child task. Accepted routes are persisted on the task, so retries and restart recovery do not silently drift to a later role default. The task details show the actual child route through the existing native execution record.
+
+**Mega 设置** still stores one default per role (`boss`, `admin`, `worker`): either `null` (inherit) or a complete route. Role defaults are global user settings, persisted separately from task overrides.
+
+- **Admin / Worker** receive the winning task/role route as the flattened `agentOptions` field of the native `spawn` activation. With neither override, no `agentOptions` override is sent. A different route without an explicit effort deliberately drops the parent's effort, so the selected model resolves its own default.
+- **Boss** is the user's own root Agent, so its default is applied through the public `agent.model.select()` as an ordinary `model/selection` event. It applies only to a Mega Session that has not started its first turn and has never recorded a model selection: an explicit Session choice always wins, and a later settings change never re-routes a started Session. Per-task delegation does not re-route the existing Boss.
+- Saving a role default uses the same catalog validation as a task override. A rejected settings update changes nothing.
+- The board exposes `megaBoard.models()` (provider-grouped models with their advertised efforts) for the settings UI. Role defaults apply to roles created after the change; a running child keeps the route it started with.
 
 ## Reporting and final delivery
 

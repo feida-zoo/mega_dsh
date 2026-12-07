@@ -4,7 +4,7 @@ import { OrganizationAdapter } from './helpers/scripted-adapter.js'
 import { createMegaRuntime, mountMegaClient, ownerPeer, waitForTask } from './helpers/runtime.js'
 
 const efforts = [{ id: 'low', name: 'Low' }, { id: 'high', name: 'High' }]
-const advertised = ['mock', 'mock-boss', 'mock-admin', 'mock-worker']
+const advertised = ['mock', 'mock-boss', 'mock-admin', 'mock-worker', 'mock-task']
 
 /** The scripted model plus a real advertised catalog and a per-call route log. */
 class RoleModelAdapter extends OrganizationAdapter {
@@ -34,6 +34,27 @@ class RoleModelAdapter extends OrganizationAdapter {
   /** Every real model call one role made, in call order. */
   callsFor(role) {
     return this.routes.filter(entry => (this.roles.get(entry.sessionId) ?? 'boss') === role)
+  }
+}
+
+/** A Boss that turns the user's model request into the structured task field. */
+class TaskModelAdapter extends RoleModelAdapter {
+  async route(role, sessionId, signal) {
+    if (role === 'boss') {
+      const agent = this.service.ctx.agents.get(sessionId)
+      const root = await this.service.rootForAgent(agent)
+      const status = await this.service.status(agent)
+      const children = root ? status.tasks.filter(task => task.id !== root.id) : []
+      if (children.length === 0) return { name: 'mega_delegate', args: {
+        idempotencyKey: 'boss-task-model-v1',
+        tasks: [{
+          key: 'domain', objective: 'Own the bounded domain with the user-requested model',
+          input: 'Use dynamic Workers', completionCriteria: ['All necessary work has evidence'],
+          model: { provider: 'mock', model: 'mock-task', reasoningEffort: 'high' },
+        }],
+      } }
+    }
+    return super.route(role, sessionId, signal)
   }
 }
 
@@ -84,6 +105,53 @@ test('configured role defaults reach the real Admin and Worker model calls', { t
   assert.deepEqual(admin.roleModel, { provider: 'mock', model: 'mock-admin', reasoningEffort: 'high' })
   assert.deepEqual(worker.roleModel, { provider: 'mock', model: 'mock-worker' })
   assert.equal(root.roleModel, null)
+})
+
+test('a per-task model overrides the Admin role default and survives restart', { timeout: 30000 }, async t => {
+  const adapter = new TaskModelAdapter()
+  const { ctx, service, boss, root: storageRoot } = await createMegaRuntime(t, adapter)
+  await service.action({
+    type: 'set_role_model', commandId: 'role-admin-before-task', role: 'admin',
+    selection: { provider: 'mock', model: 'mock-admin', reasoningEffort: 'low' },
+  }, t.signal)
+  await service.action({
+    type: 'set_role_model', commandId: 'role-worker-for-task', role: 'worker',
+    selection: { provider: 'mock', model: 'mock-worker' },
+  }, t.signal)
+
+  await runOrganization(service, boss, adapter)
+
+  const adminCalls = adapter.callsFor('admin')
+  assert.ok(adminCalls.length > 0)
+  assert.ok(adminCalls.every(call => call.model === 'mock-task' && call.reasoningEffort === 'high'))
+  assert.ok(adapter.callsFor('worker').every(call => call.model === 'mock-worker'))
+  const admin = service.currentSnapshot().trees[0].tasks.find(task => task.role === 'admin')
+  assert.deepEqual(admin.model, { provider: 'mock', model: 'mock-task', reasoningEffort: 'high' })
+  assert.deepEqual(admin.roleModel, admin.model)
+
+  await ctx.fiber.dispose()
+  const restarted = await createMegaRuntime(t, new RoleModelAdapter(), { rootPath: storageRoot, resumeBoss: true })
+  const restored = restarted.service.currentSnapshot().trees[0].tasks.find(task => task.role === 'admin')
+  assert.deepEqual(restored.model, admin.model, 'the task route is durable rather than recomputed from settings')
+  await restarted.ctx.fiber.dispose()
+})
+
+test('task model routes are model-visible and invalid routes create no Boss tree', { timeout: 15000 }, async t => {
+  const { service, boss } = await createMegaRuntime(t, new RoleModelAdapter())
+  await service.prepareAgent(boss)
+  const schema = boss.ctx.tools.schemas(boss).find(tool => tool.name === 'mega_delegate')
+  const taskProperties = schema?.parameters?.properties?.tasks?.items?.properties ?? {}
+  assert.equal(taskProperties.model?.type, 'object', JSON.stringify(taskProperties))
+  assert.deepEqual(taskProperties.model?.additionalProperties, false)
+
+  const delegateWith = model => service.delegate(boss, {
+    idempotencyKey: `invalid-task-model-${model.provider}-${model.model}-${model.reasoningEffort ?? 'default'}`,
+    tasks: [{ objective: 'Reject an invalid child route', completionCriteria: ['No task is created'], model }],
+  }, t.signal)
+  await assert.rejects(() => delegateWith({ provider: 'absent', model: 'mock' }), /Unknown model provider/)
+  await assert.rejects(() => delegateWith({ provider: 'mock', model: 'absent' }), /does not advertise/)
+  await assert.rejects(() => delegateWith({ provider: 'mock', model: 'mock-task', reasoningEffort: 'extreme' }), /reasoning effort/)
+  assert.equal(await service.rootForAgent(boss), null, 'validation happens before lazy Boss adoption')
 })
 
 test('the Boss default applies before the first turn and children inherit it', { timeout: 30000 }, async t => {

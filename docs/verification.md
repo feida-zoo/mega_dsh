@@ -7,7 +7,7 @@ The final local commands are run in isolated test harnesses and do not trigger a
 | Command | Result | Meaning |
 | --- | --- | --- |
 | `pnpm test` | **103 passed, 0 failed** | Deterministic scheduler, per-tree hot budgets, native parent replacement, durable Admin child barriers, admission guards for terminal parents / retry limits / exhausted budgets, settlement that includes Admin descendant disposal, pre-publication fallback, result-semantics, Session filtering, archive recovery, UI pure-function and view-structure unit tests |
-| `pnpm run test:integration` | **33 passed, 0 failed** | Real Cordis/AgentLoop/Session/Subagent/Remote runtime with scripted models on DSH `0.2.2-rc.5`, including nonblocking Boss interactivity, persisted budget settings, cross-fiber injection, native Admin replacement and timeout cleanup, pre-publication fallback, supervision presentation and per-role model defaults |
+| `pnpm run test:integration` | **35 passed, 0 failed** | Real Cordis/AgentLoop/Session/Subagent/Remote runtime with scripted models on DSH `0.2.2-rc.5`, including nonblocking Boss interactivity, persisted budget settings, cross-fiber injection, native Admin replacement and timeout cleanup, pre-publication fallback, supervision presentation, per-role defaults and durable per-task model overrides |
 | `pnpm run build` | Browser bundle generated successfully | `client.js` is rebuilt from `src/client.js` and UI modules |
 | `pnpm run check` | Syntax and minimum-version checks passed | Host, Client source, scripts and tests |
 | `npm pack --dry-run --json` | Package dry run succeeded | Host/Client/core/UI/docs included; nothing published |
@@ -47,6 +47,8 @@ Integration coverage:
 31. Explicit Admin timeout: a held Worker is failed and its native execution is cleaned up, while the default Admin with no total deadline still survives a Worker timeout and bounded replacement.
 32. Pre-publication failure: after an Admin enters its durable wait, a rejected Worker `startActivation` produces one fallback notice because no accepted Activation or native completion notice exists; a retry must prove its own accepted Activation separately.
 33. Paused child barrier: pausing a running Worker keeps the Admin's native execution alive (status `running`, no stored result); resuming it re-dispatches the Worker and the same tree reaches `succeeded`.
+34. Per-task model override: a Boss-supplied Admin route beats the configured Admin default in the real native model calls, the Worker default remains independent, and the requested task route survives a full runtime restart.
+35. Task route validation: `mega_delegate` exposes a strict model object, and an unknown provider, unadvertised model or unsupported effort is rejected before lazy Boss adoption creates any tree.
 
 The integration model is **scripted**, not an actual model provider. It verifies native DSH runtime behavior, not model planning quality. The test carrier is not presented as browser proof.
 
@@ -233,6 +235,12 @@ A read-only acceptance Session (`session-ebf4bf30…`, Boss + three Admins, zero
 Tests were mutation-checked where the previous implementation can be restored locally: the paused-child barrier, the retry-parent guard and the settlement heuristic each fail against the old code and pass against this revision. The remaining fixes are covered by their regression tests; no claim is made beyond what those tests assert.
 
 Version 0.1.18 keeps DSH `>=0.2.2-rc.5`. `pnpm run build`, `pnpm run check`, **103 unit tests** and **33 isolated native integration tests** pass. No real-model E2E or authenticated browser pass was performed for this change.
+
+### Per-task model overrides (0.1.19)
+
+Version 0.1.19 adds an optional `{ provider, model, reasoningEffort? }` route to `mega_delegate.tasks[]`. A task route takes precedence over the role default and native parent inheritance, is validated against the live catalog before any Boss/child is created, and is persisted for retries and restart recovery. This supports user-prompted specialist Admins with different actual models without changing DSH core or the global role settings.
+
+The native integration suite uses a scripted Boss to submit the structured field and verifies the real Admin model calls, independent Worker defaults, and restart persistence. A separate boundary test verifies the model-facing schema and rejection of invalid routes before lazy Boss adoption. `pnpm run build`, `pnpm run check`, **103 unit tests** and **35 isolated native integration tests** pass. These are scripted runtime checks, not real-model E2E or authenticated browser verification.
 
 ## Not executed
 
