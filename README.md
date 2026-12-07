@@ -1,6 +1,8 @@
 # Mega for DeepSeek Harness
 
-A native DSH plugin (**DSH >=0.2.2-rc.5**) for dynamic **Boss—Admin—Worker** organization, with a persistent scheduler and an independent real-time task board.
+A native DSH plugin (**DSH >=0.2.2-rc.5**) for dynamic **Boss—Admin—Worker** organization, with a persistent scheduler and an independent real-time task board. Mega is based on the **MegaAgent** research by Wang et al. (Findings of ACL 2025), adapted to DeepSeek Harness; see [Research basis, attribution, and implementation differences](docs/research-attribution.md).
+
+This is a DSH adaptation, not the MegaAgent authors' official implementation or a complete reproduction of the paper. The original research and official project links are preserved in the attribution document.
 
 - Keep Standard/PTC/Minimal as the base Preset and independently enable **Mega dynamic organization** before a root Session's first message.
 - Boss and Admin dynamically decide the actual child tasks; no fixed team size or fixed SOP.
@@ -12,6 +14,7 @@ A native DSH plugin (**DSH >=0.2.2-rc.5**) for dynamic **Boss—Admin—Worker**
 
 ## Documentation
 
+- [Research basis, attribution, and implementation differences](docs/research-attribution.md)
 - [Architecture and native mapping](docs/architecture.md)
 - [Install, configure, use, and uninstall](docs/install.md)
 - [Verification results and limitations](docs/verification.md)

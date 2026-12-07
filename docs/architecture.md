@@ -4,6 +4,12 @@
 
 Mega requires DSH **>=0.2.2-rc.5**. It is a persistent Host + Web Client bundle, not a DSH fork. No DSH core file is changed. The public API evidence was recorded against DSH `0.2.2-rc.5` in [api-evidence.md](api-evidence.md); satisfying the minimum-version range does not by itself verify a newer runtime.
 
+## Research basis and scope
+
+Mega is based on **MegaAgent: A Large-Scale Autonomous LLM-based Multi-Agent System Without Predefined SOPs** by Wang et al., published in *Findings of the Association for Computational Linguistics: ACL 2025* ([canonical publication](https://aclanthology.org/2025.findings-acl.259/), [arXiv:2408.09955](https://arxiv.org/abs/2408.09955)). The research provides the dynamic no-predefined-SOP organization, Boss/Admin task decomposition, parallel agent groups, and hierarchical monitoring that this project adapts to native DSH execution.
+
+This is not the authors' official implementation or a complete reproduction of the paper. In particular, the paper permits recursive multi-level recruitment, while this implementation currently bounds execution to Boss depth 0, Admin depth 1, and Worker depth 2. The persistent scheduler, WAL recovery, per-tree budgets, native DSH mapping, and Web board are implementation-specific additions and adaptations. See [research-attribution.md](research-attribution.md) for the full citation, mechanism mapping, differences, and license/attribution scope.
+
 ## Native mapping
 
 | Role | Execution entity | How it is created | Context |

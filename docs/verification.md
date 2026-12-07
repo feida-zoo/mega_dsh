@@ -50,6 +50,8 @@ Integration coverage:
 
 The integration model is **scripted**, not an actual model provider. It verifies native DSH runtime behavior, not model planning quality. The test carrier is not presented as browser proof.
 
+These checks verify only this DSH adaptation. They are not a reproduction of the MegaAgent paper's experiments and do not validate its reported benchmark, performance, or scalability results; see [research-attribution.md](research-attribution.md).
+
 ## Installation history and current state
 
 An early development spike was installed in the `web` Profile. The first activation failed on the storage unit name; after correction the Host row became active. A later Bundle reinstall exposed missing Loader/Client injection defects in the development code. The Bundle was then removed through official `remove_bundle`, with the removal applied.
