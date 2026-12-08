@@ -995,7 +995,9 @@ export class Scheduler {
       const refreshed = await this.#refresh(tasks);
       const ready = tasks
         .filter((task) => task.status === 'ready' && !task.container && !this.#active.has(task.id))
-        .sort((a, b) => b.priority - a.priority || a.createdAt - b.createdAt || a.id.localeCompare(b.id));
+        // A parent always starts before its own children, whatever their
+        // priorities: a native child needs a live native parent to admit it.
+        .sort((a, b) => a.depth - b.depth || b.priority - a.priority || a.createdAt - b.createdAt || a.id.localeCompare(b.id));
       if (ready.length === 0) {
         if (refreshed && pass < tasks.length) {
           tasks = await this.#repository.listTasks();

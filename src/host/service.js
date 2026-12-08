@@ -1010,12 +1010,64 @@ export class MegaService extends TypertRemoteService {
     if (parentTask?.status === 'running' && parentTask.executionId) {
       return this.waitForParentAgent(parentTask.id, parentTask.executionId, signal)
     }
+    // A parent that is queued to start admits its children as soon as its own
+    // native Agent exists. Starting a child first could only fail. The root
+    // Boss container never executes; its live Agent is the user's own Session.
+    if (parentTask && !parentTask.container && !terminal.has(parentTask.status) && !parentTask.paused && !parentTask.result) {
+      return this.waitForParentStart(parentTask.id, signal)
+    }
     const currentNativeId = parentTask
       ? [...parentTask.progressReports].reverse().find(report => report.data?.kind === 'native_execution')?.data?.childId
       : undefined
     const current = this.hostCtx.agents.get(currentNativeId ?? task.metadata?.parentAgentId)
     if (current) return current
     throw new Error(`Parent Agent for ${task.id} is not live; escalate for replanning`)
+  }
+
+  /** A child never starts before its parent: wait until the parent's own execution is live. */
+  waitForParentStart(parentTaskId, signal) {
+    signal?.throwIfAborted()
+    return new Promise((resolve, reject) => {
+      let done = false
+      const finish = (fn, value) => {
+        if (done) return
+        done = true
+        cleanup()
+        fn(value)
+      }
+      const check = async () => {
+        try {
+          const parent = await this.scheduler.getTask(parentTaskId).catch(() => null)
+          if (!parent || terminal.has(parent.status)) {
+            finish(reject, new Error(`Parent task ${parentTaskId} ended (${parent?.status ?? 'missing'}) before admitting the child`))
+            return
+          }
+          if (parent.status !== 'running' || !parent.executionId) return
+          const execution = this.executionById.get(parent.executionId)
+          const agent = execution?.activation ? this.hostCtx.agents.get(execution.childId) : null
+          if (agent) {
+            finish(resolve, agent)
+            return
+          }
+          // Running but not published yet: the execution waiter owns the rest.
+          finish(() => this.waitForParentAgent(parentTaskId, parent.executionId, signal).then(resolve, reject))
+        } catch (error) {
+          finish(reject, error)
+        }
+      }
+      const cleanup = () => {
+        unsubscribe()
+        this.executionListeners.delete(closed)
+        signal?.removeEventListener('abort', abort)
+      }
+      const closed = record => { if (record?.closed) finish(reject, new Error(`Parent task ${parentTaskId} is unavailable because Mega is closing`)) }
+      const abort = () => finish(reject, signal?.reason ?? new Error('Parent admission cancelled'))
+      const unsubscribe = this.scheduler.onEvent(event => { if (event.taskId === parentTaskId) void check() })
+      this.executionListeners.add(closed)
+      signal?.addEventListener('abort', abort, { once: true })
+      // The task lookup above is asynchronous, so check once more after subscribing.
+      void check()
+    })
   }
 
   waitForParentAgent(taskId, executionId, signal) {

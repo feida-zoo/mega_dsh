@@ -130,6 +130,29 @@ test('tree actions follow the real state, so a finished tree shows no dead butto
   assert.doesNotMatch(text(treeCard(running)), /treeEnded/)
 })
 
+test('a finished tree records its failures without asking for actions that no longer exist', () => {
+  const tasks = rootStatus => [
+    makeTask('root', { role: 'boss', status: rootStatus, childIds: ['worker'] }),
+    makeTask('worker', { parentId: 'root', status: 'failed', error: { code: 'execution_incomplete', message: 'unresolved work' } }),
+  ]
+  const alertFor = view => byClass(view, 'mega-alert')[0]
+
+  const live = renderBoard({ trees: [makeTree(tasks('running'))], sessionId: 'session-a' })
+  assert.equal(alertFor(live).props.role, 'alert')
+  assert.equal(alertFor(live).props['data-tone'], 'error')
+  assert.match(text(alertFor(live)), /treeFailuresBody/)
+  assert.doesNotMatch(text(alertFor(live)), /treeFailuresEnded/)
+
+  const finished = renderBoard({ trees: [makeTree(tasks('cancelled'), { status: 'cancelled' })], sessionId: 'session-a' })
+  assert.equal(alertFor(finished).props.role, 'status')
+  assert.equal(alertFor(finished).props['data-tone'], 'warning')
+  assert.match(text(alertFor(finished)), /treeFailuresEndedBody/)
+  assert.match(text(treeCard(finished)), /treeEnded/)
+
+  const clean = renderBoard({ trees: [makeTree([makeTask('root', { role: 'boss', status: 'succeeded' })])], sessionId: 'session-a' })
+  assert.equal(alertFor(clean), undefined)
+})
+
 test('the board shows all seven statuses in one strip and groups only non-empty ones', () => {
   const view = renderBoard({
     trees: [makeTree([

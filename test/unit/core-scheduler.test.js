@@ -150,15 +150,17 @@ test('MockExecutor controls completion order and DAG dependencies gate execution
   assert.equal((await scheduler.getTask('c')).status, 'succeeded');
 });
 
-test('a pre-expanded coordinating parent and its ready child start in the same pass', async () => {
+test('a pre-expanded coordinating parent starts before its ready child in the same pass', async () => {
   const { scheduler, executor } = setup();
-  await scheduler.createTask(spec('parent', { role: 'admin', priority: 10 }));
-  await scheduler.addSubtasks('parent', [spec('child', { priority: 1 })]);
+  await scheduler.createTask(spec('parent', { role: 'admin', priority: 1 }));
+  await scheduler.addSubtasks('parent', [spec('child', { priority: 10 })]);
   await scheduler.start();
 
   assert.equal((await scheduler.getTask('parent')).status, 'running');
   assert.equal((await scheduler.getTask('child')).status, 'running');
-  assert.deepEqual(executor.starts.map(start => start.taskId).sort(), ['child', 'parent']);
+  // The child has the higher priority, but a native child needs a live native
+  // parent, so the parent is always admitted first.
+  assert.deepEqual(executor.starts.map(start => start.taskId), ['parent', 'child']);
 });
 
 test('an unspecified attempt count respects a lower configured ceiling', async () => {

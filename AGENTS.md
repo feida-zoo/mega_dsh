@@ -72,7 +72,7 @@ node scripts/inspect-session.js <sessionId> [...]
 - **顺序目标、一目标一棵树**：活跃树的后续追问仍属于当前目标；旧树终态后，新的真实用户消息创建独立 Boss 根。旧树结果不改写，委派/结算/依赖/预算按根 ID 隔离。
 - **调用者身份**：以精确的 `ToolRunContext.agent` 为准。
 - **看板模型行**：显示原生 Session 日志证明的实际路由（最新 `request/context`，思考等级取同一路由的 `request/header`）；实时 Session 直接折叠，冷 Session 经 `ctx.sessionQuery.inspectSession` 只读一次并缓存，读不到时回退到 Mega 选定路由，再没有就显示继承父级。实际路由与选定路由的 provider/model 不一致才算警告，思考等级不同不算。模型可见的 `mega_status` 不带实际路由。
-- **调度上限与超时**：层级、直接子任务数、单树存活 Agent 数、尝试次数、超时的默认值都在 `cordis.patch.yml`。要点：没有并发上限，所有就绪任务立即启动；DSH 原生的每根 Session 活跃 subagent 名额满了就排队等待（看板显示"等待原生名额"），不判失败；Worker 的 `taskTimeoutMs` 是租约，到期不停止，Agent 用 `mega_report` 回报阶段性进展即续期，宽限期 `renewalGraceMs` 内没有回报才记 `execution_timeout`；Admin 协调没有总时限；单树 Agent 上限只数未结束的 Admin/Worker（Boss 容器与已结算任务不占名额），没有全局累计总数，可在 Mega 设置里调整。
+- **调度上限与超时**：层级、直接子任务数、单树存活 Agent 数、尝试次数、超时的默认值都在 `cordis.patch.yml`。要点：没有并发上限，所有就绪任务立即启动，父任务永远先于自己的子任务；DSH 原生的每根 Session 活跃 subagent 名额满了、或父任务还没起来时就排队等待（看板显示"等待启动"），不判失败；Worker 的 `taskTimeoutMs` 是租约，到期不停止，Agent 用 `mega_report` 回报阶段性进展即续期，宽限期 `renewalGraceMs` 内没有回报才记 `execution_timeout`；Admin 协调没有总时限；单树 Agent 上限只数未结束的 Admin/Worker（Boss 容器与已结算任务不占名额），没有全局累计总数，可在 Mega 设置里调整。
 
 ## 6. UI 结构约定（改动时保持）
 

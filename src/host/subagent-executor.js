@@ -126,12 +126,15 @@ export class SubagentExecutor {
       throw failure('invalid_root_execution', 'The existing root Boss Agent must not be spawned by the executor', false)
     }
     let parent
+    this.queued.add(executionId)
     try {
       parent = await this.host.resolveParentAgent(task, signal)
     } catch (error) {
       error.code ??= 'parent_unavailable'
       error.retryable ??= false
       throw error
+    } finally {
+      this.queued.delete(executionId)
     }
     const dependencies = await Promise.all(task.dependsOn.map(id => this.host.scheduler.getTask(id)))
 

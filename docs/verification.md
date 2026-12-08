@@ -6,7 +6,7 @@ The final local commands are run in isolated test harnesses and do not trigger a
 
 | Command | Result | Meaning |
 | --- | --- | --- |
-| `pnpm test` | **135 passed, 0 failed** | Deterministic scheduler, sequential-objective budget/dependency isolation, per-tree hot budgets, per-tree live Agent ceiling, execution lease renewal, native parent replacement, durable Admin child barriers, admission guards for terminal parents / retry limits / exhausted budgets, settlement that includes Admin descendant disposal, pre-publication fallback, result-semantics, Session filtering/history selection, archive recovery, UI pure-function/view-structure, cross-Session anomaly isolation, pre-publication model-route projection and actual-route observer unit tests |
+| `pnpm test` | **139 passed, 0 failed** | Deterministic scheduler, sequential-objective budget/dependency isolation, per-tree hot budgets, per-tree live Agent ceiling, execution lease renewal, parent-first admission, native parent replacement, durable Admin child barriers, admission guards for terminal parents / retry limits / exhausted budgets, settlement that includes Admin descendant disposal, pre-publication fallback, result-semantics, Session filtering/history selection, archive recovery, UI pure-function/view-structure, cross-Session anomaly isolation, pre-publication model-route projection and actual-route observer unit tests |
 | `pnpm run test:integration` | **39 passed, 0 failed** | Real Cordis/AgentLoop/Session/Subagent/Remote runtime with scripted models on DSH `0.2.2-rc.5`, including nonblocking Boss interactivity, persisted budget and Agent-limit settings, native child capacity queueing, lease renewal with a stage report, cross-fiber injection, native Admin replacement and timeout cleanup, pre-publication fallback, supervision presentation, per-role defaults, durable per-task model overrides and actual-route reads from live and cold Session logs |
 | `pnpm run build` | Browser bundle generated successfully | `client.js` is rebuilt from `src/client.js` and UI modules |
 | `pnpm run check` | Syntax and minimum-version checks passed | Host, Client source, scripts and tests |
@@ -133,6 +133,12 @@ A Mega Session owns one Boss tree, and `addSubtasks` rejects a terminal parent. 
 ### No concurrency cap; native child capacity is queued
 
 Two live Mega Sessions shared the single global `maxConcurrent = 4` pool. One tree's Admins that had not delegated yet occupied slots as leaf executions, so the other tree ran one Worker at a time and its two lower-priority Admins never started. `maxConcurrent` is removed: the scheduler starts every ready task in one pass, highest priority first. DSH still admits only `subagent.maxActiveSubagents` (default 8) live native children per root Session; a start beyond it waits for a slot — the executor retries on `ACTIVATION_LIMIT_REACHED` and the board shows the execution as queued — and never fails the task or consumes an attempt. A real native integration test proves the queue at capacity 2.
+
+### Children never start before their parent
+
+With every ready task starting in one pass, a higher-priority Worker could be admitted before its own Admin had a native Agent, and the old code failed it with a non-retryable `parent_unavailable`. The pump now admits parents before their children regardless of priority, and a child whose parent is still queued to start waits for the parent's native Agent instead of failing; the board shows such an execution as queued. The root Boss container never executes, so its children keep resolving the user's live Boss Agent directly. Unit tests cover the start order, both wait outcomes (parent starts, parent ends) and the Boss container.
+
+An ended tree that still contains failed tasks no longer shows the actionable "needs attention" alert, because nothing in a terminal tree can be retried. It shows a neutral record instead, with the failures preserved below.
 
 ### Execution leases renew instead of stopping
 

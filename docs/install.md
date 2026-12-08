@@ -126,7 +126,7 @@ Change these through the plugin's normal Config editor or an explicit user-owned
 
 `maxTreeAgents` is also a **Mega settings** field: the saved value overrides the configured default, applies to the next delegation without restarting DSH, and never interrupts running executions. There is no global Agent total; the former `maxAgents` key counted every persisted non-cancelled task and is removed.
 
-Mega has no concurrency cap: every ready task starts immediately, in priority order. The only capacity is DSH's own `subagent.maxActiveSubagents` (default 8 live native children per root Session). A start beyond it waits for a slot — the board shows **等待原生名额** — and never fails the task. The former `maxConcurrent` key is removed.
+Mega has no concurrency cap: every ready task starts immediately, parents before their own children, in priority order. The only capacity is DSH's own `subagent.maxActiveSubagents` (default 8 live native children per root Session). A start beyond it waits for a slot — the board shows **等待启动** — and never fails the task. The former `maxConcurrent` key is removed.
 
 ## Uninstall
 

@@ -22,6 +22,12 @@ function serviceFixture() {
       progressReports: [{ data: { kind: 'native_execution', childId: 'mega-old' } }],
     }),
     recordProgress: async (_taskId, report) => { service.progressReports.push(report); return {} },
+    onEvent(listener) {
+      const listeners = service.schedulerListeners ??= new Set()
+      listeners.add(listener)
+      return () => listeners.delete(listener)
+    },
+    emit(event) { for (const listener of [...service.schedulerListeners ?? []]) listener(event) },
   }
   return { service, currentParent }
 }
@@ -53,6 +59,53 @@ test('a parent ending before publication rejects instead of waiting forever', as
   service.bindExecution({ taskId: 'admin-task', executionId: 'new-execution', childId: currentParent.id })
   service.unbindExecution('new-execution')
   await assert.rejects(waiting, /ended before admitting/)
+})
+
+const tick = () => new Promise(resolve => setImmediate(resolve))
+
+test('a child of the root Boss container resolves the live Boss Agent at once', async () => {
+  const { service } = serviceFixture()
+  const bossAgent = { id: 'boss-agent' }
+  service.hostCtx.agents.get = id => id === bossAgent.id ? bossAgent : undefined
+  service.scheduler.getTask = async () => ({
+    id: 'boss:root', status: 'pending', container: true, executionId: null,
+    paused: false, result: null, progressReports: [],
+  })
+  const admin = { id: 'admin-task', parentId: 'boss:root', metadata: { parentAgentId: bossAgent.id } }
+  assert.equal(await service.resolveParentAgent(admin, new AbortController().signal), bossAgent)
+})
+
+test('a child waits for a parent that is queued to start instead of failing', async () => {
+  const { service, currentParent } = serviceFixture()
+  let parent = { id: 'admin-task', status: 'ready', executionId: null, paused: false, result: null }
+  service.scheduler.getTask = async () => structuredClone(parent)
+
+  let settled = false
+  const waiting = service.resolveParentAgent(worker, new AbortController().signal)
+    .then(agent => { settled = true; return agent }, error => { settled = true; throw error })
+  await tick()
+  await tick()
+  assert.equal(settled, false, 'the child does not fail while its parent is about to start')
+
+  parent = { ...parent, status: 'running', executionId: 'new-execution' }
+  service.bindExecution({
+    taskId: 'admin-task', executionId: 'new-execution', childId: currentParent.id,
+    activation: {}, parent: currentParent,
+  })
+  service.scheduler.emit({ taskId: 'admin-task' })
+  assert.equal(await waiting, currentParent)
+})
+
+test('a child stops waiting when its queued parent ends before starting', async () => {
+  const { service } = serviceFixture()
+  let parent = { id: 'admin-task', status: 'ready', executionId: null, paused: false, result: null }
+  service.scheduler.getTask = async () => structuredClone(parent)
+
+  const waiting = service.resolveParentAgent(worker, new AbortController().signal)
+  await tick()
+  parent = { ...parent, status: 'failed' }
+  service.scheduler.emit({ taskId: 'admin-task' })
+  await assert.rejects(waiting, /ended \(failed\) before admitting the child/)
 })
 
 function childBarrierFixture() {

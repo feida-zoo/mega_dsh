@@ -16899,7 +16899,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
       "role.admin": "Admin",
       "role.worker": "Worker",
       "activity.running": "\u539F\u751F\u6267\u884C\u4E2D",
-      "activity.queued": "\u7B49\u5F85\u539F\u751F\u540D\u989D",
+      "activity.queued": "\u7B49\u5F85\u542F\u52A8",
       "activity.published": "\u6267\u884C\u5DF2\u53D1\u5E03",
       "activity.inactive": "\u65E0\u6D3B\u52A8\u6267\u884C",
       assignee: "\u8D1F\u8D23\u4EBA",
@@ -17037,6 +17037,8 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
       emptyValue: "\u65E0",
       treeFailures: "\u5931\u8D25\u6216\u963B\u585E\u4EFB\u52A1\u9700\u8981\u5904\u7406",
       treeFailuresBody: "\u68C0\u67E5\u4E0B\u65B9\u4EFB\u52A1\u9519\u8BEF\u3001\u4F9D\u8D56\u4E0E\u6709\u9650\u91CD\u8BD5\u6B21\u6570\uFF1B\u6574\u4F53\u6210\u529F\u4E0D\u80FD\u8986\u76D6\u5931\u8D25\u540E\u4EE3\u3002",
+      treeFailuresEnded: "\u8FD9\u68F5\u6811\u5DF2\u7ED3\u675F\uFF0C\u542B\u5931\u8D25\u4EFB\u52A1",
+      treeFailuresEndedBody: "\u5931\u8D25\u4EFB\u52A1\u7684\u7ED3\u679C\u5DF2\u4FDD\u7559\uFF0C\u4E0D\u80FD\u5728\u8FD9\u68F5\u6811\u91CC\u91CD\u8BD5\uFF1B\u672A\u5B8C\u6210\u7684\u90E8\u5206\u9700\u8981\u5728\u65B0\u76EE\u6807\u91CC\u91CD\u65B0\u6D3E\u53D1\u3002",
       treeBudgetWarning: "\u4EFB\u52A1\u9884\u7B97\u8B66\u793A",
       connectionError: "\u5B9E\u65F6\u5FEB\u7167\u8FDE\u63A5\u9519\u8BEF",
       actionError: "\u770B\u677F\u64CD\u4F5C\u9519\u8BEF",
@@ -17123,7 +17125,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
       "role.admin": "Admin",
       "role.worker": "Worker",
       "activity.running": "Native execution running",
-      "activity.queued": "Waiting for a native slot",
+      "activity.queued": "Waiting to start",
       "activity.published": "Execution published",
       "activity.inactive": "No active execution",
       assignee: "Assignee",
@@ -17261,6 +17263,8 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
       emptyValue: "None",
       treeFailures: "Failed or blocked tasks need attention",
       treeFailuresBody: "Inspect task errors, dependencies, and bounded retries below. Overall success cannot conceal failed descendants.",
+      treeFailuresEnded: "This tree has finished with failed tasks",
+      treeFailuresEndedBody: "Failed task results are preserved and cannot be retried in this tree; unfinished work must be delegated again in a new objective.",
       treeBudgetWarning: "Task budget warning",
       connectionError: "Live snapshot connection error",
       actionError: "Board action error",
@@ -18089,9 +18093,13 @@ ${t("reconnect")}`)
           }),
           summary.failed > 0 || summary.blocked > 0 ? h(
             "div",
-            { className: "mega-alert", "data-tone": summary.failed > 0 ? "error" : "warning", role: "alert" },
-            h("p", { className: "mega-alert-title" }, t("treeFailures")),
-            h("p", { className: "mega-alert-body" }, t("treeFailuresBody"))
+            {
+              className: "mega-alert",
+              "data-tone": !isTerminalTask(root) && summary.failed > 0 ? "error" : "warning",
+              role: isTerminalTask(root) ? "status" : "alert"
+            },
+            h("p", { className: "mega-alert-title" }, t(isTerminalTask(root) ? "treeFailuresEnded" : "treeFailures")),
+            h("p", { className: "mega-alert-body" }, t(isTerminalTask(root) ? "treeFailuresEndedBody" : "treeFailuresBody"))
           ) : null,
           h(BudgetAlerts, { tree, t, locale: activeLocale }),
           h(OrganizationTree, {

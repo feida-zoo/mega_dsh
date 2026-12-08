@@ -361,9 +361,15 @@ export function createMegaBoard(React, remote, locale, navigation = null) {
               canAddAdmin: Boolean(board.snapshot.capabilities.dynamicOrganization),
             }),
             summary.failed > 0 || summary.blocked > 0
-              ? h('div', { className: 'mega-alert', 'data-tone': summary.failed > 0 ? 'error' : 'warning', role: 'alert' },
-                  h('p', { className: 'mega-alert-title' }, t('treeFailures')),
-                  h('p', { className: 'mega-alert-body' }, t('treeFailuresBody')))
+              // An ended tree keeps its failures as a record; nothing in it can
+              // be retried, so it must not ask for action that does not exist.
+              ? h('div', {
+                  className: 'mega-alert',
+                  'data-tone': !isTerminalTask(root) && summary.failed > 0 ? 'error' : 'warning',
+                  role: isTerminalTask(root) ? 'status' : 'alert',
+                },
+                  h('p', { className: 'mega-alert-title' }, t(isTerminalTask(root) ? 'treeFailuresEnded' : 'treeFailures')),
+                  h('p', { className: 'mega-alert-body' }, t(isTerminalTask(root) ? 'treeFailuresEndedBody' : 'treeFailuresBody')))
               : null,
             h(BudgetAlerts, { tree, t, locale: activeLocale }),
             h(OrganizationTree, {
