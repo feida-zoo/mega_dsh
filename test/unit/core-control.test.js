@@ -227,22 +227,23 @@ test('recursive cancellation aborts the whole subtree and blocks external depend
   assert.equal((await scheduler.stats()).active, 0);
 });
 
-test('depth, direct-child, global-agent, and retry limits are enforced at expansion', async () => {
+test('depth, direct-child, per-tree live-Agent, and retry limits are enforced at expansion', async () => {
   {
     const { scheduler } = setup({ limits: { maxDepth: 0 } });
     await scheduler.createTask(spec('root', { role: 'boss' }));
     await assert.rejects(scheduler.addSubtasks('root', [spec('child')]), (error) => error.code === 'depth_limit');
   }
   {
-    const { scheduler } = setup({ limits: { maxChildren: 1, maxAgents: 10 } });
+    const { scheduler } = setup({ limits: { maxChildren: 1, maxTreeAgents: 10 } });
     await scheduler.createTask(spec('root', { role: 'boss' }));
     await scheduler.addSubtasks('root', [spec('child')]);
     await assert.rejects(scheduler.addSubtasks('root', [spec('extra')]), (error) => error.code === 'children_limit');
   }
   {
-    const { scheduler } = setup({ limits: { maxAgents: 1 } });
-    await scheduler.createTask(spec('root'));
-    await assert.rejects(scheduler.createTask(spec('extra')), (error) => error.code === 'agent_limit');
+    const { scheduler } = setup({ limits: { maxTreeAgents: 1 } });
+    await scheduler.createTask(spec('root', { role: 'boss', container: true, depth: 0 }));
+    await scheduler.addSubtasks('root', [spec('child')]);
+    await assert.rejects(scheduler.addSubtasks('root', [spec('extra')]), (error) => error.code === 'agent_limit');
   }
   {
     const { scheduler } = setup({ limits: { maxAttempts: 2 } });

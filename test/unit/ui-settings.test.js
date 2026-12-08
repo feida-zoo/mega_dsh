@@ -64,6 +64,7 @@ test('settings forms emit the exact default and per-tree hot-save action contrac
   const snapshot = {
     settings: {
       defaultBudget: null,
+      maxTreeAgents: 64,
       overrides: [
         { sessionId: 'boss-custom', limit: 250, updatedAt: 20 },
         { sessionId: 'boss-unlimited', treeId: 'boss:boss-unlimited', limit: null, updatedAt: 30 },
@@ -82,17 +83,18 @@ test('settings forms emit the exact default and per-tree hot-save action contrac
   }
   const view = renderSettings(snapshot, requests)
   const forms = collect(view, 'form')
-  assert.equal(forms.length, 7, 'three role forms, the default budget form and three tree forms')
+  assert.equal(forms.length, 8, 'three role forms, the Agent limit form, the default budget form and three tree forms')
   // An unset role has nothing to clear, so it renders no action at all.
-  assert.equal(submitButtons(view).length, 5, 'Admin save, default budget and three tree forms')
+  assert.equal(submitButtons(view).length, 6, 'Admin save, Agent limit, default budget and three tree forms')
 
   for (const form of forms) await form.props.onSubmit({ preventDefault() {} })
   assert.deepEqual(requests, [
     { type: 'set_role_model', commandId: 'command-1', role: 'admin', selection: { provider: 'mock', model: 'mock-admin', reasoningEffort: 'high' } },
-    { type: 'set_default_budget', commandId: 'command-2', limit: null },
-    { type: 'clear_tree_budget', commandId: 'command-3', treeId: 'boss:boss-inherit' },
-    { type: 'set_tree_budget', commandId: 'command-4', treeId: 'boss:boss-custom', limit: 250 },
-    { type: 'set_tree_budget', commandId: 'command-5', treeId: 'boss:boss-unlimited', limit: null },
+    { type: 'set_tree_agent_limit', commandId: 'command-2', limit: 64 },
+    { type: 'set_default_budget', commandId: 'command-3', limit: null },
+    { type: 'clear_tree_budget', commandId: 'command-4', treeId: 'boss:boss-inherit' },
+    { type: 'set_tree_budget', commandId: 'command-5', treeId: 'boss:boss-custom', limit: 250 },
+    { type: 'set_tree_budget', commandId: 'command-6', treeId: 'boss:boss-unlimited', limit: null },
   ])
 
   const copy = text(view)
@@ -102,10 +104,33 @@ test('settings forms emit the exact default and per-tree hot-save action contrac
   assert.match(copy, /sourceOverride/)
   assert.match(copy, /explicitUnlimited/)
   assert.match(copy, /budgetHotSaveHelp/)
+  assert.match(copy, /agentLimitHelp/)
   assert.match(copy, /roleModelsHelp/)
   assert.match(copy, /mock-admin · high/)
   // Three tree modes, three role modes, and provider/model/effort only for the configured role.
   assert.equal(collect(view, 'select').length, 9)
+})
+
+test('the per-tree Agent limit form saves a positive integer and never submits an empty value', async () => {
+  const requests = []
+  const snapshot = settings => ({ settings: { defaultBudget: null, overrides: [], roleModels: { boss: null, admin: null, worker: null }, ...settings }, trees: [] })
+  const saved = renderSettings(snapshot({ maxTreeAgents: 64 }), requests)
+  const [agentLimitForm] = collectWhere(saved, node => node.type === 'form' && collect(node, 'h2').some(heading => text(heading) === 'agentLimit'))
+  assert.ok(agentLimitForm, 'the Agent limit form renders its own heading')
+  assert.match(text(saved), /currentValue: 64/)
+  const [input] = collect(agentLimitForm, 'input')
+  assert.equal(input.props.value, '64')
+  assert.equal(input.props.placeholder, 'positiveInteger')
+  await agentLimitForm.props.onSubmit({ preventDefault() {} })
+  assert.deepEqual(requests, [{ type: 'set_tree_agent_limit', commandId: 'command-1', limit: 64 }])
+
+  // An absent or empty value is not "unlimited": nothing is submitted.
+  const missingRequests = []
+  const missing = renderSettings(snapshot({}), missingRequests)
+  const [missingForm] = collectWhere(missing, node => node.type === 'form' && collect(node, 'h2').some(heading => text(heading) === 'agentLimit'))
+  assert.equal(collect(missingForm, 'input')[0].props.value, '')
+  await missingForm.props.onSubmit({ preventDefault() {} })
+  assert.deepEqual(missingRequests, [])
 })
 
 test('role model forms render the Host catalog and keep an unadvertised saved route visible', async () => {
@@ -192,8 +217,8 @@ test('role model forms render the Host catalog and keep an unadvertised saved ro
     assert.equal(submitButtons(role).length, 0)
     assert.deepEqual(collect(role, 'select').map(select => select.props.value), ['inherit'])
   }
-  // Only the default-budget form keeps an action once every role is inherited.
-  assert.equal(submitButtons(clearedView).length, 1)
+  // Only the Agent limit and default-budget forms keep an action once every role is inherited.
+  assert.equal(submitButtons(clearedView).length, 2)
 })
 
 test('role model forms report catalog failures and an empty catalog without inventing routes', async () => {
@@ -214,8 +239,8 @@ test('role model forms report catalog failures and an empty catalog without inve
 
 test('settings tolerate an empty active tree list and retain the default form', () => {
   const requests = []
-  const view = renderSettings({ settings: { defaultBudget: 100, overrides: [] } }, requests)
-  assert.equal(collect(view, 'form').length, 4)
+  const view = renderSettings({ settings: { defaultBudget: 100, maxTreeAgents: 64, overrides: [] } }, requests)
+  assert.equal(collect(view, 'form').length, 5)
   assert.match(text(view), /100 tokens/)
   assert.match(text(view), /noTreeBudgets/)
   assert.equal(requests.length, 0)
@@ -234,7 +259,7 @@ function boardSnapshot(trees) {
     bindings: [{ sessionId: 'ordinary', executionMode: 'normal' }],
     capabilities: { dynamicOrganization: true, nativeSubagents: true },
     recovery: { batches: [], interrupted: [] },
-    settings: { defaultBudget: null, overrides: [], roleModels: { boss: null, admin: null, worker: null } },
+    settings: { defaultBudget: null, maxTreeAgents: 64, overrides: [], roleModels: { boss: null, admin: null, worker: null } },
   }
 }
 
@@ -283,7 +308,7 @@ test('global budget settings use active trees while ordinary Sessions receive no
   assert.match(copy, /Active tree/)
   assert.doesNotMatch(copy, /Archived tree/)
   assert.match(copy, /roleModelsHelp/)
-  assert.equal(collect(globalView, 'form').length, 5, 'three role forms, the default form and the visible tree form')
+  assert.equal(collect(globalView, 'form').length, 6, 'three role forms, the Agent limit form, the default form and the visible tree form')
   assert.equal(collectWhere(globalView, node => node.props.id === 'mega-settings-tab')[0].props['aria-selected'], true)
 
   const ordinaryView = materialize(MegaBoard({ sessionId: 'ordinary', useWorkspaces }))

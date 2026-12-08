@@ -79,7 +79,7 @@ export async function createMegaRuntime(t, adapter, config = {}) {
   await ctx.plugin(TypertGatewayService, {})
   ctx.effect(() => ctx.typert.register(TYPERT))
   await ctx.plugin({ apply: mountMegaHost, inject: megaHostInject, Config: MegaHostConfig }, {
-    maxDepth: 2, maxChildren: 16, maxAgents: 64, maxConcurrent: 4,
+    maxDepth: 2, maxChildren: 16, maxTreeAgents: 64, maxConcurrent: 4,
     maxAttempts: 3, taskTimeoutMs: 10000,
     allowNestedAdmins: false, ...limits,
   })

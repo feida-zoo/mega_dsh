@@ -14,6 +14,7 @@ const snapshotSchema = z.object({
   recovery: z.object({ batches: z.array(z.string()), interrupted: z.array(z.string()) }),
   settings: z.object({
     defaultBudget: z.number().int().positive().nullable(),
+    maxTreeAgents: z.number().int().positive(),
     overrides: z.array(z.object({
       sessionId: z.string(), treeId: z.string().optional(),
       limit: z.number().int().positive().nullable(), updatedAt: z.number(),
@@ -45,7 +46,7 @@ const modeRequestSchema = z.strictObject({
   sessionId: z.string().min(1), executionMode: z.enum(['normal', 'mega']), commandId: z.string().min(1),
 })
 const actionSchema = z.strictObject({
-  type: z.enum(['pause', 'resume', 'cancel', 'retry', 'replace', 'reassign', 'start', 'add_task', 'set_default_budget', 'set_tree_budget', 'clear_tree_budget', 'set_role_model']),
+  type: z.enum(['pause', 'resume', 'cancel', 'retry', 'replace', 'reassign', 'start', 'add_task', 'set_default_budget', 'set_tree_budget', 'clear_tree_budget', 'set_tree_agent_limit', 'set_role_model']),
   commandId: z.string().min(1),
   sessionId: z.string().optional(),
   treeId: z.string().optional(),

@@ -8,7 +8,7 @@ export const inject = ['storageDomain', 'agents', 'sessions', 'subagents', 'syst
 export const Config = z.object({
   maxDepth: z.number().default(2),
   maxChildren: z.number().default(16),
-  maxAgents: z.number().default(64),
+  maxTreeAgents: z.number().default(64),
   maxConcurrent: z.number().default(4),
   maxAttempts: z.number().default(3),
   taskTimeoutMs: z.number().default(600000),

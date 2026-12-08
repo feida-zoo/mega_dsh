@@ -350,6 +350,12 @@ export function budgetOverrideRequest({ commandId, sessionId, treeId, mode, limi
   }
 }
 
+/** The per-tree Agent ceiling is always a positive safe integer: empty is invalid. */
+export function parseAgentLimitInput(input) {
+  const parsed = parseBudgetInput(input)
+  return parsed.ok && parsed.value !== null ? parsed : { ok: false, error: 'invalid_agent_limit' }
+}
+
 export const ROLE_MODEL_ROLES = Object.freeze(['boss', 'admin', 'worker'])
 
 /**

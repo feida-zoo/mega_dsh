@@ -6,8 +6,8 @@ The final local commands are run in isolated test harnesses and do not trigger a
 
 | Command | Result | Meaning |
 | --- | --- | --- |
-| `pnpm test` | **119 passed, 0 failed** | Deterministic scheduler, sequential-objective budget/dependency isolation, per-tree hot budgets, native parent replacement, durable Admin child barriers, admission guards for terminal parents / retry limits / exhausted budgets, settlement that includes Admin descendant disposal, pre-publication fallback, result-semantics, Session filtering/history selection, archive recovery, UI pure-function/view-structure, cross-Session anomaly isolation, pre-publication model-route projection and actual-route observer unit tests |
-| `pnpm run test:integration` | **37 passed, 0 failed** | Real Cordis/AgentLoop/Session/Subagent/Remote runtime with scripted models on DSH `0.2.2-rc.5`, including nonblocking Boss interactivity, persisted budget settings, cross-fiber injection, native Admin replacement and timeout cleanup, pre-publication fallback, supervision presentation, per-role defaults, durable per-task model overrides and actual-route reads from live and cold Session logs |
+| `pnpm test` | **128 passed, 0 failed** | Deterministic scheduler, sequential-objective budget/dependency isolation, per-tree hot budgets, per-tree live Agent ceiling, native parent replacement, durable Admin child barriers, admission guards for terminal parents / retry limits / exhausted budgets, settlement that includes Admin descendant disposal, pre-publication fallback, result-semantics, Session filtering/history selection, archive recovery, UI pure-function/view-structure, cross-Session anomaly isolation, pre-publication model-route projection and actual-route observer unit tests |
+| `pnpm run test:integration` | **38 passed, 0 failed** | Real Cordis/AgentLoop/Session/Subagent/Remote runtime with scripted models on DSH `0.2.2-rc.5`, including nonblocking Boss interactivity, persisted budget and Agent-limit settings, cross-fiber injection, native Admin replacement and timeout cleanup, pre-publication fallback, supervision presentation, per-role defaults, durable per-task model overrides and actual-route reads from live and cold Session logs |
 | `pnpm run build` | Browser bundle generated successfully | `client.js` is rebuilt from `src/client.js` and UI modules |
 | `pnpm run check` | Syntax and minimum-version checks passed | Host, Client source, scripts and tests |
 | `npm pack --dry-run --json` | Package dry run succeeded | Host/Client/core/UI/docs included; nothing published |
@@ -50,6 +50,7 @@ Integration coverage:
 34. Per-task model override: a Boss-supplied Admin route beats the configured Admin default in the real native model calls, the Worker default remains independent, and the requested task route survives a full runtime restart. A completed delegation replays its original response after the model leaves the catalog and the root is already finalized.
 35. Task route validation: `mega_delegate` exposes a strict model object, and an unknown provider, unadvertised model, unsupported effort or unknown route field is rejected before lazy Boss adoption creates any tree. A separate unit projection verifies pre-publication task/role routes and preservation of historical native inheritance.
 36. Actual routes: every task's board route equals the route its real model calls used, while the children are live, again after a full runtime restart reads their cold logs, and after a live Boss model change reaches the board without any task event.
+37. Per-tree live Agent limit: `set_tree_agent_limit` passes the strict Host Typert boundary, rejects a null or zero ceiling, replays idempotently and survives restart; the model-visible `mega_delegate` rejects the next expansion with the tree's own live count, a raised ceiling admits the same command key, a cancelled Admin frees its slot, and a full tree never blocks a second Boss Session.
 
 The integration model is **scripted**, not an actual model provider. It verifies native DSH runtime behavior, not model planning quality. The test carrier is not presented as browser proof.
 
@@ -126,6 +127,12 @@ The scheduler change alone was not enough: `onTurnStopping` still treated a `blo
 ### Finished Sessions answer instead of erroring
 
 A Mega Session owns one Boss tree, and `addSubtasks` rejects a terminal parent. A later request in the same Session therefore reached the model as a raw `parent_terminal` failure bubble. `mega_delegate` now returns a structured, non-error `session_objective_finished` result that names the situation and tells the model to answer directly or ask for a new Session; an integration test proves the refusal and that no task is created.
+
+### Per-tree live Agent ceiling replaces the global total
+
+A real user Session (`session-8a1dce7c-65ac-42ef-9eb5-79e6c852f109`, read from its persisted log) had Mega bound and called `mega_delegate` four times; every call was rejected with `Global agent limit 64 would be exceeded`, so the Boss worked alone until the turn ended on a provider stream timeout. The check counted every persisted non-cancelled task in the Profile, including settled ones and Boss containers, and nothing ever released a slot: 64 records from twelve earlier Boss Sessions had accumulated since 2026-12-01, so the plugin could never create another task.
+
+`maxAgents` is replaced by `maxTreeAgents`, which counts only live Agents (`pending`, `ready`, `running`, `blocked`, non-container) of the tree being expanded. There is no global total. The value is a Mega settings field that persists, publishes a new snapshot and gates the next expansion without interrupting running executions. Unit tests cover the per-tree boundary, slots released by succeeded, cancelled and terminally failed tasks, independence of other trees and later objectives, finished history, dependency-blocked tasks, atomic rejection with a reusable command key, hot updates and validation; an integration test covers the strict Typert boundary, the model-visible rejection, restart persistence and cross-Session independence.
 
 ### Configured attempt ceiling
 

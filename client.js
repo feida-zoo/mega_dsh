@@ -14680,6 +14680,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
     recovery: external_exports.object({ batches: external_exports.array(external_exports.string()), interrupted: external_exports.array(external_exports.string()) }),
     settings: external_exports.object({
       defaultBudget: external_exports.number().int().positive().nullable(),
+      maxTreeAgents: external_exports.number().int().positive(),
       overrides: external_exports.array(external_exports.object({
         sessionId: external_exports.string(),
         treeId: external_exports.string().optional(),
@@ -14718,7 +14719,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
     commandId: external_exports.string().min(1)
   });
   var actionSchema = external_exports.strictObject({
-    type: external_exports.enum(["pause", "resume", "cancel", "retry", "replace", "reassign", "start", "add_task", "set_default_budget", "set_tree_budget", "clear_tree_budget", "set_role_model"]),
+    type: external_exports.enum(["pause", "resume", "cancel", "retry", "replace", "reassign", "start", "add_task", "set_default_budget", "set_tree_budget", "clear_tree_budget", "set_tree_agent_limit", "set_role_model"]),
     commandId: external_exports.string().min(1),
     sessionId: external_exports.string().optional(),
     treeId: external_exports.string().optional(),
@@ -15067,6 +15068,10 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
       ...scope,
       limit: mode === "unlimited" ? null : limit
     };
+  }
+  function parseAgentLimitInput(input) {
+    const parsed = parseBudgetInput(input);
+    return parsed.ok && parsed.value !== null ? parsed : { ok: false, error: "invalid_agent_limit" };
   }
   var ROLE_MODEL_ROLES = Object.freeze(["boss", "admin", "worker"]);
   function roleModelRequest({ commandId, role, mode, provider, model, reasoningEffort }) {
@@ -16368,6 +16373,73 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
         formError ? h("p", { className: "mega-settings-error", role: "alert" }, t("invalidBudget")) : null
       );
     }
+    function TreeAgentLimitForm({ value, t, locale, run, pending, createCommandId }) {
+      const [input, setInput] = React.useState(inputValue(value));
+      const [formError, setFormError] = React.useState(null);
+      const inputId = React.useId();
+      const helpId = React.useId();
+      React.useEffect(() => {
+        setInput(inputValue(value));
+        setFormError(null);
+      }, [value]);
+      const submit = async (event) => {
+        event.preventDefault();
+        const parsed = parseAgentLimitInput(input);
+        if (!parsed.ok) {
+          setFormError(parsed.error);
+          return;
+        }
+        setFormError(null);
+        await run({
+          type: "set_tree_agent_limit",
+          commandId: createCommandId(),
+          limit: parsed.value
+        });
+      };
+      return h(
+        "form",
+        { className: "mega-settings-default", onSubmit: submit, noValidate: true },
+        h(
+          "div",
+          { className: "mega-settings-heading" },
+          h("h2", { id: "mega-agent-limit-title" }, t("agentLimit")),
+          h("span", { className: "mega-settings-current" }, `${t("currentValue")}: ${formatNumber(value, locale)}`)
+        ),
+        h(
+          "div",
+          { className: "mega-settings-controls" },
+          h(
+            "div",
+            { className: "mega-form-row mega-settings-input" },
+            h("label", { htmlFor: inputId }, t("agentLimit")),
+            h("input", {
+              id: inputId,
+              className: "mega-input",
+              type: "text",
+              inputMode: "numeric",
+              autoComplete: "off",
+              value: input,
+              placeholder: t("positiveInteger"),
+              disabled: Boolean(pending),
+              "aria-describedby": helpId,
+              "aria-invalid": formError ? true : void 0,
+              onChange: (event) => {
+                setInput(event.target.value);
+                setFormError(null);
+              }
+            }),
+            h("p", { id: helpId, className: "mega-form-help" }, t("agentLimitHelp"))
+          ),
+          h("button", {
+            type: "submit",
+            className: "mega-button",
+            "data-variant": "primary",
+            disabled: Boolean(pending)
+          }, pending === "set_tree_agent_limit" ? t("actionPending") : t("saveAgentLimit"))
+        ),
+        formError ? h("p", { className: "mega-settings-error", role: "alert" }, t("invalidAgentLimit")) : null
+      );
+    }
     function TreeBudgetForm({ tree, override, t, locale, run, pending, createCommandId, formatDate }) {
       const initialMode = override ? override.limit === null ? "unlimited" : "custom" : "inherit";
       const [mode, setMode] = React.useState(initialMode);
@@ -16664,6 +16736,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
     function MegaSettings({ snapshot, t, run, pending, createCommandId, formatDate, locale, catalog = EMPTY_CATALOG }) {
       const settings = snapshot?.settings;
       const defaultBudget = settings?.defaultBudget ?? null;
+      const agentLimit = settings?.maxTreeAgents ?? null;
       const overrides = Array.isArray(settings?.overrides) ? settings.overrides : [];
       const overridesByTree = new Map(overrides.map((override) => [override.treeId ?? `boss:${override.sessionId}`, override]));
       const roleModels = settings?.roleModels ?? {};
@@ -16704,6 +16777,18 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
             pending,
             createCommandId
           })))
+        ),
+        h(
+          "section",
+          { className: "mega-panel", "aria-labelledby": "mega-agent-limit-title" },
+          h(TreeAgentLimitForm, {
+            value: agentLimit,
+            t,
+            locale,
+            run,
+            pending,
+            createCommandId
+          })
         ),
         h(
           "section",
@@ -16751,7 +16836,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
       panel: "Mega \u8BBE\u7F6E",
       title: "Mega \u8BBE\u7F6E",
       sessionTitle: "Mega \u770B\u677F",
-      subtitle: "Mega \u4EFB\u52A1\u770B\u677F\u3001\u89D2\u8272\u6A21\u578B\u4E0E Token \u9884\u7B97\u63A7\u5236",
+      subtitle: "Mega \u4EFB\u52A1\u770B\u677F\u3001\u89D2\u8272\u6A21\u578B\u3001\u8C03\u5EA6\u4E0A\u9650\u4E0E Token \u9884\u7B97\u63A7\u5236",
       sessionSubtitle: "Boss\u3001Admin \u4E0E Worker \u7684\u771F\u5B9E\u4EFB\u52A1\u5FEB\u7167",
       revision: "\u5FEB\u7167\u7248\u672C",
       connected: "\u5B9E\u65F6\u8FDE\u63A5",
@@ -16858,6 +16943,10 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
       modelCatalogError: "\u6A21\u578B\u5217\u8868\u8BFB\u53D6\u5931\u8D25",
       modelCatalogFailures: "\u90E8\u5206\u4F9B\u5E94\u5546\u8BFB\u53D6\u5931\u8D25",
       defaultBudget: "\u9ED8\u8BA4 Token \u9884\u7B97",
+      agentLimit: "\u5355\u6811 Agent \u4E0A\u9650",
+      agentLimitHelp: "\u6BCF\u68F5\u4EFB\u52A1\u6811\u540C\u65F6\u672A\u7ED3\u675F\u7684 Admin \u4E0E Worker \u6570\u91CF\u4E0A\u9650\u3002Boss \u4E0D\u8BA1\u5165\uFF0C\u5DF2\u7ED3\u675F\u7684\u4EFB\u52A1\u4E0D\u5360\u540D\u989D\u3002\u4FEE\u6539\u5373\u65F6\u4FDD\u5B58\uFF0C\u53EA\u5F71\u54CD\u4E4B\u540E\u7684\u6D3E\u53D1\u3002",
+      saveAgentLimit: "\u4FDD\u5B58\u4E0A\u9650",
+      invalidAgentLimit: "\u8BF7\u8F93\u5165\u5B89\u5168\u6574\u6570\u8303\u56F4\u5185\u7684\u6B63\u6574\u6570\u3002",
       currentValue: "\u5F53\u524D\u503C",
       tokens: "tokens",
       defaultBudgetHelp: "\u7559\u7A7A\u8868\u793A\u4E0D\u9650\uFF1B\u586B\u5199\u6B63\u6574\u6570 Token \u4E0A\u9650\u3002",
@@ -16970,7 +17059,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
       panel: "Mega settings",
       title: "Mega settings",
       sessionTitle: "Mega board",
-      subtitle: "Mega board, role models, and token budget controls",
+      subtitle: "Mega board, role models, scheduling limits, and token budget controls",
       sessionSubtitle: "Authoritative Boss, Admin, and Worker task snapshots",
       revision: "Snapshot revision",
       connected: "Live",
@@ -17077,6 +17166,10 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
       modelCatalogError: "Could not read the model list",
       modelCatalogFailures: "Some providers could not be read",
       defaultBudget: "Default token budget",
+      agentLimit: "Per-tree Agent limit",
+      agentLimitHelp: "Maximum number of unfinished Admins and Workers in one task tree. The Boss does not count, and finished tasks free their slot. Changes save immediately and only affect later delegations.",
+      saveAgentLimit: "Save limit",
+      invalidAgentLimit: "Enter a positive whole number within the safe integer range.",
       currentValue: "Current value",
       tokens: "tokens",
       defaultBudgetHelp: "Leave empty for unlimited, or enter a positive integer token limit.",

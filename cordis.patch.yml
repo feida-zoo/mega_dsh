@@ -7,7 +7,7 @@
       config:
         maxDepth: 2
         maxChildren: 16
-        maxAgents: 64
+        maxTreeAgents: 64
         maxConcurrent: 4
         maxAttempts: 3
         taskTimeoutMs: 600000

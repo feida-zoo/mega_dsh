@@ -116,13 +116,15 @@ Defaults in `cordis.patch.yml`:
 | --- | --- | --- |
 | `maxDepth` | 2 | Boss 0 → Admin 1 → Worker 2 |
 | `maxChildren` | 16 | Direct children per task |
-| `maxAgents` | 64 | Global persisted non-cancelled task/Agent ceiling |
+| `maxTreeAgents` | 64 | Live Agents one Boss tree may hold at once (unsettled Admins and Workers); the Boss container and settled tasks never count. Editable in Mega settings |
 | `maxConcurrent` | 4 | Worker admission capacity; coordinators waiting on descendants do not consume those slots |
 | `maxAttempts` | 3 | Total attempts per task, including the first |
 | `taskTimeoutMs` | 600000 | Default Worker execution deadline; Admin coordination has no total subtree deadline by default |
 | `allowNestedAdmins` | false | Reserved deeper-Admin extension; disabled by default |
 
 Change these through the plugin's normal Config editor or an explicit user-owned patch. Changes are global to the Profile. Lowering a limit does not fabricate completion of existing work.
+
+`maxTreeAgents` is also a **Mega settings** field: the saved value overrides the configured default, applies to the next delegation without restarting DSH, and never interrupts running executions. There is no global Agent total; the former `maxAgents` key counted every persisted non-cancelled task and is removed.
 
 ## Uninstall
 

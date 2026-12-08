@@ -169,7 +169,7 @@ export class Scheduler {
       maxConcurrent: integer(limits.maxConcurrent, 'limits.maxConcurrent', 4, 1),
       maxDepth: integer(limits.maxDepth, 'limits.maxDepth', 2, 0),
       maxChildren: integer(limits.maxChildren ?? limits.maxSubtasks, 'limits.maxChildren', 16, 0),
-      maxAgents: integer(limits.maxAgents ?? limits.maxTotalAgents, 'limits.maxAgents', 64, 1),
+      maxTreeAgents: integer(limits.maxTreeAgents, 'limits.maxTreeAgents', 64, 1),
       maxAttempts: integer(limits.maxAttempts, 'limits.maxAttempts', 8, 1),
       budget: {
         limit: globalBudget.limit ?? null,
@@ -184,6 +184,18 @@ export class Scheduler {
     }
   }
 
+  /**
+   * Hot-update the per-tree live Agent ceiling. It gates the next expansion
+   * only: running executions are never interrupted by a lowered limit.
+   */
+  setTreeAgentLimit(value) {
+    if (!Number.isSafeInteger(value) || value < 1) {
+      throw new ValidationError('invalid_field', 'limits.maxTreeAgents must be an integer >= 1', { field: 'limits.maxTreeAgents' });
+    }
+    this.#limits.maxTreeAgents = value;
+    return value;
+  }
+
   async #treeBudgetLimit(treeId) {
     const limit = await this.#treeBudget(treeId);
     if (limit === null || limit === undefined) return null;
@@ -193,22 +205,43 @@ export class Scheduler {
     return limit;
   }
 
-  #treeRootId(tasks, task) {
+  /**
+   * Root identity of every task in one pass. A Boss root is its own tree; a
+   * non-Boss root, a cycle or a broken parent chain falls back to the Session.
+   */
+  #treeRootResolver(tasks) {
     const byId = new Map(tasks.map((item) => [item.id, item]));
-    const visited = new Set();
-    let current = task;
-    while (current) {
-      if (visited.has(current.id)) return current.sessionId;
-      visited.add(current.id);
-      if (current.parentId === null) return current.role === 'boss' ? current.id : current.sessionId;
-      current = byId.get(current.parentId);
-    }
-    return task.sessionId;
+    const resolved = new Map();
+    return (task) => {
+      if (resolved.has(task.id)) return resolved.get(task.id);
+      const path = [];
+      const visited = new Set();
+      let current = task;
+      let rootId = task.sessionId;
+      while (current) {
+        if (visited.has(current.id)) { rootId = current.sessionId; break; }
+        visited.add(current.id);
+        if (resolved.has(current.id)) { rootId = resolved.get(current.id); break; }
+        path.push(current.id);
+        if (current.parentId === null) {
+          rootId = current.role === 'boss' ? current.id : current.sessionId;
+          break;
+        }
+        current = byId.get(current.parentId);
+      }
+      for (const id of path) resolved.set(id, rootId);
+      return rootId;
+    };
+  }
+
+  #treeRootId(tasks, task) {
+    return this.#treeRootResolver(tasks)(task);
   }
 
   #treeTasks(tasks, task) {
-    const rootId = this.#treeRootId(tasks, task);
-    return tasks.filter((item) => this.#treeRootId(tasks, item) === rootId);
+    const rootOf = this.#treeRootResolver(tasks);
+    const rootId = rootOf(task);
+    return tasks.filter((item) => rootOf(item) === rootId);
   }
 
   #now() {
@@ -438,6 +471,36 @@ export class Scheduler {
     for (const id of graph.keys()) visit(id);
   }
 
+  /**
+   * The Agent ceiling is per Boss tree and counts only live Agents: a settled
+   * task and the Boss container itself never occupy a slot, so finished work in
+   * this or any other tree cannot block a new delegation.
+   */
+  #assertTreeAgentCapacity(existing, created, rootOf) {
+    const live = new Map();
+    for (const task of existing) {
+      if (task.container || TERMINAL.has(task.status)) continue;
+      const rootId = rootOf(task);
+      live.set(rootId, (live.get(rootId) ?? 0) + 1);
+    }
+    const requested = new Map();
+    for (const task of created) {
+      if (task.container) continue;
+      const rootId = rootOf(task);
+      requested.set(rootId, (requested.get(rootId) ?? 0) + 1);
+    }
+    for (const [rootId, count] of requested) {
+      const current = live.get(rootId) ?? 0;
+      if (current + count > this.#limits.maxTreeAgents) {
+        throw new LimitError(
+          'agent_limit',
+          `Tree ${rootId} already has ${current} live Agents; adding ${count} would exceed the per-tree limit of ${this.#limits.maxTreeAgents}`,
+          { treeId: rootId, live: current, requested: count, limit: this.#limits.maxTreeAgents },
+        );
+      }
+    }
+  }
+
   async #createMany(specs, parent, expectedRevision, atomicCommand = null) {
     const list = Array.isArray(specs) ? specs : [specs];
     if (list.length === 0) throw new ValidationError('empty_batch', 'At least one task is required');
@@ -452,10 +515,6 @@ export class Scheduler {
         throw new LimitError('children_limit', `Task ${parent.id} exceeds maxChildren`);
       }
     }
-    const liveAgents = existing.filter((task) => task.status !== 'cancelled').length;
-    if (liveAgents + list.length > this.#limits.maxAgents) {
-      throw new LimitError('agent_limit', `Global agent limit ${this.#limits.maxAgents} would be exceeded`);
-    }
     const tasks = list.map((spec) => this.#normalizeTask(spec, parent));
     const ids = new Set();
     for (const task of tasks) {
@@ -468,6 +527,9 @@ export class Scheduler {
       ids.add(task.id);
       byId.set(task.id, task);
     }
+    const allTasks = [...byId.values()];
+    const rootOf = this.#treeRootResolver(allTasks);
+    this.#assertTreeAgentCapacity(existing, tasks, rootOf);
     for (const task of tasks) {
       for (const dependency of task.dependsOn) {
         const target = byId.get(dependency);
@@ -475,13 +537,12 @@ export class Scheduler {
         if (target.sessionId !== task.sessionId) {
           throw new DependencyError('cross_session_dependency', 'Dependencies must share a Boss session');
         }
-        const allTasks = [...byId.values()];
-        if (this.#treeRootId(allTasks, target) !== this.#treeRootId(allTasks, task)) {
+        if (rootOf(target) !== rootOf(task)) {
           throw new DependencyError('cross_tree_dependency', 'Dependencies must belong to the same Boss objective tree');
         }
       }
     }
-    this.#assertAcyclic([...byId.values()]);
+    this.#assertAcyclic(allTasks);
     if (parent) {
       const previous = parent.revision;
       parent.childIds.push(...tasks.map((task) => task.id));

@@ -40,7 +40,7 @@ The Host service owns one scheduler across all trees:
 - Every child gets a stable task ID and a pre-reserved native child ID. Reserving before publication prevents tool-availability races.
 - The scheduler maintains `pending`, `ready`, `running`, `blocked`, `succeeded`, `failed`, and `cancelled`, with parent/child relations, dependency DAG, retries, execution history, artifacts and event history.
 - Independent ready tasks enter the executor concurrently up to `maxConcurrent`; dependencies must succeed first. A coordinator with unsettled descendants does not occupy a Worker slot, preventing single-slot starvation while preserving native ownership. Admin coordination has no total subtree deadline by default, while Workers retain their configured per-task timeout.
-- Depth, direct children, total Agents and attempts are bounded. Tokens are accounted per tree; optional limits are configured independently.
+- Depth, direct children, live Agents per tree and attempts are bounded. Tokens are accounted per tree; optional limits are configured independently.
 - A parent Agent is always the exact live calling Agent from `ToolRunContext.agent`; a caller-supplied ID cannot substitute for it.
 
 ## Tree budgets and live settings
@@ -52,6 +52,10 @@ The global **Mega settings** panel edits both values through the same Typert act
 A budget is an admission gate, never a retroactive verdict. When an execution that already produced a valid result pushes the tree past its limit, the result is retained, `budget.overrun` records the scope and limit, the task shows a budget flag, and that tree admits no further executions because its usage now exceeds the limit. Discarding finished work as `failed` would report a failure that did not happen; the earlier settlement check did exactly that.
 
 Per-task token budgets are not model-settable. `mega_delegate` accepts no budget fields, and the Host ignores any budget supplied by a caller. An Agent cannot estimate its own consumption, and a guessed limit previously marked completed Admins as `budget_exhausted`.
+
+## Per-tree live Agent ceiling
+
+`maxTreeAgents` bounds how many Agents one Boss tree may hold at once. A live Agent is an unsettled Admin or Worker (`pending`, `ready`, `running`, `blocked`); the Boss container and settled tasks never occupy a slot, and another tree's history is irrelevant. The ceiling therefore protects a tree from unbounded fan-out without ever blocking a later objective. It is a Mega settings field: the saved value persists, publishes a new snapshot, and gates the next expansion immediately, while running executions are never interrupted by a lowered limit.
 
 ## Task and role model routing
 

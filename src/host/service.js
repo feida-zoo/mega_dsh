@@ -90,7 +90,7 @@ export class MegaService extends TypertRemoteService {
     this.config = {
       maxDepth: config.maxDepth ?? 2,
       maxChildren: config.maxChildren ?? 16,
-      maxAgents: config.maxAgents ?? 64,
+      maxTreeAgents: config.maxTreeAgents ?? 64,
       maxConcurrent: config.maxConcurrent ?? 4,
       maxAttempts: config.maxAttempts ?? 3,
       taskTimeoutMs: config.taskTimeoutMs ?? 600000,
@@ -122,6 +122,15 @@ export class MegaService extends TypertRemoteService {
     this.recoveredBatches = await this.repository.recoverBatches()
     const savedBudget = this.domain.table('settings').get(storageKey('budget'))
     this.defaultTreeBudget = normalizeBudgetLimit(savedBudget?.defaultBudget ?? this.config.tokenBudget ?? null)
+    const savedAgentLimit = this.domain.table('settings').get(storageKey('agent-limit'))
+    try {
+      this.treeAgentLimit = normalizeAgentLimit(savedAgentLimit?.maxTreeAgents ?? this.config.maxTreeAgents)
+    } catch (error) {
+      // A corrupt stored value must not prevent Mega from loading; the user can
+      // simply save the limit again.
+      this.logError('agent_limit', error)
+      this.treeAgentLimit = normalizeAgentLimit(this.config.maxTreeAgents)
+    }
     const savedRoleModels = this.domain.table('settings').get(storageKey('role-models'))
     try {
       this.roleModels = normalizeRoleModels(savedRoleModels?.roles)
@@ -148,7 +157,7 @@ export class MegaService extends TypertRemoteService {
       limits: {
         maxDepth: this.config.maxDepth,
         maxChildren: this.config.maxChildren,
-        maxAgents: this.config.maxAgents,
+        maxTreeAgents: this.treeAgentLimit,
         maxConcurrent: this.config.maxConcurrent,
         maxAttempts: this.config.maxAttempts,
         budget: { limit: null, unit: 'tokens' },
@@ -622,6 +631,7 @@ export class MegaService extends TypertRemoteService {
   settingsView() {
     return {
       defaultBudget: this.defaultTreeBudget,
+      maxTreeAgents: this.treeAgentLimit,
       overrides: [...this.domain.table('tree_budgets').entries()].map(([, value]) => clone({
         ...value, treeId: value.treeId ?? `boss:${value.sessionId}`,
       })),
@@ -745,6 +755,20 @@ export class MegaService extends TypertRemoteService {
     })
   }
 
+  /**
+   * The per-tree live Agent ceiling is user policy (Mega settings). It gates the
+   * next expansion only; running executions are never interrupted.
+   */
+  async setTreeAgentLimit(limit, command) {
+    const value = normalizeAgentLimit(limit)
+    return this.settingsCommand(command, 'set_tree_agent_limit', async () => {
+      this.treeAgentLimit = value
+      await this.domain.table('settings').put(storageKey('agent-limit'), { maxTreeAgents: value, updatedAt: Date.now() })
+      this.scheduler.setTreeAgentLimit(value)
+      return this.settingsView()
+    })
+  }
+
   async setTreeBudget(root, limit, command) {
     const value = normalizeBudgetLimit(limit)
     return this.settingsCommand(command, 'set_tree_budget', async () => {
@@ -810,6 +834,9 @@ export class MegaService extends TypertRemoteService {
         break
       case 'set_default_budget':
         value = await this.setDefaultBudget(request.limit, command)
+        break
+      case 'set_tree_agent_limit':
+        value = await this.setTreeAgentLimit(request.limit, command)
         break
       case 'set_tree_budget':
         value = await this.setTreeBudget(this.budgetRoot(request), request.limit, command)
@@ -1192,6 +1219,13 @@ export class MegaService extends TypertRemoteService {
 function normalizeBudgetLimit(value) {
   if (value === null || value === undefined || value === '') return null
   if (!Number.isSafeInteger(value) || value <= 0) throw new Error('Budget must be a positive safe integer or null for unlimited')
+  return value
+}
+
+function normalizeAgentLimit(value) {
+  if (!Number.isSafeInteger(value) || value <= 0) {
+    throw new Error('The per-tree Agent limit must be a positive safe integer')
+  }
   return value
 }
 

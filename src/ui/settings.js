@@ -4,6 +4,7 @@ import {
   catalogEfforts,
   catalogGroups,
   catalogModels,
+  parseAgentLimitInput,
   roleModelLabel,
   roleModelRequest,
 } from './model.js'
@@ -73,6 +74,62 @@ export function createSettingsViews(React, model) {
           disabled: Boolean(pending),
         }, pending === 'set_default_budget' ? t('actionPending') : t('saveBudget'))),
       formError ? h('p', { className: 'mega-settings-error', role: 'alert' }, t('invalidBudget')) : null)
+  }
+
+  function TreeAgentLimitForm({ value, t, locale, run, pending, createCommandId }) {
+    const [input, setInput] = React.useState(inputValue(value))
+    const [formError, setFormError] = React.useState(null)
+    const inputId = React.useId()
+    const helpId = React.useId()
+
+    React.useEffect(() => {
+      setInput(inputValue(value))
+      setFormError(null)
+    }, [value])
+
+    const submit = async event => {
+      event.preventDefault()
+      const parsed = parseAgentLimitInput(input)
+      if (!parsed.ok) {
+        setFormError(parsed.error)
+        return
+      }
+      setFormError(null)
+      await run({
+        type: 'set_tree_agent_limit',
+        commandId: createCommandId(),
+        limit: parsed.value,
+      })
+    }
+
+    return h('form', { className: 'mega-settings-default', onSubmit: submit, noValidate: true },
+      h('div', { className: 'mega-settings-heading' },
+        h('h2', { id: 'mega-agent-limit-title' }, t('agentLimit')),
+        h('span', { className: 'mega-settings-current' }, `${t('currentValue')}: ${formatNumber(value, locale)}`)),
+      h('div', { className: 'mega-settings-controls' },
+        h('div', { className: 'mega-form-row mega-settings-input' },
+          h('label', { htmlFor: inputId }, t('agentLimit')),
+          h('input', {
+            id: inputId,
+            className: 'mega-input',
+            type: 'text',
+            inputMode: 'numeric',
+            autoComplete: 'off',
+            value: input,
+            placeholder: t('positiveInteger'),
+            disabled: Boolean(pending),
+            'aria-describedby': helpId,
+            'aria-invalid': formError ? true : undefined,
+            onChange: event => { setInput(event.target.value); setFormError(null) },
+          }),
+          h('p', { id: helpId, className: 'mega-form-help' }, t('agentLimitHelp'))),
+        h('button', {
+          type: 'submit',
+          className: 'mega-button',
+          'data-variant': 'primary',
+          disabled: Boolean(pending),
+        }, pending === 'set_tree_agent_limit' ? t('actionPending') : t('saveAgentLimit'))),
+      formError ? h('p', { className: 'mega-settings-error', role: 'alert' }, t('invalidAgentLimit')) : null)
   }
 
   function TreeBudgetForm({ tree, override, t, locale, run, pending, createCommandId, formatDate }) {
@@ -320,6 +377,7 @@ export function createSettingsViews(React, model) {
   function MegaSettings({ snapshot, t, run, pending, createCommandId, formatDate, locale, catalog = EMPTY_CATALOG }) {
     const settings = snapshot?.settings
     const defaultBudget = settings?.defaultBudget ?? null
+    const agentLimit = settings?.maxTreeAgents ?? null
     const overrides = Array.isArray(settings?.overrides) ? settings.overrides : []
     const overridesByTree = new Map(overrides.map(override => [override.treeId ?? `boss:${override.sessionId}`, override]))
     const roleModels = settings?.roleModels ?? {}
@@ -355,6 +413,15 @@ export function createSettingsViews(React, model) {
           pending,
           createCommandId,
         })))),
+      h('section', { className: 'mega-panel', 'aria-labelledby': 'mega-agent-limit-title' },
+        h(TreeAgentLimitForm, {
+          value: agentLimit,
+          t,
+          locale,
+          run,
+          pending,
+          createCommandId,
+        })),
       h('section', { className: 'mega-panel', 'aria-labelledby': 'mega-default-budget-title' },
         h(DefaultBudgetForm, {
           value: defaultBudget,
