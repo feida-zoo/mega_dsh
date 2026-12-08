@@ -34,6 +34,18 @@ export const ROLE_MODEL_ROLES = Object.freeze(['boss', 'admin', 'worker'])
 const dependencyBlocked = task => task.status === 'blocked'
   && (task.blockedReasons ?? []).some(reason => reason.type === 'dependencies' && reason.reason === 'dependency_failed')
 
+function delegationResult(parentTaskId, tasks) {
+  return {
+    ok: true,
+    parentTaskId,
+    tasks: tasks.map(task => ({
+      id: task.id, key: task.metadata.key, role: task.role, objective: task.objective,
+      status: task.status, dependsOn: task.dependsOn, model: task.model ?? null,
+    })),
+    message: 'Tasks persisted. Independent tasks execute in parallel; parent completion notices arrive through native Subagent delivery.',
+  }
+}
+
 /** A child that already settled durably, so the Admin can safely be released. */
 const childSettled = task => terminal.has(task.status) || dependencyBlocked(task)
 
@@ -324,11 +336,24 @@ export class MegaService extends TypertRemoteService {
   async delegate(agent, args, signal) {
     signal.throwIfAborted()
     if (!await this.canDelegate(agent, signal)) throw new Error('Delegation is denied at this role/depth')
+    // Resolve the deterministic command before live catalog validation. A
+    // completed replay must survive a later provider/catalog outage or removal.
+    const existingParent = agent.session.header.origin === 'subagent'
+      ? await this.taskForAgent(agent)
+      : await this.rootForAgent(agent)
+    const parentId = existingParent?.id ?? `boss:${agent.id}`
+    const commandId = `delegate:${parentId}:${args.idempotencyKey}`
+    const previousCommand = await this.repository.getCommand(commandId)
+    if (previousCommand?.status !== 'pending' && Array.isArray(previousCommand?.response)) {
+      return delegationResult(parentId, previousCommand.response)
+    }
     // Validate every requested route before lazily adopting a Boss or persisting
     // any child. A model name embedded only in objective text never reaches here.
     const requestedModels = args.tasks.map(spec => normalizeRoleSelection(spec.model ?? null))
-    for (const selection of requestedModels) {
-      if (selection) await this.assertRoleModelAvailable(selection)
+    if (!previousCommand) {
+      for (const selection of requestedModels) {
+        if (selection) await this.assertRoleModelAvailable(selection)
+      }
     }
     const root = await this.ensureBossForAgent(agent)
     const parent = agent.session.header.origin === 'subagent'
@@ -378,18 +403,10 @@ export class MegaService extends TypertRemoteService {
       },
     }))
     const created = await this.scheduler.addSubtasks(parent.id, tasks, {
-      commandId: `delegate:${parent.id}:${args.idempotencyKey}`,
+      commandId,
       expectedRevision: args.expectedRevision,
     })
-    return {
-      ok: true,
-      parentTaskId: parent.id,
-      tasks: created.map(task => ({
-        id: task.id, key: task.metadata.key, role: task.role, objective: task.objective,
-        status: task.status, dependsOn: task.dependsOn, model: task.model ?? null,
-      })),
-      message: 'Tasks persisted. Independent tasks execute in parallel; parent completion notices arrive through native Subagent delivery.',
-    }
+    return delegationResult(parent.id, created)
   }
 
   async report(agent, args, signal) {
@@ -722,11 +739,19 @@ export class MegaService extends TypertRemoteService {
   taskView(task) {
     const active = task.executionId ? this.executionById.has(task.executionId) : false
     const native = [...task.progressReports ?? []].reverse().find(report => report.data?.kind === 'native_execution')
+    // Before publication, show the selected child task/role route instead of
+    // the misleading "inherit" fallback. Boss has no native child route. Once
+    // a native record exists, preserve its historical value (including null).
+    const selectedModel = native
+      ? native.data.roleModel ?? null
+      : task.role === 'admin' || task.role === 'worker'
+        ? task.model ?? this.roleModels[task.role] ?? null
+        : null
     return {
       ...clone(task),
       bossSessionId: task.sessionId,
       executionEntityId: native?.data?.childId ?? null,
-      roleModel: native?.data?.roleModel ?? null,
+      roleModel: clone(selectedModel),
       nativeActivity: active ? 'running' : task.executionId ? 'published' : 'inactive',
       progress: task.progressReports?.at(-1)?.summary ?? null,
     }
@@ -1039,6 +1064,8 @@ function normalizeBudgetLimit(value) {
 function normalizeRoleSelection(value) {
   if (value === null || value === undefined) return null
   if (typeof value !== 'object' || Array.isArray(value)) throw new Error('A role model selection must be an object or null')
+  const unsupported = Object.keys(value).filter(key => !['provider', 'model', 'reasoningEffort'].includes(key))
+  if (unsupported.length > 0) throw new Error(`A model selection contains unsupported fields: ${unsupported.join(', ')}`)
   const { provider, model, reasoningEffort } = value
   if (typeof provider !== 'string' || provider.length === 0 || typeof model !== 'string' || model.length === 0) {
     throw new Error('A role model selection requires a non-empty provider and model')

@@ -11,10 +11,11 @@ class RoleModelAdapter extends OrganizationAdapter {
   constructor(options) {
     super(options)
     this.routes = []
+    this.catalog = [...advertised]
   }
 
   listModels(provider) {
-    return Promise.resolve(advertised.map(id => ({ provider, id, name: id })))
+    return Promise.resolve(this.catalog.map(id => ({ provider, id, name: id })))
   }
 
   resolveModel(provider, model) {
@@ -129,6 +130,21 @@ test('a per-task model overrides the Admin role default and survives restart', {
   assert.deepEqual(admin.model, { provider: 'mock', model: 'mock-task', reasoningEffort: 'high' })
   assert.deepEqual(admin.roleModel, admin.model)
 
+  // A completed command replays its original response even if the catalog no
+  // longer advertises the route or the already-finalized tree cannot expand.
+  adapter.catalog = advertised.filter(id => id !== 'mock-task')
+  const replay = await service.delegate(boss, {
+    idempotencyKey: 'boss-task-model-v1',
+    tasks: [{
+      key: 'domain', objective: 'Own the bounded domain with the user-requested model',
+      input: 'Use dynamic Workers', completionCriteria: ['All necessary work has evidence'],
+      model: { provider: 'mock', model: 'mock-task', reasoningEffort: 'high' },
+    }],
+  }, t.signal)
+  assert.equal(replay.ok, true)
+  assert.equal(replay.tasks[0].id, admin.id)
+  assert.deepEqual(replay.tasks[0].model, admin.model)
+
   await ctx.fiber.dispose()
   const restarted = await createMegaRuntime(t, new RoleModelAdapter(), { rootPath: storageRoot, resumeBoss: true })
   const restored = restarted.service.currentSnapshot().trees[0].tasks.find(task => task.role === 'admin')
@@ -151,6 +167,7 @@ test('task model routes are model-visible and invalid routes create no Boss tree
   await assert.rejects(() => delegateWith({ provider: 'absent', model: 'mock' }), /Unknown model provider/)
   await assert.rejects(() => delegateWith({ provider: 'mock', model: 'absent' }), /does not advertise/)
   await assert.rejects(() => delegateWith({ provider: 'mock', model: 'mock-task', reasoningEffort: 'extreme' }), /reasoning effort/)
+  await assert.rejects(() => delegateWith({ provider: 'mock', model: 'mock-task', reasoning_effort: 'high' }), /unsupported fields/)
   assert.equal(await service.rootForAgent(boss), null, 'validation happens before lazy Boss adoption')
 })
 
