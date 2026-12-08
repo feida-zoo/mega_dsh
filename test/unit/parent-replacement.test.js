@@ -59,6 +59,8 @@ function childBarrierFixture() {
   const service = Object.create(MegaService.prototype)
   service.closed = false
   service.executionListeners = new Set()
+  service.renewalNotices = new Map()
+  service.renewalWaiters = new Map()
   const listeners = new Set()
   let tasks = []
   service.scheduler = {

@@ -6,8 +6,8 @@ The final local commands are run in isolated test harnesses and do not trigger a
 
 | Command | Result | Meaning |
 | --- | --- | --- |
-| `pnpm test` | **128 passed, 0 failed** | Deterministic scheduler, sequential-objective budget/dependency isolation, per-tree hot budgets, per-tree live Agent ceiling, native parent replacement, durable Admin child barriers, admission guards for terminal parents / retry limits / exhausted budgets, settlement that includes Admin descendant disposal, pre-publication fallback, result-semantics, Session filtering/history selection, archive recovery, UI pure-function/view-structure, cross-Session anomaly isolation, pre-publication model-route projection and actual-route observer unit tests |
-| `pnpm run test:integration` | **38 passed, 0 failed** | Real Cordis/AgentLoop/Session/Subagent/Remote runtime with scripted models on DSH `0.2.2-rc.5`, including nonblocking Boss interactivity, persisted budget and Agent-limit settings, cross-fiber injection, native Admin replacement and timeout cleanup, pre-publication fallback, supervision presentation, per-role defaults, durable per-task model overrides and actual-route reads from live and cold Session logs |
+| `pnpm test` | **135 passed, 0 failed** | Deterministic scheduler, sequential-objective budget/dependency isolation, per-tree hot budgets, per-tree live Agent ceiling, execution lease renewal, native parent replacement, durable Admin child barriers, admission guards for terminal parents / retry limits / exhausted budgets, settlement that includes Admin descendant disposal, pre-publication fallback, result-semantics, Session filtering/history selection, archive recovery, UI pure-function/view-structure, cross-Session anomaly isolation, pre-publication model-route projection and actual-route observer unit tests |
+| `pnpm run test:integration` | **39 passed, 0 failed** | Real Cordis/AgentLoop/Session/Subagent/Remote runtime with scripted models on DSH `0.2.2-rc.5`, including nonblocking Boss interactivity, persisted budget and Agent-limit settings, native child capacity queueing, lease renewal with a stage report, cross-fiber injection, native Admin replacement and timeout cleanup, pre-publication fallback, supervision presentation, per-role defaults, durable per-task model overrides and actual-route reads from live and cold Session logs |
 | `pnpm run build` | Browser bundle generated successfully | `client.js` is rebuilt from `src/client.js` and UI modules |
 | `pnpm run check` | Syntax and minimum-version checks passed | Host, Client source, scripts and tests |
 | `npm pack --dry-run --json` | Package dry run succeeded | Host/Client/core/UI/docs included; nothing published |
@@ -51,6 +51,8 @@ Integration coverage:
 35. Task route validation: `mega_delegate` exposes a strict model object, and an unknown provider, unadvertised model, unsupported effort or unknown route field is rejected before lazy Boss adoption creates any tree. A separate unit projection verifies pre-publication task/role routes and preservation of historical native inheritance.
 36. Actual routes: every task's board route equals the route its real model calls used, while the children are live, again after a full runtime restart reads their cold logs, and after a live Boss model change reaches the board without any task event.
 37. Per-tree live Agent limit: `set_tree_agent_limit` passes the strict Host Typert boundary, rejects a null or zero ceiling, replays idempotently and survives restart; the model-visible `mega_delegate` rejects the next expansion with the tree's own live count, a raised ceiling admits the same command key, a cancelled Admin frees its slot, and a full tree never blocks a second Boss Session.
+38. Native child capacity: with DSH's `maxActiveSubagents` at 2, the second Worker of a real Boss → Admin → 2 Workers tree waits for a slot (board `nativeActivity: queued`) and then succeeds on its first attempt; no task fails and no attempt is consumed.
+39. Lease renewal: a Worker whose first model call outlives a 500 ms lease receives the deadline notice, renews with a stage `mega_report`, and finishes on the same attempt; the task records `execution_deadline_reached` before `execution_renewed`, keeps both reports as separate durable entries, and the Admin's own Session log contains the stage progress as an internal Mega notice.
 
 The integration model is **scripted**, not an actual model provider. It verifies native DSH runtime behavior, not model planning quality. The test carrier is not presented as browser proof.
 
@@ -127,6 +129,14 @@ The scheduler change alone was not enough: `onTurnStopping` still treated a `blo
 ### Finished Sessions answer instead of erroring
 
 A Mega Session owns one Boss tree, and `addSubtasks` rejects a terminal parent. A later request in the same Session therefore reached the model as a raw `parent_terminal` failure bubble. `mega_delegate` now returns a structured, non-error `session_objective_finished` result that names the situation and tells the model to answer directly or ask for a new Session; an integration test proves the refusal and that no task is created.
+
+### No concurrency cap; native child capacity is queued
+
+Two live Mega Sessions shared the single global `maxConcurrent = 4` pool. One tree's Admins that had not delegated yet occupied slots as leaf executions, so the other tree ran one Worker at a time and its two lower-priority Admins never started. `maxConcurrent` is removed: the scheduler starts every ready task in one pass, highest priority first. DSH still admits only `subagent.maxActiveSubagents` (default 8) live native children per root Session; a start beyond it waits for a slot — the executor retries on `ACTIVATION_LIMIT_REACHED` and the board shows the execution as queued — and never fails the task or consumes an attempt. A real native integration test proves the queue at capacity 2.
+
+### Execution leases renew instead of stopping
+
+The 10-minute Worker deadline aborted healthy long-running work. `taskTimeoutMs` is now a 2-hour lease. Reaching it records `execution_deadline_reached` and steers the executing Agent to report stage progress; a `mega_report` inside the `renewalGraceMs` window (default 30 minutes) renews the lease for another full period and delivers the stage progress to the live parent Agent as an internal Mega notice, waking a parent held in the Admin child barrier. Only an unrenewed window ends in `execution_timeout`. A report before the deadline extends nothing, an execution still waiting for a native slot renews silently, and every report of one execution is its own durable entry. Unit tests cover the window, renewal, repeated leases, unrenewed timeout, early reports, stale executions and timer cleanup on settle or cancel; an integration test proves a real Worker renewing at its deadline and its Admin receiving the notice.
 
 ### Per-tree live Agent ceiling replaces the global total
 

@@ -104,24 +104,24 @@ test('persists the complete task model, structured result, artifacts, and execut
   assert.deepEqual(await restored.getTask('root'), done);
 });
 
-test('independent tasks execute concurrently and global concurrency is enforced by priority', async () => {
+test('every ready task starts in one pass, highest priority first', async () => {
   const barrier = controlledExecutor();
-  const { scheduler } = setup({ executor: barrier, limits: { maxConcurrent: 2 } });
+  const { scheduler } = setup({ executor: barrier });
   await scheduler.createTask(spec('low', { priority: 1 }));
   await scheduler.createTask(spec('high', { priority: 10 }));
   await scheduler.createTask(spec('middle', { priority: 5 }));
 
   await scheduler.start();
-  assert.deepEqual(barrier.starts.map((start) => start.taskId), ['high', 'middle']);
-  assert.equal((await scheduler.getTask('low')).status, 'ready');
-  assert.equal((await scheduler.getTask('high')).status, 'running');
-  assert.equal((await scheduler.getTask('middle')).status, 'running');
+  // Mega has no concurrency cap of its own: nothing stays ready behind a slot.
+  assert.deepEqual(barrier.starts.map((start) => start.taskId), ['high', 'middle', 'low']);
+  for (const id of ['high', 'middle', 'low']) {
+    assert.equal((await scheduler.getTask(id)).status, 'running');
+  }
 
-  // Both executor calls are still blocked on the same explicit barrier. No
-  // sleep is involved: releasing it completes both genuinely parallel calls.
+  // All executor calls are still blocked on the same explicit barrier. No
+  // sleep is involved: releasing it completes all three genuinely parallel calls.
   barrier.release({ summary: 'parallel complete', data: null });
   await scheduler.whenIdle();
-  assert.deepEqual(barrier.starts.map((start) => start.taskId), ['high', 'middle', 'low']);
   for (const id of ['high', 'middle', 'low']) {
     assert.equal((await scheduler.getTask(id)).status, 'succeeded');
   }
@@ -150,14 +150,12 @@ test('MockExecutor controls completion order and DAG dependencies gate execution
   assert.equal((await scheduler.getTask('c')).status, 'succeeded');
 });
 
-test('a pre-expanded coordinating parent does not stall its ready child at one slot', async () => {
-  const { scheduler, executor } = setup({ limits: { maxConcurrent: 1 } });
+test('a pre-expanded coordinating parent and its ready child start in the same pass', async () => {
+  const { scheduler, executor } = setup();
   await scheduler.createTask(spec('parent', { role: 'admin', priority: 10 }));
   await scheduler.addSubtasks('parent', [spec('child', { priority: 1 })]);
   await scheduler.start();
 
-  // One pass must admit both: the parent owns native coordination, so it does
-  // not consume the single Worker admission slot its child needs.
   assert.equal((await scheduler.getTask('parent')).status, 'running');
   assert.equal((await scheduler.getTask('child')).status, 'running');
   assert.deepEqual(executor.starts.map(start => start.taskId).sort(), ['child', 'parent']);

@@ -6,6 +6,7 @@ import { Scheduler } from '../core/scheduler.js'
 import { DshTaskRepository, storageKey } from './repository.js'
 import { SessionModelObserver } from './session-models.js'
 import { SubagentExecutor } from './subagent-executor.js'
+import { megaSupervisionSource } from './notice.js'
 import { markRemote } from './remote.js'
 
 const record = z.record(z.string(), z.unknown())
@@ -91,9 +92,9 @@ export class MegaService extends TypertRemoteService {
       maxDepth: config.maxDepth ?? 2,
       maxChildren: config.maxChildren ?? 16,
       maxTreeAgents: config.maxTreeAgents ?? 64,
-      maxConcurrent: config.maxConcurrent ?? 4,
       maxAttempts: config.maxAttempts ?? 3,
-      taskTimeoutMs: config.taskTimeoutMs ?? 600000,
+      taskTimeoutMs: config.taskTimeoutMs ?? 7200000,
+      renewalGraceMs: config.renewalGraceMs ?? 1800000,
       tokenBudget: config.tokenBudget ?? null,
       allowNestedAdmins: config.allowNestedAdmins ?? false,
     }
@@ -103,6 +104,9 @@ export class MegaService extends TypertRemoteService {
     this.executionHistory = new Map()
     this.executionListeners = new Set()
     this.turnNudges = new Map()
+    // Parents with an unread child renewal notice, and the barrier waiters it wakes.
+    this.renewalNotices = new Map()
+    this.renewalWaiters = new Map()
     this.promptDisposers = new Map()
     this.toolRestrictions = new Map()
     this.modelSelectedSessions = new Set()
@@ -158,10 +162,10 @@ export class MegaService extends TypertRemoteService {
         maxDepth: this.config.maxDepth,
         maxChildren: this.config.maxChildren,
         maxTreeAgents: this.treeAgentLimit,
-        maxConcurrent: this.config.maxConcurrent,
         maxAttempts: this.config.maxAttempts,
         budget: { limit: null, unit: 'tokens' },
       },
+      renewalGraceMs: this.config.renewalGraceMs,
       treeBudget: sessionId => this.treeBudgetLimit(sessionId),
       onError: error => this.logError('scheduler', error),
     })
@@ -504,8 +508,12 @@ export class MegaService extends TypertRemoteService {
     if (agent.session.header.origin !== 'subagent') throw new Error('Only a native child Agent can report through mega_report')
     const task = await this.taskForAgent(agent)
     if (!task) throw new Error('The current Agent is not associated with a running Mega task')
+    // One execution may report many times: each stage report is its own durable
+    // entry, so a renewal report never replays the first one.
+    const sequence = (task.progressReports ?? [])
+      .filter(report => report.executionId === task.executionId && String(report.id).startsWith('report:')).length + 1
     const updated = await this.scheduler.recordProgress(task.id, {
-      id: `report:${task.executionId}`,
+      id: `report:${task.executionId}:${sequence}`,
       summary: args.summary,
       data: {
         ...(args.data && typeof args.data === 'object' ? args.data : {}),
@@ -518,13 +526,37 @@ export class MegaService extends TypertRemoteService {
       unresolved: args.unresolved,
       error: args.error,
     }, {
-      commandId: `report:${task.id}:${task.executionId}`,
+      commandId: `report:${task.id}:${task.executionId}:${sequence}`,
       executionId: task.executionId,
     })
+    // A report after the deadline is the renewal request: the lease is extended
+    // and the parent Agent receives the stage progress.
+    const renewal = await this.scheduler.extendExecution(task.id, task.executionId)
+    if (renewal.renewed) this.notifyParentOfRenewal(task, args.summary)
     return {
       ok: true, taskId: task.id, executionId: task.executionId, revision: updated.revision,
-      message: 'Report durably recorded. Call structured_output with the same summary, evidence, artifacts, unresolved issues, and error to settle this Activation.',
+      renewed: renewal.renewed,
+      message: renewal.renewed
+        ? 'Stage progress recorded and the execution lease renewed for another full period. Continue the task; call structured_output only when it is complete.'
+        : 'Report durably recorded. Call structured_output with the same summary, evidence, artifacts, unresolved issues, and error to settle this Activation.',
     }
+  }
+
+  /**
+   * Hand one child's stage progress to its live parent Agent as an internal
+   * notice, and wake a parent that Mega is holding in its child barrier.
+   */
+  notifyParentOfRenewal(task, summary) {
+    const record = this.executionById.get(task.executionId)
+    const parent = record?.parent ? this.hostCtx.agents.get(record.parent.id) : null
+    if (parent) {
+      parent.steer({
+        id: `mega-${randomUUID()}`, role: 'user', source: megaSupervisionSource(),
+        content: [{ type: 'text', text: `Mega child ${task.id} (${task.role}) reached its execution deadline and renewed its lease with this stage progress: ${stageBrief(summary)} It keeps running; cancel or replace it if it should not continue, and do not report it as finished.` }],
+      })
+    }
+    this.renewalNotices.set(task.parentId, (this.renewalNotices.get(task.parentId) ?? 0) + 1)
+    for (const wake of [...this.renewalWaiters.get(task.parentId) ?? []]) wake()
   }
 
   async status(agent) {
@@ -903,7 +935,7 @@ export class MegaService extends TypertRemoteService {
       executionEntityId: native?.data?.childId ?? null,
       roleModel: clone(selectedModel),
       ...actual ? { actualModel: clone(this.sessionModels?.routeOf(sessionId) ?? null) } : {},
-      nativeActivity: active ? 'running' : task.executionId ? 'published' : 'inactive',
+      nativeActivity: this.executor.isQueued(task.executionId) ? 'queued' : active ? 'running' : task.executionId ? 'published' : 'inactive',
       progress: task.progressReports?.at(-1)?.summary ?? null,
     }
   }
@@ -1137,7 +1169,9 @@ export class MegaService extends TypertRemoteService {
       if (event.sessionId === parent.sessionId) notify()
     })
     const closed = record => { if (record?.closed) notify() }
+    const renewed = () => notify()
     this.executionListeners.add(closed)
+    this.renewalWaiters.set(parent.id, new Set([...(this.renewalWaiters.get(parent.id) ?? []), renewed]))
     signal?.addEventListener('abort', notify, { once: true })
     try {
       while (!signal?.aborted && !this.closed) {
@@ -1151,11 +1185,20 @@ export class MegaService extends TypertRemoteService {
         // would let the Admin finish and leave them without a live native parent.
         const busy = tasks.some(task => task.parentId === parent.id && !childSettled(task))
         if (!busy) return
+        // A child that renewed its lease needs the Admin now, not when every
+        // child settles. Its notice is already in the inbox and resumes the turn.
+        if (this.renewalNotices.get(parent.id)) {
+          this.renewalNotices.delete(parent.id)
+          return
+        }
         await waiting
       }
     } finally {
       unsubscribe()
       this.executionListeners.delete(closed)
+      const waiters = this.renewalWaiters.get(parent.id)
+      waiters?.delete(renewed)
+      if (waiters?.size === 0) this.renewalWaiters.delete(parent.id)
       signal?.removeEventListener('abort', notify)
     }
   }
@@ -1249,10 +1292,10 @@ function normalizeRoleModels(value) {
   return Object.fromEntries(ROLE_MODEL_ROLES.map(role => [role, normalizeRoleSelection(roles[role] ?? null)]))
 }
 
-function megaSupervisionSource() {
-  // DSH classifies non-user sources as injected context. The native notice form
-  // keeps the raw model instruction auditable but collapsed behind a short status.
-  return { kind: 'mega', form: 'notice', summary: 'Mega 正在处理任务状态' }
+/** A stage report is a notice, not a document: keep the parent's context small. */
+function stageBrief(summary, limit = 600) {
+  const text = String(summary ?? '').replace(/\s+/g, ' ').trim()
+  return text.length > limit ? `${text.slice(0, limit)}…` : text
 }
 
 class SnapshotQueue {

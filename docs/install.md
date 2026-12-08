@@ -117,14 +117,16 @@ Defaults in `cordis.patch.yml`:
 | `maxDepth` | 2 | Boss 0 → Admin 1 → Worker 2 |
 | `maxChildren` | 16 | Direct children per task |
 | `maxTreeAgents` | 64 | Live Agents one Boss tree may hold at once (unsettled Admins and Workers); the Boss container and settled tasks never count. Editable in Mega settings |
-| `maxConcurrent` | 4 | Worker admission capacity; coordinators waiting on descendants do not consume those slots |
 | `maxAttempts` | 3 | Total attempts per task, including the first |
-| `taskTimeoutMs` | 600000 | Default Worker execution deadline; Admin coordination has no total subtree deadline by default |
+| `taskTimeoutMs` | 7200000 | Worker execution lease (2 h). Reaching it does not stop the execution: the Agent is asked for a stage report, and that report renews the lease for another full period. Admin coordination has no total deadline by default |
+| `renewalGraceMs` | 1800000 | How long a reached lease waits for the stage report before the execution is stopped as `execution_timeout` |
 | `allowNestedAdmins` | false | Reserved deeper-Admin extension; disabled by default |
 
 Change these through the plugin's normal Config editor or an explicit user-owned patch. Changes are global to the Profile. Lowering a limit does not fabricate completion of existing work.
 
 `maxTreeAgents` is also a **Mega settings** field: the saved value overrides the configured default, applies to the next delegation without restarting DSH, and never interrupts running executions. There is no global Agent total; the former `maxAgents` key counted every persisted non-cancelled task and is removed.
+
+Mega has no concurrency cap: every ready task starts immediately, in priority order. The only capacity is DSH's own `subagent.maxActiveSubagents` (default 8 live native children per root Session). A start beyond it waits for a slot — the board shows **等待原生名额** — and never fails the task. The former `maxConcurrent` key is removed.
 
 ## Uninstall
 

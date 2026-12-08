@@ -39,7 +39,7 @@ The Host service owns one scheduler across all trees:
 - `mega_delegate` supplies model-decided task goals, optional plan-local keys, sibling dependencies, completion criteria, deadlines and token reservations. The number of tasks is not fixed.
 - Every child gets a stable task ID and a pre-reserved native child ID. Reserving before publication prevents tool-availability races.
 - The scheduler maintains `pending`, `ready`, `running`, `blocked`, `succeeded`, `failed`, and `cancelled`, with parent/child relations, dependency DAG, retries, execution history, artifacts and event history.
-- Independent ready tasks enter the executor concurrently up to `maxConcurrent`; dependencies must succeed first. A coordinator with unsettled descendants does not occupy a Worker slot, preventing single-slot starvation while preserving native ownership. Admin coordination has no total subtree deadline by default, while Workers retain their configured per-task timeout.
+- Independent ready tasks all enter the executor in one pass, highest priority first; dependencies must succeed first. Mega has no concurrency cap of its own. DSH admits a bounded number of live native children per root Session (`subagent.maxActiveSubagents`, default 8); a start beyond it waits for a slot and is shown as queued, never failed. Admin coordination has no total subtree deadline by default, while Workers hold a renewable execution lease.
 - Depth, direct children, live Agents per tree and attempts are bounded. Tokens are accounted per tree; optional limits are configured independently.
 - A parent Agent is always the exact live calling Agent from `ToolRunContext.agent`; a caller-supplied ID cannot substitute for it.
 
@@ -56,6 +56,10 @@ Per-task token budgets are not model-settable. `mega_delegate` accepts no budget
 ## Per-tree live Agent ceiling
 
 `maxTreeAgents` bounds how many Agents one Boss tree may hold at once. A live Agent is an unsettled Admin or Worker (`pending`, `ready`, `running`, `blocked`); the Boss container and settled tasks never occupy a slot, and another tree's history is irrelevant. The ceiling therefore protects a tree from unbounded fan-out without ever blocking a later objective. It is a Mega settings field: the saved value persists, publishes a new snapshot, and gates the next expansion immediately, while running executions are never interrupted by a lowered limit.
+
+## Execution leases and renewal
+
+`taskTimeoutMs` is a lease, not a kill switch. When a Worker execution reaches it, the scheduler records `execution_deadline_reached` and the Host steers the executing Agent: report stage progress now. A `mega_report` made inside the window renews the lease for another full period (`execution_renewed`), and the stage progress is delivered to the live parent Agent as an internal Mega notice; a parent held in the Admin child barrier wakes for it. Only an unrenewed window ends in `execution_timeout` after `renewalGraceMs`, with the existing bounded retry. A report before the deadline is ordinary progress and extends nothing. An execution still waiting for a native child slot cannot report, so its lease is renewed silently. Every report of one execution is its own durable entry, so a stage report never replays the first one.
 
 ## Task and role model routing
 

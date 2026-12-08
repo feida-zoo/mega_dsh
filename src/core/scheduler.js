@@ -151,6 +151,7 @@ export class Scheduler {
     idGenerator = () => randomUUID(),
     autoStart = false,
     treeBudget,
+    renewalGraceMs,
     onError,
   } = {}) {
     if (typeof executor?.execute !== 'function') {
@@ -166,11 +167,13 @@ export class Scheduler {
     this.#onError = onError;
     const globalBudget = limits.budget ?? {};
     this.#limits = {
-      maxConcurrent: integer(limits.maxConcurrent, 'limits.maxConcurrent', 4, 1),
       maxDepth: integer(limits.maxDepth, 'limits.maxDepth', 2, 0),
       maxChildren: integer(limits.maxChildren ?? limits.maxSubtasks, 'limits.maxChildren', 16, 0),
       maxTreeAgents: integer(limits.maxTreeAgents, 'limits.maxTreeAgents', 64, 1),
       maxAttempts: integer(limits.maxAttempts, 'limits.maxAttempts', 8, 1),
+      // A reached deadline opens a renewal window instead of stopping the
+      // execution; only an unrenewed window ends in execution_timeout.
+      renewalGraceMs: integer(renewalGraceMs ?? limits.renewalGraceMs, 'limits.renewalGraceMs', 1_800_000, 1),
       budget: {
         limit: globalBudget.limit ?? null,
         unit: globalBudget.unit ?? 'units',
@@ -793,6 +796,7 @@ export class Scheduler {
 
   #releaseActive(task, active, outcome, usage = 0, error = null) {
     this.#timers.clearTimeout(active.timer);
+    this.#timers.clearTimeout(active.graceTimer);
     this.#active.delete(task.id);
     task.budget.reserved = Math.max(0, task.budget.reserved - active.reserve);
     task.budget.used += usage;
@@ -903,22 +907,10 @@ export class Scheduler {
       reserve,
       controller,
       timer: null,
+      graceTimer: null,
+      deadlineReachedAt: null,
     };
-    if (task.timeoutMs !== null) {
-      active.timer = this.#timers.setTimeout(() => {
-        this.#background(async () => {
-          const current = this.#active.get(task.id);
-          if (!current || current.executionId !== executionId) return;
-          const fresh = await this.#requireTask(task.id);
-          await this.#failLoaded(fresh, current, {
-            code: 'execution_timeout',
-            message: `Execution timed out after ${task.timeoutMs}ms`,
-            retryable: true,
-            details: { timeoutMs: task.timeoutMs },
-          });
-        });
-      }, task.timeoutMs);
-    }
+    if (task.timeoutMs !== null) active.timer = this.#armDeadline(task.id, executionId, task.timeoutMs);
     this.#active.set(task.id, active);
     let promise;
     try {
@@ -938,28 +930,69 @@ export class Scheduler {
     return { started: true, changed: true };
   }
 
-  #occupiedSlots(tasks) {
-    const byId = new Map(tasks.map((task) => [task.id, task]));
-    let occupied = 0;
-    for (const taskId of this.#active.keys()) {
-      const task = byId.get(taskId);
-      if (!task) continue;
-      const descendants = this.#descendants(task.id, byId).filter((item) => item.id !== task.id);
-      // A coordinator waiting on live descendants must not starve those same
-      // descendants. Its native ownership remains active; only the scheduling
-      // capacity accounting changes.
-      if (descendants.some((item) => !TERMINAL.has(item.status))) continue;
-      occupied += 1;
-    }
-    return occupied;
+  /**
+   * A reached deadline never stops an execution by itself: it opens a renewal
+   * window and lets the executor ask for a progress report. Only an unrenewed
+   * window ends in execution_timeout.
+   */
+  #armDeadline(taskId, executionId, ms) {
+    return this.#timers.setTimeout(() => {
+      this.#background(async () => {
+        const current = this.#active.get(taskId);
+        if (!current || current.executionId !== executionId) return;
+        const task = await this.#requireTask(taskId);
+        current.deadlineReachedAt = this.#now();
+        current.graceTimer = this.#timers.setTimeout(() => {
+          this.#background(async () => {
+            const latest = this.#active.get(taskId);
+            if (!latest || latest.executionId !== executionId) return;
+            const fresh = await this.#requireTask(taskId);
+            await this.#failLoaded(fresh, latest, {
+              code: 'execution_timeout',
+              message: `Execution reached its ${fresh.timeoutMs}ms deadline and was not renewed within ${this.#limits.renewalGraceMs}ms`,
+              retryable: true,
+              details: { timeoutMs: fresh.timeoutMs, graceMs: this.#limits.renewalGraceMs },
+            });
+          });
+        }, this.#limits.renewalGraceMs);
+        await this.#commit(task, task.revision, 'execution_deadline_reached', {
+          executionId, timeoutMs: task.timeoutMs, graceMs: this.#limits.renewalGraceMs,
+        });
+        // The Host answers by steering the executing Agent. This callback already
+        // runs inside the serial queue, so the hook must not await a scheduler call.
+        Promise.resolve(this.#executor.onDeadline?.({
+          task: copy(task), executionId, attempt: current.attempt, signal: current.controller.signal,
+        })).catch((error) => this.#onError?.(error));
+      });
+    }, ms);
+  }
+
+  /**
+   * Renew the lease of one live execution whose deadline has been reached.
+   * A report before the deadline is ordinary progress and extends nothing.
+   */
+  extendExecution(taskId, executionId, extraMs = undefined) {
+    return this.#enqueue(async () => {
+      const active = this.#active.get(taskId);
+      if (!active || active.executionId !== executionId) return { renewed: false, reason: 'not_running' };
+      const task = await this.#requireTask(taskId);
+      if (task.timeoutMs === null) return { renewed: false, reason: 'no_deadline' };
+      if (active.deadlineReachedAt === null) return { renewed: false, reason: 'before_deadline' };
+      const ms = integer(extraMs, 'extraMs', task.timeoutMs, 1);
+      this.#timers.clearTimeout(active.graceTimer);
+      this.#timers.clearTimeout(active.timer);
+      active.graceTimer = null;
+      active.deadlineReachedAt = null;
+      active.timer = this.#armDeadline(taskId, executionId, ms);
+      await this.#commit(task, task.revision, 'execution_renewed', { executionId, timeoutMs: ms });
+      return { renewed: true, timeoutMs: ms, deadlineAt: this.#now() + ms };
+    });
   }
 
   async #pump() {
     let tasks = await this.#repository.listTasks();
     for (let pass = 0; pass <= tasks.length; pass += 1) {
       const refreshed = await this.#refresh(tasks);
-      const capacity = this.#limits.maxConcurrent - this.#occupiedSlots(tasks);
-      if (capacity <= 0) break;
       const ready = tasks
         .filter((task) => task.status === 'ready' && !task.container && !this.#active.has(task.id))
         .sort((a, b) => b.priority - a.priority || a.createdAt - b.createdAt || a.id.localeCompare(b.id));
@@ -970,18 +1003,15 @@ export class Scheduler {
         }
         break;
       }
+      // Every ready task starts in one pass: Mega has no concurrency cap of its
+      // own. The executor waits for native capacity instead of failing a task.
       let progressed = false;
-      for (const task of ready.slice(0, capacity)) {
+      for (const task of ready) {
         const result = await this.#startTask(task, tasks);
         progressed ||= result.changed;
-        if (this.#occupiedSlots(tasks) >= this.#limits.maxConcurrent) break;
       }
       if (!progressed) break;
       tasks = await this.#repository.listTasks();
-      // Capacity is defined by Worker admission slots, not by raw active
-      // executions: a coordinating parent must not end the pass while a ready
-      // child still has an admission slot.
-      if (this.#occupiedSlots(tasks) >= this.#limits.maxConcurrent) break;
     }
     this.#scheduleWake(tasks);
     this.#notifyActivity();

@@ -9,9 +9,9 @@ export const Config = z.object({
   maxDepth: z.number().default(2),
   maxChildren: z.number().default(16),
   maxTreeAgents: z.number().default(64),
-  maxConcurrent: z.number().default(4),
   maxAttempts: z.number().default(3),
-  taskTimeoutMs: z.number().default(600000),
+  taskTimeoutMs: z.number().default(7200000),
+  renewalGraceMs: z.number().default(1800000),
   allowNestedAdmins: z.boolean().default(false),
 })
 

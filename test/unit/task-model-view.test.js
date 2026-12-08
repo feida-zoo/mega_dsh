@@ -6,6 +6,7 @@ import { SessionModelObserver } from '../../src/host/session-models.js'
 function fixture(roleModel = null, sessions = {}) {
   const service = Object.create(MegaService.prototype)
   service.executionById = new Map()
+  service.executor = { isQueued: () => false }
   service.roleModels = { boss: null, admin: roleModel, worker: null }
   service.sessionModels = new SessionModelObserver({ sessions: { get: id => sessions[id] }, query: () => undefined })
   return service
@@ -82,6 +83,7 @@ test('the board view adds the route the executing Session actually used', () => 
 test('a task without an executing Session has no actual route and reads no Session', () => {
   const service = Object.create(MegaService.prototype)
   service.executionById = new Map()
+  service.executor = { isQueued: () => false }
   service.roleModels = { boss: null, admin: null, worker: null }
   service.sessionModels = new SessionModelObserver({
     sessions: { get: id => id === 'boss-root' ? nativeSession(null) : undefined },

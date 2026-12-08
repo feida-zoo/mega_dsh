@@ -54,7 +54,7 @@ function sessionQueryDouble(ctx) {
 
 /** Real DSH Host/AgentLoop/Session/Subagent runtime with a scripted model adapter. */
 export async function createMegaRuntime(t, adapter, config = {}) {
-  const { preset = 'standard', executionMode = 'mega', sessionId = 'boss-root', rootPath, resumeBoss = false, sessionQueryDouble: coldReads = false, ...limits } = config
+  const { preset = 'standard', executionMode = 'mega', sessionId = 'boss-root', rootPath, resumeBoss = false, sessionQueryDouble: coldReads = false, maxActiveSubagents = 16, ...limits } = config
   const root = rootPath ?? await mkdtemp(path.join(tmpdir(), 'mega-dsh-integration-'))
   const ctx = new Context()
   ctx.on('agent/error', ({ agent, error }) => t.diagnostic(`Native agent error ${agent.id}: ${String(error?.message ?? error)}`))
@@ -62,7 +62,7 @@ export async function createMegaRuntime(t, adapter, config = {}) {
   await mountAgentLoopTestDependencies(ctx, { workingDirectory: true })
   await ctx.plugin(JsonlPersistence, { root: path.join(root, 'sessions'), compression: 'none' })
   await mountAgentLoopTestHarness(ctx)
-  await ctx.plugin(SubagentRuntime, { maxDepth: limits.maxDepth ?? 2, maxActiveSubagents: 16 })
+  await ctx.plugin(SubagentRuntime, { maxDepth: limits.maxDepth ?? 2, maxActiveSubagents })
   await ctx.plugin(SubagentSpawn, { providerName: 'spawn' })
   await ctx.plugin(Storage)
   await ctx.plugin(JsonStorage, { root: path.join(root, 'storage') })
@@ -79,8 +79,8 @@ export async function createMegaRuntime(t, adapter, config = {}) {
   await ctx.plugin(TypertGatewayService, {})
   ctx.effect(() => ctx.typert.register(TYPERT))
   await ctx.plugin({ apply: mountMegaHost, inject: megaHostInject, Config: MegaHostConfig }, {
-    maxDepth: 2, maxChildren: 16, maxTreeAgents: 64, maxConcurrent: 4,
-    maxAttempts: 3, taskTimeoutMs: 10000,
+    maxDepth: 2, maxChildren: 16, maxTreeAgents: 64,
+    maxAttempts: 3, taskTimeoutMs: 10000, renewalGraceMs: 1000,
     allowNestedAdmins: false, ...limits,
   })
   const service = ctx.get('megaBoard')

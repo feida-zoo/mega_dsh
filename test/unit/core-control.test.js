@@ -45,6 +45,7 @@ function setup(options = {}) {
     clock: options.clock,
     timers: options.timers,
     limits: options.limits,
+    renewalGraceMs: options.renewalGraceMs,
   });
   return { repository, executor, scheduler };
 }
@@ -120,17 +121,23 @@ test('retry backoff is finite, observable, and driven by injected timers', async
   assert.equal(executor.starts.length, 3);
 });
 
-test('execution deadlines abort the old execution and retry without real sleeps', async () => {
+test('an unrenewed deadline stops the execution after its grace window and retries without real sleeps', async () => {
   const timers = new FakeTimers();
-  const { scheduler, executor } = setup({ clock: timers.clock, timers });
+  const { scheduler, executor } = setup({ clock: timers.clock, timers, renewalGraceMs: 7 });
   await scheduler.createTask(spec('root', {
     timeoutMs: 5,
     retry: { maxAttempts: 2, backoffMs: 10 },
   }));
   await scheduler.start();
 
-  const timedOut1 = nextEvent(scheduler, 'execution_failed', (event) => event.data.error.code === 'execution_timeout');
+  // The deadline alone never stops the execution: it only opens the window.
+  const reached1 = nextEvent(scheduler, 'execution_deadline_reached');
   await timers.advance(5);
+  await reached1;
+  assert.equal((await scheduler.getTask('root')).status, 'running');
+
+  const timedOut1 = nextEvent(scheduler, 'execution_failed', (event) => event.data.error.code === 'execution_timeout');
+  await timers.advance(7);
   await timedOut1;
   await scheduler.pump();
   assert.equal(executor.get('root', 1).state, 'cancelled');
@@ -139,8 +146,12 @@ test('execution deadlines abort the old execution and retry without real sleeps'
   const started2 = executor.waitForStart('root', 2);
   await timers.advance(10);
   await started2;
-  const timedOut2 = nextEvent(scheduler, 'execution_failed', (event) => event.data.to === 'failed');
+  // Each attempt opens its own window; the second one is never renewed either.
+  const reached2 = nextEvent(scheduler, 'execution_deadline_reached');
   await timers.advance(5);
+  await reached2;
+  const timedOut2 = nextEvent(scheduler, 'execution_failed', (event) => event.data.to === 'failed');
+  await timers.advance(7);
   await timedOut2;
   await scheduler.whenIdle();
 
@@ -206,7 +217,7 @@ test('pause aborts active work without fake running state and resume starts a fr
 });
 
 test('recursive cancellation aborts the whole subtree and blocks external dependents', async () => {
-  const { scheduler, executor } = setup({ limits: { maxConcurrent: 10 } });
+  const { scheduler, executor } = setup();
   await scheduler.createTask(spec('root', { role: 'admin', depth: 0 }));
   await scheduler.addSubtasks('root', [spec('child', { role: 'admin' })]);
   await scheduler.addSubtasks('child', [spec('grandchild')]);
@@ -256,7 +267,7 @@ test('depth, direct-child, per-tree live-Agent, and retry limits are enforced at
 
 test('global reservations prevent parallel budget overrun', async () => {
   const { scheduler, executor } = setup({
-    limits: { maxConcurrent: 2, budget: { limit: 5, unit: 'tokens' } },
+    limits: { budget: { limit: 5, unit: 'tokens' } },
   });
   await scheduler.createTask(spec('first', { priority: 2, budget: { reserve: 3 } }));
   await scheduler.createTask(spec('second', { priority: 1, budget: { reserve: 3 } }));

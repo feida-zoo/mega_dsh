@@ -20,6 +20,7 @@ test('orphan and cycle diagnostics never cross Session or objective boundaries',
   const tasks = [rootA, rootB, orphanA, cycleA1, cycleA2]
   const service = Object.create(MegaService.prototype)
   service.executionById = new Map()
+  service.executor = { isQueued: () => false }
   service.roleModels = { boss: null, admin: null, worker: null }
   service.repository = { snapshot: () => ({ tasks }) }
   service.treeBudgetRecord = () => null

@@ -6,9 +6,9 @@
         maxDepth: 2
         maxChildren: 16
         maxTreeAgents: 64
-        maxConcurrent: 4
         maxAttempts: 3
-        taskTimeoutMs: 600000
+        taskTimeoutMs: 7200000
+        renewalGraceMs: 1800000
         allowNestedAdmins: false
     - id: mega-agent
       name: '/Volumes/data/workspace/code/mega_dsh/src/host/agent.js'

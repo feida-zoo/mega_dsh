@@ -1,6 +1,11 @@
 import { randomUUID } from 'node:crypto'
+import { megaSupervisionSource } from './notice.js'
 
 const text = value => [{ type: 'text', text: value }]
+/** DSH rejects a start while the root tree already holds its live native children. */
+const NATIVE_CAPACITY_CODE = 'ACTIVATION_LIMIT_REACHED'
+const CAPACITY_RETRY_MS = 2000
+const minutes = ms => Math.max(1, Math.round(ms / 60000))
 
 function failure(code, message, retryable = true, details = undefined) {
   const error = new Error(message)
@@ -26,6 +31,59 @@ export class SubagentExecutor {
     // (including Admin descendant disposal) has finished. Settlement waits on it
     // instead of guessing that one event-loop turn is enough.
     this.settlements = new Map()
+    // Executions waiting for a native child slot, and the waiters a settled
+    // activation wakes. DSH owns the capacity; Mega only waits for it.
+    this.queued = new Set()
+    this.capacityWaiters = new Set()
+  }
+
+  isQueued(executionId) {
+    return executionId !== null && executionId !== undefined && this.queued.has(executionId)
+  }
+
+  #releaseCapacity() {
+    for (const wake of [...this.capacityWaiters]) wake()
+  }
+
+  /** Resolve when a native child may have been released, or after a short retry delay. */
+  waitForNativeCapacity(signal) {
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => { cleanup(); resolve() }, CAPACITY_RETRY_MS)
+      timer.unref?.()
+      const cleanup = () => {
+        clearTimeout(timer)
+        this.capacityWaiters.delete(wake)
+        signal.removeEventListener('abort', abort)
+      }
+      const wake = () => { cleanup(); resolve() }
+      const abort = () => { cleanup(); reject(signal.reason ?? new Error('Native admission cancelled')) }
+      this.capacityWaiters.add(wake)
+      signal.addEventListener('abort', abort, { once: true })
+      if (signal.aborted) abort()
+    })
+  }
+
+  /**
+   * A reached execution deadline is a renewal point, not a stop. The executing
+   * Agent is asked for a stage report; an execution that has no native child
+   * yet cannot report, so its lease is renewed silently.
+   */
+  onDeadline({ task, executionId }) {
+    const record = this.activations.get(executionId)
+    const agent = record?.activation ? this.ctx.agents.get(record.childId) : null
+    if (!agent) {
+      void this.host.scheduler.extendExecution(task.id, executionId)
+        .catch(error => this.host.logError('deadline_renew', error))
+      return
+    }
+    agent.steer({
+      id: `mega-${randomUUID()}`, role: 'user', source: megaSupervisionSource(),
+      content: text([
+        `Mega execution deadline reached: this execution has used its ${minutes(task.timeoutMs)}-minute lease. It is not stopped yet.`,
+        'Call mega_report now with a self-contained stage progress report: what is done, what remains, concrete evidence, and unresolved issues. That report renews the lease for another full period.',
+        `Without a report within ${minutes(this.host.config.renewalGraceMs)} minutes the execution is stopped and recorded as execution_timeout.`,
+      ].join(' ')),
+    })
   }
 
   observeSessionEvent(session, event) {
@@ -97,22 +155,41 @@ export class SubagentExecutor {
     }
     signal.addEventListener('abort', onAbort, { once: true })
     if (signal.aborted) onAbort()
+    // One promise per execution covers the whole admission, including waits for
+    // native capacity, so disposal and settlement never see a half-started child.
+    const admission = Promise.withResolvers()
+    admission.promise.catch(() => {})
+    this.pendingStarts.set(executionId, { ...pending, promise: admission.promise, controller })
     try {
-      const starting = this.ctx.subagents.startActivation({
-        provider: 'spawn', childId,
-        label: `${task.role}:${task.objective.slice(0, 80)}`,
-        delivery: 'parent',
-        signal: controller.signal,
-        parent,
-        prompt: text(prompt),
-        // Fresh spawn inherits the parent's exact Mega preset revision without
-        // copying its conversation. Role/depth policy is enforced by Mega tools.
-        maxDepth: this.host.config.maxDepth,
-        outputSchema: nativeResultSchema,
-        ...agentOptions ? { agentOptions } : {},
-      })
-      this.pendingStarts.set(executionId, { ...pending, promise: starting, controller })
-      activation = await starting
+      for (;;) {
+        try {
+          activation = await this.ctx.subagents.startActivation({
+            provider: 'spawn', childId,
+            label: `${task.role}:${task.objective.slice(0, 80)}`,
+            delivery: 'parent',
+            signal: controller.signal,
+            parent,
+            prompt: text(prompt),
+            // Fresh spawn inherits the parent's exact Mega preset revision without
+            // copying its conversation. Role/depth policy is enforced by Mega tools.
+            maxDepth: this.host.config.maxDepth,
+            outputSchema: nativeResultSchema,
+            ...agentOptions ? { agentOptions } : {},
+          })
+          break
+        } catch (error) {
+          // DSH admits a bounded number of live native children per root tree.
+          // A rejected start is not a task failure: wait for a slot and retry.
+          if (error?.code !== NATIVE_CAPACITY_CODE || controller.signal.aborted) throw error
+          this.queued.add(executionId)
+          try {
+            await this.waitForNativeCapacity(controller.signal)
+          } finally {
+            this.queued.delete(executionId)
+          }
+        }
+      }
+      admission.resolve(activation)
       // An abort while the publication promise was pending cannot reach the
       // abort listener (it never saw an Activation), so dispose the published
       // Activation here instead of leaking a live native child.
@@ -121,9 +198,11 @@ export class SubagentExecutor {
         throw this.abortFailure(signal.reason, executionId)
       }
     } catch (error) {
+      admission.reject(error)
       this.pendingStarts.delete(executionId)
       signal.removeEventListener('abort', onAbort)
       this.host.unbindExecution(executionId)
+      this.#releaseCapacity()
       throw error
     }
     this.tokenUsage.set(childId, 0)
@@ -131,6 +210,7 @@ export class SubagentExecutor {
     this.activations.set(executionId, record)
     this.host.bindExecution(record)
     this.pendingStarts.delete(executionId)
+    this.#releaseCapacity()
     if (signal.aborted) {
       // The abort listener only disposes an Activation it has already observed;
       // close the accept→assign window before waiting on the native result.
@@ -196,6 +276,7 @@ export class SubagentExecutor {
       }
       this.activations.delete(executionId)
       this.host.unbindExecution(executionId)
+      this.#releaseCapacity()
     }
   }
 
@@ -224,6 +305,7 @@ export class SubagentExecutor {
     for (const result of disposed) {
       if (result.status === 'rejected') this.host.logError('subagent_dispose', result.reason)
     }
+    this.#releaseCapacity()
   }
 
   async whenSettled(executionIds = undefined) {
