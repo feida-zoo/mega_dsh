@@ -42,7 +42,7 @@ node --test --test-name-pattern="real DSH spawn" test/integration/organization.t
 node scripts/e2e/run-real-e2e.js [simple|review|all]
 
 # 读本机持久化数据（诊断用）
-node scripts/inspect-mega-tree.js <bossSessionId>
+node scripts/inspect-mega-tree.js <bossSessionId> [rootTaskId]
 node scripts/inspect-session.js <sessionId> [...]
 ```
 
@@ -69,7 +69,7 @@ node scripts/inspect-session.js <sessionId> [...]
 - **预算**：每棵 Boss 树独立，默认不限，由用户在 Mega 设置里修改；**只做准入门槛**。已完成的有效结果不会被事后改判，超支记 `budget.overrun` 并标记；超限的树不再准入新执行。Host 侧另有固定的执行预留，数值看 `src/host/service.js`。
 - **懒创建**：只有真实的委派或结算才创建 Boss 任务树；普通回答不建树、不发内部纠偏。
 - **结算**：`mega_finalize` 返回精简结果（taskId/status/summary/error）；同一 Turn 已有可见回答时使用 `concludeTurn()`。
-- **一棵 Session 一棵树**：树结束后再委派返回结构化的 `session_objective_finished`，历史树不改写。
+- **顺序目标、一目标一棵树**：活跃树的后续追问仍属于当前目标；旧树终态后，新的真实用户消息创建独立 Boss 根。旧树结果不改写，委派/结算/依赖/预算按根 ID 隔离。
 - **调用者身份**：以精确的 `ToolRunContext.agent` 为准。
 - **调度上限与超时**：层级、直接子任务数、全局 Agent 数、并发、尝试次数、超时的默认值都在 `cordis.patch.yml`。要点：等待后代的协调者不占用 Worker 准入名额；Admin 协调没有总时限，Worker 有执行期限。
 
@@ -85,7 +85,7 @@ node scripts/inspect-session.js <sessionId> [...]
 
 其它约定：
 
-- Session 视图**不显示 Boss 列表**（只有一棵树）；全局看板保留。
+- Session 视图在单目标时不显示冗余 Boss 列表；多目标时提供历史树选择器，默认显示最新活动目标。全局看板保留。
 - Mega 标识是输入框工具行里的胶囊，注册在 `conversation.input.left`（权限控件右侧）；Session 视图注册在 `conversation.view`（id `mega`）；全局入口是 `main` + `sidebar.panellist`。
 - 长文本（进度、报告摘要、结果数据）默认截断为摘要或折叠，全文在详情里。
 - 进度文字用中性色；黄色只用于真正的警告（阻塞、预算、循环引用、父任务缺失）。

@@ -4,19 +4,39 @@ import * as JsonlPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
 import { storageKey } from '../src/host/repository.js'
 
 const sessionId = process.argv[2]
-if (!sessionId) throw new Error('Usage: node scripts/inspect-mega-tree.js <bossSessionId>')
+const requestedRootId = process.argv[3]
+if (!sessionId) throw new Error('Usage: node scripts/inspect-mega-tree.js <bossSessionId> [rootTaskId]')
 const storeRoot = process.env.DSH_STORAGE_ROOT ?? '/Users/zoo/.dsh/storages/mega_dsh'
 const sessionRoot = process.env.DSH_SESSION_ROOT ?? '/Users/zoo/.dsh/sessions'
 const record = async (table, id) => JSON.parse(await readFile(`${storeRoot}/${table}/${storageKey(id)}.json`, 'utf8')).record
-const root = await record('tasks', `boss:${sessionId}`)
 const mode = await record('mode_bindings', sessionId)
-const tasks = []
+const sessionTasks = []
 for (const file of await readdir(`${storeRoot}/tasks`)) {
   if (!file.endsWith('.json')) continue
   const task = JSON.parse(await readFile(`${storeRoot}/tasks/${file}`, 'utf8')).record
-  if (task.sessionId === sessionId) tasks.push(task)
+  if (task.sessionId === sessionId) sessionTasks.push(task)
 }
-tasks.sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id))
+const roots = sessionTasks.filter(task => task.parentId === null && task.role === 'boss')
+  .sort((a, b) => b.createdAt - a.createdAt || b.id.localeCompare(a.id))
+const root = requestedRootId
+  ? roots.find(task => task.id === requestedRootId)
+  : roots[0]
+if (!root) throw new Error(`No Boss root found for ${sessionId}${requestedRootId ? ` and ${requestedRootId}` : ''}`)
+const byId = new Map(sessionTasks.map(task => [task.id, task]))
+function belongsToRoot(task) {
+  const visited = new Set()
+  let current = task
+  while (current) {
+    if (visited.has(current.id)) return false
+    visited.add(current.id)
+    if (current.id === root.id) return true
+    if (current.parentId === null) return false
+    current = byId.get(current.parentId)
+  }
+  return false
+}
+const tasks = sessionTasks.filter(belongsToRoot)
+  .sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id))
 
 const ctx = new Context()
 await JsonlPersistence.apply(ctx, { root: sessionRoot, compression: process.env.DSH_SESSION_COMPRESSION })
@@ -54,6 +74,8 @@ try {
   console.log(JSON.stringify({
     inspectedAt: new Date().toISOString(),
     sessionId,
+    selectedRootId: root.id,
+    availableRoots: roots.map(item => ({ id: item.id, status: item.status, createdAt: item.createdAt, objective: clip(item.objective, 160) })),
     mode,
     root: {
       id: root.id, status: root.status, paused: root.paused, revision: root.revision,

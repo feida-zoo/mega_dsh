@@ -106,6 +106,12 @@ test('a Session board drops the redundant Boss list while the global board keeps
   const globalMeta = text(byClass(treeCard(globalView), 'mega-tree-meta')[0])
   assert.doesNotMatch(sessionMeta, /session-a/, 'the Session view does not repeat its own Session ID')
   assert.match(globalMeta, /bossSession\s+session-a/)
+
+  const second = makeTree([makeTask('second-root', { role: 'boss', status: 'succeeded' })], {
+    id: 'second', rootTaskId: 'second-root', title: 'Second objective', status: 'succeeded', createdAt: 2,
+  })
+  const multiView = renderBoard({ trees: [tree, second], sessionId: 'session-a' })
+  assert.equal(bossList(multiView).length, 1, 'multiple objectives retain a Session history selector')
 })
 
 test('tree actions follow the real state, so a finished tree shows no dead buttons', () => {

@@ -46,6 +46,34 @@ function delegationResult(parentTaskId, tasks) {
   }
 }
 
+function rootOfTask(tasks, task) {
+  const byId = new Map(tasks.map(item => [item.id, item]))
+  const visited = new Set()
+  let current = task
+  while (current) {
+    if (visited.has(current.id)) return null
+    visited.add(current.id)
+    if (current.parentId === null) return current
+    current = byId.get(current.parentId)
+  }
+  return null
+}
+
+function treeMembers(tasks, root) {
+  const scoped = tasks.filter(task => task.sessionId === root.sessionId)
+  const members = scoped.filter(task => rootOfTask(scoped, task)?.id === root.id)
+  if (latestRoot(scoped)?.id !== root.id) return members
+  // Keep malformed legacy orphans/cycles diagnosable on the latest tree of the
+  // same Session only, never on another Session's root.
+  const assigned = new Set(members.map(task => task.id))
+  return [...members, ...scoped.filter(task => !assigned.has(task.id) && rootOfTask(scoped, task) === null)]
+}
+
+function latestRoot(tasks) {
+  return tasks.filter(task => task.parentId === null && task.role === 'boss')
+    .sort((a, b) => b.createdAt - a.createdAt || b.id.localeCompare(a.id))[0] ?? null
+}
+
 /** A child that already settled durably, so the Admin can safely be released. */
 const childSettled = task => terminal.has(task.status) || dependencyBlocked(task)
 
@@ -155,7 +183,9 @@ export class MegaService extends TypertRemoteService {
     this.hostCtx.on('agent/disposed', ({ agent }) => {
       this.promptDisposers.delete(agent.id)
       this.toolRestrictions.delete(agent.id)
-      this.turnNudges.delete(agent.id)
+      for (const key of this.turnNudges.keys()) {
+        if (key === agent.id || key.startsWith(`boss:${agent.id}`)) this.turnNudges.delete(key)
+      }
       this.modelSelectedSessions.delete(agent.id)
     })
     this.hostCtx.effect(() => () => this.close())
@@ -273,8 +303,8 @@ export class MegaService extends TypertRemoteService {
     await this.lockMode(session)
   }
 
-  async ensureBoss(agent, objective) {
-    const rootId = `boss:${agent.id}`
+  async ensureBoss(agent, objective, binding = {}) {
+    const rootId = binding.rootId ?? `boss:${agent.id}`
     const existing = await this.scheduler.getTask(rootId).catch(() => null)
     if (existing) return existing
     const root = await this.scheduler.adoptRootBoss({
@@ -285,31 +315,64 @@ export class MegaService extends TypertRemoteService {
       completionCriteria: ['The Boss has verified the requested outcome and preserved all evidence and artifacts'],
       timeoutMs: null,
       budget: { limit: null, reserve: 0 },
-      metadata: { title: objective.slice(0, 160), boundBy: 'executionMode:mega' },
-    }, { commandId: `activate:${agent.id}` })
-    await this.domain.table('trees').put(storageKey(agent.id), {
+      metadata: {
+        title: objective.slice(0, 160), boundBy: 'executionMode:mega',
+        ...Number.isSafeInteger(binding.userMessageSeq) ? { userMessageSeq: binding.userMessageSeq } : {},
+      },
+    }, { commandId: `activate:${rootId}` })
+    await this.domain.table('trees').put(storageKey(root.id), {
       bossSessionId: agent.id, rootTaskId: root.id, mode: 'mega', createdAt: root.createdAt,
     })
     this.stateChanged()
     return root
   }
 
-  async ensureBossForAgent(agent) {
+  async bossObjectivePlan(agent) {
     const existing = await this.rootForAgent(agent)
-    if (existing) return existing
+    // A running objective still owns follow-up questions and corrections. Only
+    // a genuinely new user objective after a terminal tree starts a new root.
+    if (existing && !terminal.has(existing.status)) return { root: existing, rootId: existing.id }
     const objective = [...agent.session.snapshotEvents()].reverse()
       .find(event => event.type === 'user/message' && event.data.source.kind === 'user')
     const text = objective ? textContent(objective.data.content).trim() : ''
-    if (!text) throw new Error('Mega requires an actual user objective before creating its Boss task')
-    return this.ensureBoss(agent, text)
+    if (!objective || !text) {
+      if (existing) return { root: existing, rootId: existing.id }
+      return { root: null, rootId: `boss:${agent.id}`, objective: null, userMessageSeq: null }
+    }
+    if (existing) {
+      const boundSeq = existing.metadata?.userMessageSeq
+      if (Number.isSafeInteger(boundSeq)) {
+        if (objective.seq <= boundSeq) return { root: existing, rootId: existing.id }
+      } else if (!Number.isFinite(objective.time) || objective.time <= existing.createdAt) {
+        // Legacy roots predate userMessageSeq. Their creation time still
+        // distinguishes the original objective from a later user request.
+        return { root: existing, rootId: existing.id }
+      }
+    }
+    return {
+      root: null,
+      rootId: existing ? `boss:${agent.id}:${objective.seq}` : `boss:${agent.id}`,
+      objective: text,
+      userMessageSeq: objective.seq,
+    }
+  }
+
+  async ensureBossForAgent(agent) {
+    const plan = await this.bossObjectivePlan(agent)
+    return plan.root ?? this.ensureBoss(agent, plan.objective, plan)
   }
 
   async rootForAgent(agent) {
     if (agent.session.header.origin !== 'subagent') {
-      return this.scheduler.getTask(`boss:${agent.id}`).catch(() => null)
+      return latestRoot(await this.scheduler.listTasks({ sessionId: agent.id }))
     }
     const task = await this.taskForAgent(agent)
-    return task ? this.scheduler.getTask(`boss:${task.sessionId}`).catch(() => null) : null
+    if (!task) return null
+    return rootOfTask(await this.scheduler.listTasks({ sessionId: task.sessionId }), task)
+  }
+
+  async tasksForRoot(root) {
+    return treeMembers(await this.scheduler.listTasks({ sessionId: root.sessionId }), root)
   }
 
   async taskForAgent(agent) {
@@ -336,12 +399,13 @@ export class MegaService extends TypertRemoteService {
   async delegate(agent, args, signal) {
     signal.throwIfAborted()
     if (!await this.canDelegate(agent, signal)) throw new Error('Delegation is denied at this role/depth')
-    // Resolve the deterministic command before live catalog validation. A
-    // completed replay must survive a later provider/catalog outage or removal.
-    const existingParent = agent.session.header.origin === 'subagent'
-      ? await this.taskForAgent(agent)
-      : await this.rootForAgent(agent)
-    const parentId = existingParent?.id ?? `boss:${agent.id}`
+    // Resolve the deterministic command against the planned root before live
+    // catalog validation. A later objective must never reuse the old root's
+    // command namespace, and a completed replay must survive catalog changes.
+    const isChild = agent.session.header.origin === 'subagent'
+    const bossPlan = isChild ? null : await this.bossObjectivePlan(agent)
+    const existingParent = isChild ? await this.taskForAgent(agent) : bossPlan.root
+    const parentId = isChild ? existingParent?.id ?? `missing:${agent.id}` : bossPlan.rootId
     const commandId = `delegate:${parentId}:${args.idempotencyKey}`
     const previousCommand = await this.repository.getCommand(commandId)
     if (previousCommand?.status !== 'pending' && Array.isArray(previousCommand?.response)) {
@@ -355,21 +419,20 @@ export class MegaService extends TypertRemoteService {
         if (selection) await this.assertRoleModelAvailable(selection)
       }
     }
-    const root = await this.ensureBossForAgent(agent)
-    const parent = agent.session.header.origin === 'subagent'
-      ? await this.taskForAgent(agent)
-      : root
+    const root = bossPlan
+      ? bossPlan.root ?? await this.ensureBoss(agent, bossPlan.objective, bossPlan)
+      : await this.ensureBossForAgent(agent)
+    const parent = isChild ? await this.taskForAgent(agent) : root
     if (!parent) throw new Error('The calling Agent has no current task assignment')
-    // A Mega Session owns one Boss tree. Once that tree is terminal it cannot be
-    // expanded again; answer via the model instead of failing with an opaque
-    // parent_terminal error bubble.
+    // A terminal parent here belongs to the same historical objective (a new
+    // user objective would already have planned a fresh root above).
     if (parent.role === 'boss' && terminal.has(parent.status)) {
       return {
         ok: false,
         parentTaskId: parent.id,
         error: {
           code: 'session_objective_finished', retryable: false,
-          message: 'This Mega Session already finished its Boss tree, so it cannot create new Admins or Workers. Answer the user directly or ask them to start a new Session for a new objective.',
+          message: 'This historical Mega objective is already finished and cannot be expanded. A later user objective automatically receives a fresh Boss tree.',
         },
       }
     }
@@ -440,7 +503,7 @@ export class MegaService extends TypertRemoteService {
   async status(agent) {
     const root = await this.rootForAgent(agent)
     if (!root) return { bound: false, tasks: [] }
-    const all = await this.scheduler.listTasks({ sessionId: root.sessionId })
+    const all = await this.tasksForRoot(root)
     let tasks = all
     if (agent.session.header.origin === 'subagent') {
       const current = await this.taskForAgent(agent)
@@ -466,7 +529,7 @@ export class MegaService extends TypertRemoteService {
     if (this.modeBinding(agent.id)?.executionMode !== 'mega') throw new Error('The current Session is not Mega')
     if (args.verified !== true) throw new Error('Finalization requires verified=true after checking all completion criteria')
     const root = await this.ensureBossForAgent(agent)
-    const tasks = await this.scheduler.listTasks({ sessionId: root.sessionId })
+    const tasks = await this.tasksForRoot(root)
     const descendants = tasks.filter(task => task.id !== root.id)
     const artifacts = [...(args.artifacts ?? [])]
     for (const task of descendants) for (const artifact of task.artifacts) {
@@ -508,28 +571,56 @@ export class MegaService extends TypertRemoteService {
     const root = await this.rootForAgent(agent)
     const target = await this.scheduler.getTask(args.taskId)
     if (!root || target.sessionId !== root.sessionId) throw new Error('Cannot control a task from another Mega tree')
+    if (!(await this.tasksForRoot(root)).some(task => task.id === target.id)) {
+      throw new Error('Cannot control a task from another objective tree')
+    }
     if (agent.session.header.origin === 'subagent') {
       const parent = await this.taskForAgent(agent)
       if (target.parentId !== parent?.id) throw new Error('Admin can retry only a direct child task')
     }
     const task = await this.scheduler.retry(target.id, {
-      commandId: `retry:${agent.id}:${args.idempotencyKey}`,
+      commandId: `retry:${root.id}:${agent.id}:${args.idempotencyKey}`,
       reason: args.reason,
     })
     return { ok: true, task: this.taskView(task) }
   }
 
-  treeBudgetLimit(sessionId) {
-    const override = this.domain.table('tree_budgets').get(storageKey(sessionId))
+  treeBudgetRecord(treeId) {
+    const direct = this.domain.table('tree_budgets').get(storageKey(treeId))
+    if (direct) return clone(direct)
+    // Legacy overrides were keyed by Session when only `boss:<session>` could
+    // exist. They continue to apply to that original tree only.
+    const root = this.repository.snapshot().tasks.find(task => task.id === treeId && task.parentId === null)
+    if (!root || root.id !== `boss:${root.sessionId}`) return null
+    const legacy = this.domain.table('tree_budgets').get(storageKey(root.sessionId))
+    return legacy ? clone({ ...legacy, treeId }) : null
+  }
+
+  treeBudgetLimit(treeId) {
+    const override = this.treeBudgetRecord(treeId)
     return normalizeBudgetLimit(override ? override.limit : this.defaultTreeBudget)
   }
 
   settingsView() {
     return {
       defaultBudget: this.defaultTreeBudget,
-      overrides: [...this.domain.table('tree_budgets').entries()].map(([, value]) => clone(value)),
+      overrides: [...this.domain.table('tree_budgets').entries()].map(([, value]) => clone({
+        ...value, treeId: value.treeId ?? `boss:${value.sessionId}`,
+      })),
       roleModels: clone(this.roleModels),
     }
+  }
+
+  budgetRoot(request) {
+    const tasks = this.repository.snapshot().tasks
+    if (request.treeId) {
+      const root = tasks.find(task => task.id === request.treeId && task.parentId === null && task.role === 'boss')
+      if (!root) throw new Error('Unknown Boss task tree')
+      return root
+    }
+    const root = tasks.find(task => task.id === `boss:${request.sessionId}` && task.parentId === null && task.role === 'boss')
+    if (!root) throw new Error('Unknown Boss task tree; use treeId for a later objective')
+    return root
   }
 
   /**
@@ -636,21 +727,25 @@ export class MegaService extends TypertRemoteService {
     })
   }
 
-  async setTreeBudget(sessionId, limit, command) {
-    if (!this.domain.table('trees').get(storageKey(sessionId))) throw new Error('Unknown Boss task tree')
+  async setTreeBudget(root, limit, command) {
     const value = normalizeBudgetLimit(limit)
     return this.settingsCommand(command, 'set_tree_budget', async () => {
-      const record = { sessionId, limit: value, updatedAt: Date.now() }
-      await this.domain.table('tree_budgets').put(storageKey(sessionId), record)
+      const record = { treeId: root.id, sessionId: root.sessionId, limit: value, updatedAt: Date.now() }
+      await this.domain.table('tree_budgets').put(storageKey(root.id), record)
+      if (root.id === `boss:${root.sessionId}`) {
+        await this.domain.table('tree_budgets').delete(storageKey(root.sessionId))
+      }
       return record
     })
   }
 
-  async clearTreeBudget(sessionId, command) {
-    if (!this.domain.table('trees').get(storageKey(sessionId))) throw new Error('Unknown Boss task tree')
+  async clearTreeBudget(root, command) {
     return this.settingsCommand(command, 'clear_tree_budget', async () => {
-      await this.domain.table('tree_budgets').delete(storageKey(sessionId))
-      return { sessionId, inherited: true, defaultBudget: this.defaultTreeBudget }
+      await this.domain.table('tree_budgets').delete(storageKey(root.id))
+      if (root.id === `boss:${root.sessionId}`) {
+        await this.domain.table('tree_budgets').delete(storageKey(root.sessionId))
+      }
+      return { treeId: root.id, sessionId: root.sessionId, inherited: true, defaultBudget: this.defaultTreeBudget }
     })
   }
 
@@ -699,10 +794,10 @@ export class MegaService extends TypertRemoteService {
         value = await this.setDefaultBudget(request.limit, command)
         break
       case 'set_tree_budget':
-        value = await this.setTreeBudget(request.sessionId, request.limit, command)
+        value = await this.setTreeBudget(this.budgetRoot(request), request.limit, command)
         break
       case 'clear_tree_budget':
-        value = await this.clearTreeBudget(request.sessionId, command)
+        value = await this.clearTreeBudget(this.budgetRoot(request), command)
         break
       case 'set_role_model':
         value = await this.setRoleModel(request.role, request.selection, command)
@@ -761,14 +856,14 @@ export class MegaService extends TypertRemoteService {
     const tasks = this.repository.snapshot().tasks.map(task => this.taskView(task))
     const roots = tasks.filter(task => task.parentId === null)
     const trees = roots.map(root => {
-      const members = tasks.filter(task => task.sessionId === root.sessionId)
+      const members = treeMembers(tasks, root)
       return {
         id: root.id, bossSessionId: root.sessionId, title: root.metadata?.title ?? root.objective,
         rootTaskId: root.id, status: root.status, createdAt: root.createdAt, updatedAt: root.updatedAt,
         finalResult: root.result, tasks: members,
         budget: members.reduce((sum, task) => sum + task.budget.used, 0),
-        budgetLimit: this.treeBudgetLimit(root.sessionId),
-        budgetSource: this.domain.table('tree_budgets').get(storageKey(root.sessionId)) ? 'override' : 'default',
+        budgetLimit: this.treeBudgetLimit(root.id),
+        budgetSource: this.treeBudgetRecord(root.id) ? 'override' : 'default',
         failed: members.filter(task => task.status === 'failed').length,
         blocked: members.filter(task => task.status === 'blocked').length,
       }
@@ -940,13 +1035,13 @@ export class MegaService extends TypertRemoteService {
     if (this.modeBinding(agent.id)?.executionMode !== 'mega') return
     const root = await this.rootForAgent(agent)
     if (!root || terminal.has(root.status)) return
-    const tasks = await this.scheduler.listTasks({ sessionId: root.sessionId })
+    const tasks = await this.tasksForRoot(root)
     const children = tasks.filter(task => task.id !== root.id)
     if (children.some(task => task.status === 'running' || task.status === 'ready')) return
     if (children.some(task => !terminal.has(task.status) && !dependencyBlocked(task))) return
-    const count = this.turnNudges.get(agent.id) ?? 0
+    const count = this.turnNudges.get(root.id) ?? 0
     if (count >= 2) return
-    this.turnNudges.set(agent.id, count + 1)
+    this.turnNudges.set(root.id, count + 1)
     const failed = children.filter(task => task.status === 'failed' || task.status === 'cancelled' || dependencyBlocked(task))
     const instruction = failed.length
       ? `Mega has failed/cancelled descendants: ${failed.map(task => task.id).join(', ')}. Inspect mega_status, retry/replan where allowed, and do not report overall success.`

@@ -56,7 +56,7 @@ After the Client plugin activates, use the global **Mega 设置 / Mega settings*
 
 The global board reads DSH's native `archivedSessionIds` and omits archived Boss trees by default. Unarchiving restores the same durable task tree; archiving never deletes Mega execution history.
 
-Each Session also has a **Mega** view after Trajectory. It shows only the current Boss Session's tree. Under the accepted fallback, ordinary Sessions show an empty/off state; a compact Mega pill appears in the composer tool row, right after the permission control, only when the authoritative executionMode binding is Mega.
+Each Session also has a **Mega** view after Trajectory. It shows only that Boss Session's objective trees, with the latest active objective selected by default and a history selector when several exist. Under the accepted fallback, ordinary Sessions show an empty/off state; a compact Mega pill appears in the composer tool row, right after the permission control, only when the authoritative executionMode binding is Mega.
 
 Budgets are independent per Boss tree and unlimited by default. In **设置**, leave the default empty for unlimited, set a positive token limit, or override one tree. Per-tree controls distinguish inherited default, custom limit, and explicit unlimited. Saves persist and take effect without restarting DSH; running model calls are not forcibly interrupted. Increasing a limit does not silently retry failed tasks.
 
@@ -88,7 +88,9 @@ Routing precedence is **task override → role default → parent inheritance**.
 
 Budgets gate admission. A completed task whose spend crossed the limit keeps its verified result and is flagged as over budget, and that tree admits no further work until the limit is raised. Agents cannot set per-task token budgets, because a guessed limit used to fail otherwise successful executions.
 
-A Mega Session owns one Boss tree. After that tree finishes (succeeded or failed) the Session can still answer normally, but it cannot create new Admins or Workers; start a new Session for a new objective. Historical trees are never rewritten or reopened.
+A Mega Session owns one active conversational objective at a time. While its tree is active, follow-up questions and corrections remain attached to that tree. After the tree reaches a terminal status, a genuinely new user message automatically creates a fresh Boss tree and can create new Admins/Workers; no new Session is required. Historical roots, final results and execution records are preserved rather than rewritten. The Session view defaults to the latest active objective and provides a history selector when multiple trees exist.
+
+Budget limits are scoped by root task ID, so each sequential objective has independent usage and overrides. Older Remote callers that provide only `sessionId` continue to target the original `boss:<session>` tree; new callers use `treeId` to select a specific objective.
 
 The global header has no routine “start scheduler” button. **恢复调度 / Resume interrupted work** appears only when startup found interrupted executions. Successfully starting the recovery scan clears that one-shot prompt; paused tasks continue through their ordinary Resume action.
 

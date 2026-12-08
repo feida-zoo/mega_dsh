@@ -184,8 +184,8 @@ export class Scheduler {
     }
   }
 
-  async #treeBudgetLimit(sessionId) {
-    const limit = await this.#treeBudget(sessionId);
+  async #treeBudgetLimit(treeId) {
+    const limit = await this.#treeBudget(treeId);
     if (limit === null || limit === undefined) return null;
     if (!Number.isSafeInteger(limit) || limit < 0) {
       throw new ValidationError('invalid_tree_budget', 'Tree budget must be a non-negative safe integer or null');
@@ -193,8 +193,22 @@ export class Scheduler {
     return limit;
   }
 
-  #treeTasks(tasks, sessionId) {
-    return tasks.filter((task) => task.sessionId === sessionId);
+  #treeRootId(tasks, task) {
+    const byId = new Map(tasks.map((item) => [item.id, item]));
+    const visited = new Set();
+    let current = task;
+    while (current) {
+      if (visited.has(current.id)) return current.sessionId;
+      visited.add(current.id);
+      if (current.parentId === null) return current.role === 'boss' ? current.id : current.sessionId;
+      current = byId.get(current.parentId);
+    }
+    return task.sessionId;
+  }
+
+  #treeTasks(tasks, task) {
+    const rootId = this.#treeRootId(tasks, task);
+    return tasks.filter((item) => this.#treeRootId(tasks, item) === rootId);
   }
 
   #now() {
@@ -460,6 +474,10 @@ export class Scheduler {
         if (!target) throw new DependencyError('dependency_not_found', `Dependency ${dependency} does not exist`);
         if (target.sessionId !== task.sessionId) {
           throw new DependencyError('cross_session_dependency', 'Dependencies must share a Boss session');
+        }
+        const allTasks = [...byId.values()];
+        if (this.#treeRootId(allTasks, target) !== this.#treeRootId(allTasks, task)) {
+          throw new DependencyError('cross_tree_dependency', 'Dependencies must belong to the same Boss objective tree');
         }
       }
     }
@@ -780,8 +798,8 @@ export class Scheduler {
       }, allTasks);
     }
     const reserve = task.budget.reserve;
-    const usage = this.#budgetUsage(this.#treeTasks(allTasks, task.sessionId));
-    const treeLimit = await this.#treeBudgetLimit(task.sessionId);
+    const usage = this.#budgetUsage(this.#treeTasks(allTasks, task));
+    const treeLimit = await this.#treeBudgetLimit(this.#treeRootId(allTasks, task));
     const taskExceeded = task.budget.limit !== null && task.budget.used + reserve > task.budget.limit;
     const treeExceeded = treeLimit !== null && usage.used + usage.reserved + reserve > treeLimit;
     if (taskExceeded || treeExceeded) {
@@ -977,8 +995,8 @@ export class Scheduler {
         reserved: Math.max(0, item.budget.reserved - active.reserve),
       },
     } : item);
-    const total = this.#budgetUsage(this.#treeTasks(projected, task.sessionId));
-    const treeLimit = await this.#treeBudgetLimit(task.sessionId);
+    const total = this.#budgetUsage(this.#treeTasks(projected, task));
+    const treeLimit = await this.#treeBudgetLimit(this.#treeRootId(projected, task));
     const taskExceeded = task.budget.limit !== null && task.budget.used + usage > task.budget.limit;
     const treeExceeded = treeLimit !== null && total.used + total.reserved > treeLimit;
     this.#releaseActive(task, active, 'succeeded', usage);

@@ -48,6 +48,39 @@ test('tree budgets gate admission while a completed execution keeps its result',
   assert.equal(isolated.budget.overrun.limit, 50)
 })
 
+test('sequential Boss objectives have independent budget scopes', async () => {
+  const executor = new MockExecutor()
+  const limits = new Map()
+  const requestedScopes = []
+  const scheduler = new Scheduler({
+    repository: new MemoryTaskRepository(), executor, autoStart: true,
+    limits: { budget: { unit: 'tokens', limit: null } },
+    treeBudget: rootId => { requestedScopes.push(rootId); return limits.get(rootId) ?? null },
+  })
+  const boss = id => ({
+    ...spec(id, 'shared-session'), role: 'boss', container: true, depth: 0,
+    budget: { reserve: 0, limit: null, unit: 'tokens' },
+  })
+  const first = await scheduler.createTask(boss('boss:first'))
+  const second = await scheduler.createTask(boss('boss:second'))
+  limits.set(first.id, 10)
+
+  await scheduler.addSubtasks(first.id, [spec('first-work', 'shared-session')])
+  await executor.waitForStart('first-work')
+  executor.complete('first-work', { summary: 'First objective', data: {}, artifacts: [], usage: { amount: 20 } })
+  await scheduler.whenIdle()
+  assert.equal((await scheduler.getTask('first-work')).budget.overrun.limit, 10)
+
+  await scheduler.addSubtasks(second.id, [spec('second-work', 'shared-session')])
+  await executor.waitForStart('second-work')
+  executor.complete('second-work', { summary: 'Second objective', data: {}, artifacts: [], usage: { amount: 1000 } })
+  await scheduler.whenIdle()
+  const secondWork = await scheduler.getTask('second-work')
+  assert.equal(secondWork.status, 'succeeded')
+  assert.equal(secondWork.budget.overrun, null, 'the second objective does not inherit the first tree usage or override')
+  assert.ok(requestedScopes.includes(first.id) && requestedScopes.includes(second.id))
+})
+
 test('raising a tree budget admits new work without silently retrying failures', async () => {
   const executor = new MockExecutor()
   const budgets = { 'tree-c': null }

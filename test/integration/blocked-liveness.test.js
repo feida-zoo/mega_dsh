@@ -78,5 +78,5 @@ test('a failed dependency plus a blocked dependent steers the Boss to a real fin
   assert.equal(dependent.status, 'blocked')
   assert.equal(dependent.attempt, 0, 'the blocked dependent never ran')
   assert.ok(root.error.details.taskIds.includes(dependent.id))
-  assert.equal(service.turnNudges.get(boss.id), 1, 'the Boss was steered once to finalize')
+  assert.equal(service.turnNudges.get(root.id), 1, 'the Boss was steered once to finalize')
 })

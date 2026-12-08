@@ -103,7 +103,7 @@ export function createSettingsViews(React, model) {
       setFormError(null)
       await run(budgetOverrideRequest({
         commandId: createCommandId(),
-        sessionId: tree.bossSessionId,
+        treeId: tree.id,
         mode,
         limit,
       }))
@@ -321,7 +321,7 @@ export function createSettingsViews(React, model) {
     const settings = snapshot?.settings
     const defaultBudget = settings?.defaultBudget ?? null
     const overrides = Array.isArray(settings?.overrides) ? settings.overrides : []
-    const overridesBySession = new Map(overrides.map(override => [override.sessionId, override]))
+    const overridesByTree = new Map(overrides.map(override => [override.treeId ?? `boss:${override.sessionId}`, override]))
     const roleModels = settings?.roleModels ?? {}
     const trees = snapshot?.trees ?? []
     const failures = Array.isArray(catalog.failures) ? catalog.failures : []
@@ -373,7 +373,7 @@ export function createSettingsViews(React, model) {
           ? h('div', { className: 'mega-settings-tree-list' }, trees.map(tree => h(TreeBudgetForm, {
               key: tree.id,
               tree,
-              override: overridesBySession.get(tree.bossSessionId),
+              override: overridesByTree.get(tree.id),
               t,
               locale,
               run,

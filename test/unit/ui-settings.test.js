@@ -66,7 +66,7 @@ test('settings forms emit the exact default and per-tree hot-save action contrac
       defaultBudget: null,
       overrides: [
         { sessionId: 'boss-custom', limit: 250, updatedAt: 20 },
-        { sessionId: 'boss-unlimited', limit: null, updatedAt: 30 },
+        { sessionId: 'boss-unlimited', treeId: 'boss:boss-unlimited', limit: null, updatedAt: 30 },
       ],
       roleModels: {
         boss: null,
@@ -75,9 +75,9 @@ test('settings forms emit the exact default and per-tree hot-save action contrac
       },
     },
     trees: [
-      { id: 'inherit', title: 'Inherit', bossSessionId: 'boss-inherit', budget: 10, budgetLimit: null, budgetSource: 'default' },
-      { id: 'custom', title: 'Custom', bossSessionId: 'boss-custom', budget: 20, budgetLimit: 250, budgetSource: 'override' },
-      { id: 'unlimited', title: 'Unlimited', bossSessionId: 'boss-unlimited', budget: 30, budgetLimit: null, budgetSource: 'override' },
+      { id: 'boss:boss-inherit', title: 'Inherit', bossSessionId: 'boss-inherit', budget: 10, budgetLimit: null, budgetSource: 'default' },
+      { id: 'boss:boss-custom', title: 'Custom', bossSessionId: 'boss-custom', budget: 20, budgetLimit: 250, budgetSource: 'override' },
+      { id: 'boss:boss-unlimited', title: 'Unlimited', bossSessionId: 'boss-unlimited', budget: 30, budgetLimit: null, budgetSource: 'override' },
     ],
   }
   const view = renderSettings(snapshot, requests)
@@ -90,9 +90,9 @@ test('settings forms emit the exact default and per-tree hot-save action contrac
   assert.deepEqual(requests, [
     { type: 'set_role_model', commandId: 'command-1', role: 'admin', selection: { provider: 'mock', model: 'mock-admin', reasoningEffort: 'high' } },
     { type: 'set_default_budget', commandId: 'command-2', limit: null },
-    { type: 'clear_tree_budget', commandId: 'command-3', sessionId: 'boss-inherit' },
-    { type: 'set_tree_budget', commandId: 'command-4', sessionId: 'boss-custom', limit: 250 },
-    { type: 'set_tree_budget', commandId: 'command-5', sessionId: 'boss-unlimited', limit: null },
+    { type: 'clear_tree_budget', commandId: 'command-3', treeId: 'boss:boss-inherit' },
+    { type: 'set_tree_budget', commandId: 'command-4', treeId: 'boss:boss-custom', limit: 250 },
+    { type: 'set_tree_budget', commandId: 'command-5', treeId: 'boss:boss-unlimited', limit: null },
   ])
 
   const copy = text(view)

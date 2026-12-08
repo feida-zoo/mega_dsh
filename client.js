@@ -14680,7 +14680,12 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
     recovery: external_exports.object({ batches: external_exports.array(external_exports.string()), interrupted: external_exports.array(external_exports.string()) }),
     settings: external_exports.object({
       defaultBudget: external_exports.number().int().positive().nullable(),
-      overrides: external_exports.array(external_exports.object({ sessionId: external_exports.string(), limit: external_exports.number().int().positive().nullable(), updatedAt: external_exports.number() })),
+      overrides: external_exports.array(external_exports.object({
+        sessionId: external_exports.string(),
+        treeId: external_exports.string().optional(),
+        limit: external_exports.number().int().positive().nullable(),
+        updatedAt: external_exports.number()
+      })),
       roleModels: external_exports.object({ boss: roleSelectionSchema, admin: roleSelectionSchema, worker: roleSelectionSchema })
     })
   });
@@ -14716,6 +14721,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
     type: external_exports.enum(["pause", "resume", "cancel", "retry", "replace", "reassign", "start", "add_task", "set_default_budget", "set_tree_budget", "clear_tree_budget", "set_role_model"]),
     commandId: external_exports.string().min(1),
     sessionId: external_exports.string().optional(),
+    treeId: external_exports.string().optional(),
     limit: external_exports.number().int().positive().nullable().optional(),
     role: external_exports.enum(["boss", "admin", "worker"]).optional(),
     selection: roleSelectionSchema.optional(),
@@ -14836,7 +14842,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
   }
   function treesForSession(snapshot, sessionId) {
     if (typeof sessionId !== "string" || sessionId.length === 0) return [];
-    return (snapshot?.trees ?? []).filter((tree) => tree.bossSessionId === sessionId);
+    return (snapshot?.trees ?? []).filter((tree) => tree.bossSessionId === sessionId).sort((a, b) => Number(terminal.has(a.status)) - Number(terminal.has(b.status)) || (b.createdAt ?? 0) - (a.createdAt ?? 0) || String(b.id).localeCompare(String(a.id)));
   }
   function isMegaSession(snapshot, sessionId) {
     if (typeof sessionId !== "string" || sessionId.length === 0) return false;
@@ -15052,12 +15058,13 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
     }
     return typeof input === "number" && Number.isSafeInteger(input) && input > 0 ? { ok: true, value: input } : { ok: false, error: "invalid_budget" };
   }
-  function budgetOverrideRequest({ commandId, sessionId, mode, limit = null }) {
-    if (mode === "inherit") return { type: "clear_tree_budget", commandId, sessionId };
+  function budgetOverrideRequest({ commandId, sessionId, treeId, mode, limit = null }) {
+    const scope = treeId ? { treeId } : { sessionId };
+    if (mode === "inherit") return { type: "clear_tree_budget", commandId, ...scope };
     return {
       type: "set_tree_budget",
       commandId,
-      sessionId,
+      ...scope,
       limit: mode === "unlimited" ? null : limit
     };
   }
@@ -16340,7 +16347,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
         setFormError(null);
         await run(budgetOverrideRequest2({
           commandId: createCommandId(),
-          sessionId: tree.bossSessionId,
+          treeId: tree.id,
           mode,
           limit
         }));
@@ -16611,7 +16618,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
       const settings = snapshot?.settings;
       const defaultBudget = settings?.defaultBudget ?? null;
       const overrides = Array.isArray(settings?.overrides) ? settings.overrides : [];
-      const overridesBySession = new Map(overrides.map((override) => [override.sessionId, override]));
+      const overridesByTree = new Map(overrides.map((override) => [override.treeId ?? `boss:${override.sessionId}`, override]));
       const roleModels = settings?.roleModels ?? {};
       const trees = snapshot?.trees ?? [];
       const failures = Array.isArray(catalog.failures) ? catalog.failures : [];
@@ -16676,7 +16683,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
           trees.length ? h("div", { className: "mega-settings-tree-list" }, trees.map((tree) => h(TreeBudgetForm, {
             key: tree.id,
             tree,
-            override: overridesBySession.get(tree.bossSessionId),
+            override: overridesByTree.get(tree.id),
             t,
             locale,
             run,
@@ -17894,7 +17901,7 @@ ${t("reconnect")}`)
         ) : h(
           React.Fragment,
           null,
-          sessionScoped ? null : h(TreeList, { snapshot: visibleSnapshot, tree, onSelect: selectTree, t }),
+          sessionScoped && visibleSnapshot.trees.length < 2 ? null : h(TreeList, { snapshot: visibleSnapshot, tree, onSelect: selectTree, t }),
           h(TreePanel, {
             tree,
             root,

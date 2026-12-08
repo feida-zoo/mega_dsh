@@ -83,6 +83,10 @@ test('UI budget payloads pass the strict Host Typert boundary', { timeout: 15000
   await invoke({ type: 'set_tree_budget', commandId: 'strict-null-tree', sessionId: boss.id, limit: null })
   await invoke({ type: 'clear_tree_budget', commandId: 'strict-clear-tree', sessionId: boss.id })
   assert.equal(service.currentSnapshot().trees[0].budgetLimit, 500000)
+  await invoke({ type: 'set_tree_budget', commandId: 'strict-tree-id', treeId: `boss:${boss.id}`, limit: 321 })
+  assert.equal(service.currentSnapshot().trees[0].budgetLimit, 321)
+  const snapshot = await ctx.typertGateway.invoke({ ...base, namespace: 'megaBoard', method: 'snapshot', args: {} })
+  assert.equal(snapshot.settings.overrides[0].treeId, `boss:${boss.id}`)
 })
 
 test('budget defaults and per-tree overrides are idempotent and survive restart', { timeout: 15000 }, async t => {

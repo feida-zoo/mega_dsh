@@ -14,7 +14,10 @@ const snapshotSchema = z.object({
   recovery: z.object({ batches: z.array(z.string()), interrupted: z.array(z.string()) }),
   settings: z.object({
     defaultBudget: z.number().int().positive().nullable(),
-    overrides: z.array(z.object({ sessionId: z.string(), limit: z.number().int().positive().nullable(), updatedAt: z.number() })),
+    overrides: z.array(z.object({
+      sessionId: z.string(), treeId: z.string().optional(),
+      limit: z.number().int().positive().nullable(), updatedAt: z.number(),
+    })),
     roleModels: z.object({ boss: roleSelectionSchema, admin: roleSelectionSchema, worker: roleSelectionSchema }),
   }),
 })
@@ -45,6 +48,7 @@ const actionSchema = z.strictObject({
   type: z.enum(['pause', 'resume', 'cancel', 'retry', 'replace', 'reassign', 'start', 'add_task', 'set_default_budget', 'set_tree_budget', 'clear_tree_budget', 'set_role_model']),
   commandId: z.string().min(1),
   sessionId: z.string().optional(),
+  treeId: z.string().optional(),
   limit: z.number().int().positive().nullable().optional(),
   role: z.enum(['boss', 'admin', 'worker']).optional(),
   selection: roleSelectionSchema.optional(),

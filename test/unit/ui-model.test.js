@@ -398,6 +398,15 @@ test('Session views filter exact Boss IDs and Mega badges use authoritative bind
   assert.equal(isMegaSession(snapshot, 'missing'), false)
   assert.equal(bossSessionTarget(first), 'session-a')
   assert.equal(bossSessionTarget({ id: 'tree-a', executionEntityId: 'child-should-not-open' }), null)
+
+  const older = makeTree([], { id: 'boss:session-a', bossSessionId: 'session-a', createdAt: 10, status: 'succeeded' })
+  const newer = makeTree([], { id: 'boss:session-a:20', bossSessionId: 'session-a', createdAt: 20, status: 'running' })
+  const historical = { trees: [older, newer] }
+  assert.deepEqual(treesForSession(historical, 'session-a'), [newer, older], 'latest active objective is the Session default')
+  assert.equal(resolveTree({ ...historical, trees: treesForSession(historical, 'session-a') }, null), newer)
+  assert.equal(resolveTree(historical, older.id), older, 'explicit historical selection remains valid')
+  const resumed = { trees: [{ ...older, status: 'running' }, { ...newer, status: 'succeeded' }] }
+  assert.deepEqual(treesForSession(resumed, 'session-a').map(tree => tree.id), [older.id, newer.id], 'an active historical tree precedes a terminal newer tree')
 })
 
 test('archived Boss trees leave the global board and recover without deleting task data', () => {

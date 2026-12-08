@@ -342,7 +342,9 @@ export function createMegaBoard(React, remote, locale, navigation = null) {
               ? t(sessionBinding?.executionMode === 'mega' ? 'sessionPendingBody' : 'sessionNoMegaBody')
               : t('noBossesBody')))
         : h(React.Fragment, null,
-            sessionScoped ? null : h(TreeList, { snapshot: visibleSnapshot, tree, onSelect: selectTree, t }),
+            sessionScoped && visibleSnapshot.trees.length < 2
+              ? null
+              : h(TreeList, { snapshot: visibleSnapshot, tree, onSelect: selectTree, t }),
             h(TreePanel, {
               tree,
               root,

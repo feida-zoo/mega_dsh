@@ -53,6 +53,8 @@ export function filterArchivedTrees(snapshot, archivedSessionIds = []) {
 export function treesForSession(snapshot, sessionId) {
   if (typeof sessionId !== 'string' || sessionId.length === 0) return []
   return (snapshot?.trees ?? []).filter(tree => tree.bossSessionId === sessionId)
+    .sort((a, b) => Number(terminal.has(a.status)) - Number(terminal.has(b.status))
+      || (b.createdAt ?? 0) - (a.createdAt ?? 0) || String(b.id).localeCompare(String(a.id)))
 }
 
 export function isMegaSession(snapshot, sessionId) {
@@ -337,12 +339,13 @@ export function parseBudgetInput(input) {
 }
 
 /** An absent override inherits the default; an override may explicitly be unlimited. */
-export function budgetOverrideRequest({ commandId, sessionId, mode, limit = null }) {
-  if (mode === 'inherit') return { type: 'clear_tree_budget', commandId, sessionId }
+export function budgetOverrideRequest({ commandId, sessionId, treeId, mode, limit = null }) {
+  const scope = treeId ? { treeId } : { sessionId }
+  if (mode === 'inherit') return { type: 'clear_tree_budget', commandId, ...scope }
   return {
     type: 'set_tree_budget',
     commandId,
-    sessionId,
+    ...scope,
     limit: mode === 'unlimited' ? null : limit,
   }
 }

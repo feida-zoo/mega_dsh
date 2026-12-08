@@ -210,6 +210,18 @@ test('a dependency-blocked descendant fails its parent instead of blocking final
   assert.equal(finalized.status, 'failed');
 });
 
+test('dependencies cannot cross sequential Boss objective trees', async () => {
+  const { scheduler, repository } = setup()
+  const rootA = await scheduler.createTask(spec('boss:root-a', { role: 'boss', container: true, depth: 0 }))
+  const rootB = await scheduler.createTask(spec('boss:root-b', { role: 'boss', container: true, depth: 0 }))
+  await scheduler.addSubtasks(rootA.id, [spec('work-a')])
+  await assert.rejects(
+    () => scheduler.addSubtasks(rootB.id, [spec('work-b', { dependsOn: ['work-a'] })]),
+    error => error.code === 'cross_tree_dependency',
+  )
+  assert.equal(repository.snapshot().tasks.some(task => task.id === 'work-b'), false)
+})
+
 test('bulk dynamic expansion supports internal DAGs and rejects missing dependencies and cycles', async () => {
   const { scheduler } = setup();
   await scheduler.createTask(spec('root', { role: 'admin' }));

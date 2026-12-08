@@ -45,7 +45,7 @@ The Host service owns one scheduler across all trees:
 
 ## Tree budgets and live settings
 
-Budget accounting is scoped by the Boss `sessionId`, so all Admin/Worker attempts in one tree share its usage while other trees are unaffected. There is no default budget ceiling. The durable settings tables hold a default tree budget and per-tree overrides; an absent override inherits the default, while an explicit `null` override means unlimited.
+Budget accounting is scoped by the Boss **root task ID**, so sequential objectives in one Session have independent usage and limits. The durable settings tables hold a default tree budget and per-tree overrides; an absent override inherits the default, while an explicit `null` override means unlimited. Legacy Session-keyed overrides apply only to the original `boss:<session>` tree and migrate to that root when next saved.
 
 The global **Mega settings** panel edits both values through the same Typert action API. Changes persist, publish a new snapshot, and rescan ready work without restarting DSH. Updated limits apply immediately to admission. Existing model calls are not forcibly interrupted by a budget edit; cancellation remains a separate explicit action. Failed tasks are never retried merely because a limit increased.
 
@@ -93,7 +93,11 @@ The Host validates every task route against the live LLM registry before lazy Bo
 
 ## Objective lifecycle
 
-A Mega Session owns exactly one Boss tree. Once that root reaches a terminal status (`succeeded`, `failed`, `cancelled`), the tree is closed: `mega_delegate` cannot expand a terminal parent, and a later request in the same Session is answered directly or with an explicit `session_objective_finished` result instead of an opaque persistence error. New Admins/Workers require a new Session. This is a deliberate one-tree-per-Session identity choice, not a per-message generation scheme; historical results are never rewritten to admit new work.
+A Mega Session owns one active conversational objective at a time. While its Boss root is non-terminal, follow-up questions, corrections and delegation remain attached to that root. After a root reaches `succeeded`, `failed` or `cancelled`, a later real user message plans a fresh objective tree instead of expanding the historical root.
+
+The first root retains the legacy ID `boss:<session>`; each later root uses the deterministic ID `boss:<session>:<user-message-seq>` and persists that sequence in root metadata. Legacy roots without the sequence use their creation timestamp to distinguish their original message from later work. The same planned root ID scopes delegation idempotency and model validation before lazy adoption, preventing duplicate or cross-objective replay.
+
+Status, finalization, supervision, retry authorization, dependencies, snapshot membership and budgets are scoped to the actual root rather than merely the Session ID. Historical results and native execution records are never rewritten to admit new work. A terminal call belonging only to the historical objective can still return `session_objective_finished`; a genuinely new objective no longer needs a new Session.
 
 ## Nonblocking aggregation
 
@@ -111,7 +115,7 @@ The board does not mutate task records locally. Tree selection and expanded deta
 
 ## Session board and navigation
 
-The same `MegaBoard` component is registered as a Session view at `conversation.view` with `id: mega` and `order: 20`, after Chat and Trajectory. When its public props contain `sessionId`, the snapshot is strictly filtered by `tree.bossSessionId === sessionId`; unknown Sessions never fall back to another tree.
+The same `MegaBoard` component is registered as a Session view at `conversation.view` with `id: mega` and `order: 20`, after Chat and Trajectory. When its public props contain `sessionId`, the snapshot is strictly filtered by `tree.bossSessionId === sessionId`; unknown Sessions never fall back to another tree. Multiple sequential roots are ordered latest-active first, the newest active tree is the default, and a history selector appears only when more than one objective exists.
 
 The public Slot registry is global, so the accepted fallback allows the Mega Tab on all Sessions. Ordinary Sessions show an explicit off/empty state. A compact pill in `conversation.input.left` (the composer tool row, right after the permission control) renders only when the authoritative `executionMode` binding is `mega`, including before the first task is created.
 

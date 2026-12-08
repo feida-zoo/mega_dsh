@@ -6,7 +6,7 @@ The final local commands are run in isolated test harnesses and do not trigger a
 
 | Command | Result | Meaning |
 | --- | --- | --- |
-| `pnpm test` | **104 passed, 0 failed** | Deterministic scheduler, per-tree hot budgets, native parent replacement, durable Admin child barriers, admission guards for terminal parents / retry limits / exhausted budgets, settlement that includes Admin descendant disposal, pre-publication fallback, result-semantics, Session filtering, archive recovery, UI pure-function/view-structure and pre-publication model-route projection unit tests |
+| `pnpm test` | **107 passed, 0 failed** | Deterministic scheduler, sequential-objective budget/dependency isolation, per-tree hot budgets, native parent replacement, durable Admin child barriers, admission guards for terminal parents / retry limits / exhausted budgets, settlement that includes Admin descendant disposal, pre-publication fallback, result-semantics, Session filtering/history selection, archive recovery, UI pure-function/view-structure, cross-Session anomaly isolation and pre-publication model-route projection unit tests |
 | `pnpm run test:integration` | **35 passed, 0 failed** | Real Cordis/AgentLoop/Session/Subagent/Remote runtime with scripted models on DSH `0.2.2-rc.5`, including nonblocking Boss interactivity, persisted budget settings, cross-fiber injection, native Admin replacement and timeout cleanup, pre-publication fallback, supervision presentation, per-role defaults and durable per-task model overrides |
 | `pnpm run build` | Browser bundle generated successfully | `client.js` is rebuilt from `src/client.js` and UI modules |
 | `pnpm run check` | Syntax and minimum-version checks passed | Host, Client source, scripts and tests |
@@ -37,7 +37,7 @@ Integration coverage:
 21. Scoped tools: unrelated native delegation tools are removed from the Mega model schema while ordinary Sessions retain them.
 22. Budgets: no per-task token knob exists in the `mega_delegate` schema and a direct caller-supplied budget is ignored.
 23. Blocked liveness: a failed Admin plus a dependency-blocked Admin steers the Boss once, finalizes the tree as `descendant_failed`, and never runs the blocked task.
-24. Finished Sessions: a terminal Boss tree refuses further delegation with `session_objective_finished` and creates no task.
+24. Sequential objectives: a terminal first tree followed by a real new user message creates a distinct Boss root with real Admin/Worker executions, even when the delegation key is reused; the legacy root without `userMessageSeq` keeps its result and children, snapshots/finalization stay root-scoped, and tree budgets remain independent.
 25. Role defaults: configured Admin and Worker routes reach the real child model calls through the flattened `agentOptions` activation field, while the Boss keeps its own Session route.
 26. Boss default: the first Boss model call of a Mega Session without a recorded selection already uses the default, and unset children inherit it.
 27. Explicit selection: a `model/selection` recorded in the Session before the first message is never overwritten by the Boss default.
@@ -244,6 +244,21 @@ The native integration suite uses a scripted Boss to submit the structured field
 
 The current Web Profile was updated through official `remove_bundle` followed by `install_bundle`; both returned `application: applied`, and `include:mega` plus `include:mega-agent` are active. Host tool inspection confirms that `mega_delegate.tasks[].model` requires exact `provider`/`model` IDs and accepts optional `reasoningEffort`. No user Mega task or real-provider call was started for this installation check.
 
+### Sequential objectives in one Session (0.1.20)
+
+The reported Session `session-2b698057-6e35-4f0e-93ef-2fed4d4f3d74` showed that the Boss did call `mega_delegate` for the later user objective, but the Host returned `session_objective_finished` because the first root had already succeeded. Version 0.1.20 replaces the single-tree-per-Session restriction with sequential, independently preserved objective trees.
+
+- A non-terminal root retains follow-up messages; a terminal root plus a later real user message plans a new deterministic root ID.
+- Delegation idempotency and model validation use the planned root before lazy adoption. Reusing the same key in two objectives cannot replay the old response.
+- Status, finalization, supervision, retry authorization, dependencies, snapshots and budgets are root-scoped. Old results and native execution history remain unchanged.
+- The native integration test runs two genuine user turns and creates real Admin/Worker Subagents in each. It removes the first root's `userMessageSeq` to verify legacy compatibility, reuses the delegation key, checks immutable history and verifies independent tree budgets.
+- Core tests preserve ordinary non-Boss root budget behavior while proving sequential Boss budget isolation and rejecting cross-root dependencies. UI tests cover latest-active selection and the multi-objective Session history selector.
+- The diagnostic script accepts an optional root Task ID and lists all available roots instead of assuming only `boss:<session>`.
+
+The final `0.1.20` bundle was installed through official `remove_bundle` / `install_bundle` with `application: applied`; both Mega Host fibers are active and the `conversation.view` Mega Slot is active. The reported Session was only read during diagnosis; no new user task was started there.
+
+`pnpm run build`, `pnpm run check`, **107 unit tests** and **35 isolated native integration tests** pass. The two objectives use scripted models in the real DSH runtime; this is not a real-model planning or browser E2E claim.
+
 ## Not executed
 
 - No controlled real-model E2E signoff was performed. User-run Sessions were inspected as diagnostic evidence, not represented as an acceptance pass.
@@ -279,6 +294,6 @@ That manual scenario is an instruction for reproducibility, not a claim that it 
 - A native parent must be live to create a child. An unavailable parent fails explicitly and requires replanning rather than blind repeated spawning.
 - Native activation ownership and capacity are process-local. Multiple Host processes must not concurrently drive the same durable tree.
 - Exactly-once external tool side effects cannot be guaranteed across an arbitrary crash. Progress and intent are durable, but uncertain effects require review.
-- A root Session currently owns one active root objective. Append work before finalization; start a new user-created Boss Session for a new finalized objective.
+- A root Session owns one active conversational objective at a time. Follow-ups belong to the active tree; after a terminal tree, a later real user message creates a fresh root. Historical objectives remain available rather than being rewritten.
 - Model prose is not proof of success. The authoritative overall result is the scheduler-validated `finalResult`; LLM hallucination remains possible.
 - The native sidebar rule excludes children from ordinary rendering, but their durable metadata still exists in Host/Client administrative catalogs.

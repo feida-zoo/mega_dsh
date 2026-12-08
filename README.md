@@ -6,6 +6,7 @@ This is a DSH adaptation, not the MegaAgent authors' official implementation or 
 
 - Keep Standard/PTC/Minimal as the base Preset and independently enable **Mega dynamic organization** before a root Session's first message.
 - Boss and Admin dynamically decide the actual child tasks; no fixed team size or fixed SOP.
+- Sequential user objectives in one Mega Session receive independent preserved Boss trees once the previous objective finishes.
 - Admin/Worker execute as native spawn Subagents and never render as ordinary sidebar Sessions.
 - Dependency-aware parallel execution, bounded retries, cancellation, recovery, structured evidence and artifacts.
 - Independent per-Boss-tree token budgets, unlimited by default, with live default and per-tree overrides in **Mega settings**.
@@ -31,4 +32,4 @@ pnpm test
 pnpm run test:integration
 ```
 
-The corrected implementation passes **104 unit tests + 35 isolated native integration tests**. Integration uses scripted models and is not represented as real-model or browser E2E. See the verification record for live installation evidence and its exact boundary.
+The corrected implementation passes **107 unit tests + 35 isolated native integration tests**. Integration uses scripted models and is not represented as real-model or browser E2E. See the verification record for live installation evidence and its exact boundary.
