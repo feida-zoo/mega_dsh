@@ -15093,6 +15093,31 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
     if (!selection?.provider || !selection?.model) return null;
     return selection.reasoningEffort ? `${selection.provider}/${selection.model} \xB7 ${selection.reasoningEffort}` : `${selection.provider}/${selection.model}`;
   }
+  var routeOf = (value) => typeof value?.provider === "string" && value.provider.length > 0 && typeof value?.model === "string" && value.model.length > 0 ? value : null;
+  var sameRoute = (left, right) => left.provider === right.provider && left.model === right.model;
+  function taskModelView(task) {
+    const actual = routeOf(task?.actualModel);
+    const selected = routeOf(task?.roleModel);
+    if (actual) {
+      return {
+        kind: "actual",
+        selection: actual,
+        label: roleModelLabel(actual),
+        short: actual.reasoningEffort ? `${actual.model} \xB7 ${actual.reasoningEffort}` : actual.model,
+        mismatch: Boolean(selected) && !sameRoute(actual, selected)
+      };
+    }
+    if (selected) {
+      return {
+        kind: "selected",
+        selection: selected,
+        label: roleModelLabel(selected),
+        short: selected.reasoningEffort ? `${selected.model} \xB7 ${selected.reasoningEffort}` : selected.model,
+        mismatch: false
+      };
+    }
+    return { kind: task?.role === "boss" ? "unknown" : "inherit", selection: null, label: null, short: null, mismatch: false };
+  }
   function catalogGroups(catalog) {
     return Array.isArray(catalog?.groups) ? catalog.groups : [];
   }
@@ -15429,6 +15454,21 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
     function StatusDot({ tone }) {
       return h("span", { className: "mega-status-dot", "data-tone": tone, "aria-hidden": true });
     }
+    function ModelTag({ task, t }) {
+      const view = taskModelView(task);
+      if (!view.selection) {
+        return view.kind === "inherit" ? h("span", { className: "mega-model", "data-kind": "inherit" }, t("roleModelInherit")) : null;
+      }
+      const label = `${t(view.kind === "actual" ? "actualModel" : "selectedModel")}: ${view.label}`;
+      const description = view.mismatch ? `${label} \xB7 ${t("modelMismatch")}` : label;
+      return h("span", {
+        className: "mega-model",
+        "data-kind": view.kind,
+        "data-mismatch": view.mismatch ? "true" : "false",
+        title: description,
+        "aria-label": description
+      }, view.short);
+    }
     function ValuePre({ value }) {
       return h("pre", null, stringifyValue(value));
     }
@@ -15519,6 +15559,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
         h(
           "div",
           { className: "mega-task-meta" },
+          h(ModelTag, { task, t }),
           h("span", { title: task.assigneeId ?? void 0 }, task.assigneeId ?? t("unassigned")),
           h("span", null, `${t("attempts")} ${task.attempt}/${task.retry?.maxAttempts ?? "\u2014"}`),
           h("span", { title: task.executionEntityId ?? void 0 }, t(`activity.${task.nativeActivity}`))
@@ -15631,6 +15672,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
             { className: "mega-org-topline" },
             h("span", { className: "mega-role-badge", "data-role": task.role }, t(`role.${task.role}`)),
             h(StatusBadge, { task, t }),
+            h(ModelTag, { task, t }),
             h("span", { className: "mega-org-objective", title: task.objective }, task.objective)
           ),
           progress ? h("span", {
@@ -15661,7 +15703,8 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
             "span",
             { className: "mega-chart-topline" },
             h("span", { className: "mega-role-badge", "data-role": task.role }, t(`role.${task.role}`)),
-            h(StatusBadge, { task, t })
+            h(StatusBadge, { task, t }),
+            h(ModelTag, { task, t })
           ),
           h("span", { className: "mega-chart-objective" }, task.objective),
           node.cyclic || node.orphan ? h("span", { className: "mega-org-warning" }, node.cyclic ? t("cyclicReference") : t("orphanTask")) : null
@@ -15773,6 +15816,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
       DependencyChips,
       Kanban,
       LongText,
+      ModelTag,
       OrganizationTree,
       StatusBadge,
       StatusDot,
@@ -15791,6 +15835,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
       BudgetLine,
       DependencyChips,
       LongText,
+      ModelTag,
       StatusBadge,
       ValuePre,
       formatDate
@@ -16093,6 +16138,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
               "p",
               { className: "mega-detail-id" },
               h("span", { className: "mega-role-badge", "data-role": task.role }, t(`role.${task.role}`)),
+              h(ModelTag, { task, t }),
               h("code", null, task.id)
             )
           ),
@@ -16162,6 +16208,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
                   [t("nativeActivity"), t(`activity.${task.nativeActivity}`)],
                   [t("executionEntity"), h("code", null, task.executionEntityId)],
                   [t("executionId"), h("code", null, task.executionId)],
+                  [t("actualModel"), roleModelLabel(task.actualModel) ?? t("actualModelNone")],
                   ...task.role === "boss" ? [] : [[t("roleModel"), roleModelLabel(task.roleModel) ?? t("roleModelInherit")]]
                 ]
               })
@@ -16795,6 +16842,10 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
       roleModelSession: "\u8DDF\u968F\u4F1A\u8BDD",
       roleModelCustom: "\u6307\u5B9A\u6A21\u578B",
       roleModel: "\u89D2\u8272\u6A21\u578B",
+      actualModel: "\u5B9E\u9645\u6A21\u578B",
+      selectedModel: "\u9009\u5B9A\u6A21\u578B",
+      modelMismatch: "\u4E0E\u9009\u5B9A\u8DEF\u7531\u4E0D\u4E00\u81F4",
+      actualModelNone: "\u6682\u65E0\u5B9E\u9645\u6A21\u578B",
       effortDefault: "\u6A21\u578B\u9ED8\u8BA4",
       selectModel: "\u8BF7\u9009\u62E9\u6A21\u578B",
       noModels: "\u6682\u65E0\u53EF\u7528\u6A21\u578B",
@@ -17010,6 +17061,10 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
       roleModelSession: "Follow Session",
       roleModelCustom: "Specific model",
       roleModel: "Role model",
+      actualModel: "Actual model",
+      selectedModel: "Selected model",
+      modelMismatch: "differs from the selected route",
+      actualModelNone: "No actual model yet",
       effortDefault: "Model default",
       selectModel: "Select a model",
       noModels: "No models available",
@@ -17275,6 +17330,26 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
 .mega-role-badge { flex: none; padding: 1px 7px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 999px; color: var(--dsw-alias-label-secondary); font-size: 11px; font-weight: 700; line-height: 1.5; letter-spacing: .04em; text-transform: uppercase; white-space: nowrap; }
 .mega-role-badge[data-role="boss"] { border-color: var(--dsw-alias-brand-primary); background: var(--dsw-alias-brand-primary); color: var(--dsw-alias-bg-base); }
 .mega-role-badge[data-role="admin"] { border-color: var(--dsw-alias-brand-primary); color: var(--dsw-alias-brand-primary); }
+
+/* Model vocabulary: the route a native Session actually used, or Mega's selected route until one exists. */
+.mega-model {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  padding: 1px 7px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  border: 1px solid var(--dsw-alias-border-l1);
+  border-radius: 999px;
+  color: var(--dsw-alias-label-secondary);
+  background: var(--dsw-alias-bg-base);
+  font-size: 11px;
+  line-height: 1.5;
+}
+.mega-model[data-kind="selected"] { border-style: dashed; }
+.mega-model[data-kind="inherit"] { padding: 1px 0; border-color: transparent; background: transparent; color: var(--dsw-alias-label-tertiary); }
+.mega-model[data-mismatch="true"] { border-color: var(--dsw-alias-state-warn-primary); color: var(--dsw-alias-state-warn-primary); }
 
 /* Selected tree: identity, vital signs, and only the actions that apply. */
 .mega-tree-card { display: grid; gap: 14px; }

@@ -1,42 +1,10 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { OrganizationAdapter } from './helpers/scripted-adapter.js'
+import { ADVERTISED_MODELS as advertised, CATALOG_EFFORTS as efforts, RouteRecordingAdapter } from './helpers/scripted-adapter.js'
 import { createMegaRuntime, mountMegaClient, ownerPeer, waitForTask } from './helpers/runtime.js'
 
-const efforts = [{ id: 'low', name: 'Low' }, { id: 'high', name: 'High' }]
-const advertised = ['mock', 'mock-boss', 'mock-admin', 'mock-worker', 'mock-task']
-
 /** The scripted model plus a real advertised catalog and a per-call route log. */
-class RoleModelAdapter extends OrganizationAdapter {
-  constructor(options) {
-    super(options)
-    this.routes = []
-    this.catalog = [...advertised]
-  }
-
-  listModels(provider) {
-    return Promise.resolve(this.catalog.map(id => ({ provider, id, name: id })))
-  }
-
-  resolveModel(provider, model) {
-    return Promise.resolve({ provider, id: model, name: model, reasoning: { efforts, defaultEffort: 'low' } })
-  }
-
-  async *stream(options) {
-    this.routes.push({
-      sessionId: options.sessionId,
-      provider: options.provider,
-      model: options.model,
-      reasoningEffort: options.reasoningEffort ?? null,
-    })
-    yield* super.stream(options)
-  }
-
-  /** Every real model call one role made, in call order. */
-  callsFor(role) {
-    return this.routes.filter(entry => (this.roles.get(entry.sessionId) ?? 'boss') === role)
-  }
-}
+class RoleModelAdapter extends RouteRecordingAdapter {}
 
 /** A Boss that turns the user's model request into the structured task field. */
 class TaskModelAdapter extends RoleModelAdapter {

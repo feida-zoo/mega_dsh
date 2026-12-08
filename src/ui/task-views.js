@@ -16,6 +16,7 @@ import {
   statusTone,
   stringifyValue,
   taskBudget,
+  taskModelView,
 } from './model.js'
 
 /** Dense views never render a whole report; the details panel keeps the full text. */
@@ -55,6 +56,29 @@ export function createTaskViews(React) {
 
   function StatusDot({ tone }) {
     return h('span', { className: 'mega-status-dot', 'data-tone': tone, 'aria-hidden': true })
+  }
+
+  /**
+   * The model line every dense view carries: the route the native Session
+   * actually used, Mega's selected route until one exists, or the honest
+   * inheritance fallback. The full route stays in the tooltip.
+   */
+  function ModelTag({ task, t }) {
+    const view = taskModelView(task)
+    if (!view.selection) {
+      return view.kind === 'inherit'
+        ? h('span', { className: 'mega-model', 'data-kind': 'inherit' }, t('roleModelInherit'))
+        : null
+    }
+    const label = `${t(view.kind === 'actual' ? 'actualModel' : 'selectedModel')}: ${view.label}`
+    const description = view.mismatch ? `${label} · ${t('modelMismatch')}` : label
+    return h('span', {
+      className: 'mega-model',
+      'data-kind': view.kind,
+      'data-mismatch': view.mismatch ? 'true' : 'false',
+      title: description,
+      'aria-label': description,
+    }, view.short)
   }
 
   function ValuePre({ value }) {
@@ -140,6 +164,7 @@ export function createTaskViews(React) {
           }, progress)
         : null,
       h('div', { className: 'mega-task-meta' },
+        h(ModelTag, { task, t }),
         h('span', { title: task.assigneeId ?? undefined }, task.assigneeId ?? t('unassigned')),
         h('span', null, `${t('attempts')} ${task.attempt}/${task.retry?.maxAttempts ?? '—'}`),
         h('span', { title: task.executionEntityId ?? undefined }, t(`activity.${task.nativeActivity}`))),
@@ -236,6 +261,7 @@ export function createTaskViews(React) {
         h('span', { className: 'mega-org-topline' },
           h('span', { className: 'mega-role-badge', 'data-role': task.role }, t(`role.${task.role}`)),
           h(StatusBadge, { task, t }),
+          h(ModelTag, { task, t }),
           h('span', { className: 'mega-org-objective', title: task.objective }, task.objective)),
         progress
           ? h('span', {
@@ -263,7 +289,8 @@ export function createTaskViews(React) {
       },
         h('span', { className: 'mega-chart-topline' },
           h('span', { className: 'mega-role-badge', 'data-role': task.role }, t(`role.${task.role}`)),
-          h(StatusBadge, { task, t })),
+          h(StatusBadge, { task, t }),
+          h(ModelTag, { task, t })),
         h('span', { className: 'mega-chart-objective' }, task.objective),
         node.cyclic || node.orphan
           ? h('span', { className: 'mega-org-warning' }, node.cyclic ? t('cyclicReference') : t('orphanTask'))
@@ -364,6 +391,7 @@ export function createTaskViews(React) {
     DependencyChips,
     Kanban,
     LongText,
+    ModelTag,
     OrganizationTree,
     StatusBadge,
     StatusDot,

@@ -18,6 +18,7 @@ export function createDetailViews(React, views) {
     BudgetLine,
     DependencyChips,
     LongText,
+    ModelTag,
     StatusBadge,
     ValuePre,
     formatDate,
@@ -262,6 +263,7 @@ export function createDetailViews(React, views) {
           h('h2', null, task.objective),
           h('p', { className: 'mega-detail-id' },
             h('span', { className: 'mega-role-badge', 'data-role': task.role }, t(`role.${task.role}`)),
+            h(ModelTag, { task, t }),
             h('code', null, task.id))),
         h(StatusBadge, { task, t })),
       h('div', { className: 'mega-detail-columns' },
@@ -319,6 +321,7 @@ export function createDetailViews(React, views) {
                 [t('nativeActivity'), t(`activity.${task.nativeActivity}`)],
                 [t('executionEntity'), h('code', null, task.executionEntityId)],
                 [t('executionId'), h('code', null, task.executionId)],
+                [t('actualModel'), roleModelLabel(task.actualModel) ?? t('actualModelNone')],
                 ...task.role === 'boss'
                   ? []
                   : [[t('roleModel'), roleModelLabel(task.roleModel) ?? t('roleModelInherit')]],

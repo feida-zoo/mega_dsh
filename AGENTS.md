@@ -51,7 +51,7 @@ node scripts/inspect-session.js <sessionId> [...]
 | 路径 | 内容 |
 | --- | --- |
 | `src/core/` | 纯调度核心：`scheduler.js`（状态机、并发、依赖、预算、重试、取消、恢复）、`repository.js`、`errors.js`、`mock-executor.js`、`index.js`。时间与执行器可注入。 |
-| `src/host/` | Host 侧：`index.js` 插件入口、`agent.js` 模型可见工具、`service.js` 快照/动作/监督/预算设置、`subagent-executor.js` 原生 spawn、`repository.js` WAL、`remote.js`。 |
+| `src/host/` | Host 侧：`index.js` 插件入口、`agent.js` 模型可见工具、`service.js` 快照/动作/监督/预算设置、`session-models.js` 实际模型路由观察、`subagent-executor.js` 原生 spawn、`repository.js` WAL、`remote.js`。 |
 | `src/ui/` | 客户端视图：`board.js` 页面结构、`task-views.js` 组织树/看板/卡片/状态条、`details.js` 任务详情与最终交付、`settings.js` 预算设置、`mode.js` 开关与 Mega 标识、`model.js` 纯投影函数、`styles.js`、`locale.js`、`remote.js`。 |
 | `src/client.js` | 客户端入口与 Slot 注册。 |
 | `src/typert.js` | Host↔Client 远程契约。 |
@@ -71,6 +71,7 @@ node scripts/inspect-session.js <sessionId> [...]
 - **结算**：`mega_finalize` 返回精简结果（taskId/status/summary/error）；同一 Turn 已有可见回答时使用 `concludeTurn()`。
 - **顺序目标、一目标一棵树**：活跃树的后续追问仍属于当前目标；旧树终态后，新的真实用户消息创建独立 Boss 根。旧树结果不改写，委派/结算/依赖/预算按根 ID 隔离。
 - **调用者身份**：以精确的 `ToolRunContext.agent` 为准。
+- **看板模型行**：显示原生 Session 日志证明的实际路由（最新 `request/context`，思考等级取同一路由的 `request/header`）；实时 Session 直接折叠，冷 Session 经 `ctx.sessionQuery.inspectSession` 只读一次并缓存，读不到时回退到 Mega 选定路由，再没有就显示继承父级。实际路由与选定路由的 provider/model 不一致才算警告，思考等级不同不算。模型可见的 `mega_status` 不带实际路由。
 - **调度上限与超时**：层级、直接子任务数、全局 Agent 数、并发、尝试次数、超时的默认值都在 `cordis.patch.yml`。要点：等待后代的协调者不占用 Worker 准入名额；Admin 协调没有总时限，Worker 有执行期限。
 
 ## 6. UI 结构约定（改动时保持）
@@ -86,6 +87,7 @@ node scripts/inspect-session.js <sessionId> [...]
 其它约定：
 
 - Session 视图在单目标时不显示冗余 Boss 列表；多目标时提供历史树选择器，默认显示最新活动目标。全局看板保留。
+- 组织树（精简图与详细列表）、状态卡片和任务详情头部都带同一个模型标签；完整路由只在提示与详情里。
 - Mega 标识是输入框工具行里的胶囊，注册在 `conversation.input.left`（权限控件右侧）；Session 视图注册在 `conversation.view`（id `mega`）；全局入口是 `main` + `sidebar.panellist`。
 - 长文本（进度、报告摘要、结果数据）默认截断为摘要或折叠，全文在详情里。
 - 进度文字用中性色；黄色只用于真正的警告（阻塞、预算、循环引用、父任务缺失）。

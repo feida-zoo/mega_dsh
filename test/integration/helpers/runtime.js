@@ -16,9 +16,45 @@ import { apply as mountMegaHost, inject as megaHostInject, Config as MegaHostCon
 import { TYPERT, TYPERT_REMOTE } from '../../../src/typert.js'
 import { apply as installMegaTools } from '../../../src/host/agent.js'
 
+/**
+ * A Host session-query stand-in for cold logs. The real service is a separate
+ * Host package; Mega only needs one exact cold inspection, so the test runtime
+ * serves it from the same durable JSONL store the runtime already uses.
+ */
+function sessionQueryDouble(ctx) {
+  return {
+    async inspectSession(sessionId, read) {
+      let handle
+      try {
+        handle = await ctx.sessionPersistence.open(sessionId, 'read')
+      } catch (error) {
+        if (error?.name === 'SessionPersistenceNotFoundError') {
+          throw Object.assign(new Error(error.message), { code: 'SESSION_QUERY_SESSION_NOT_FOUND' })
+        }
+        throw error
+      }
+      try {
+        const events = []
+        let offset = 0
+        for (;;) {
+          const page = await handle.read(offset, 5000)
+          events.push(...page.events)
+          if (!page.events.length) break
+          offset += page.events.length
+        }
+        const context = events.filter(event => event.type === 'request/context').at(-1)?.data ?? null
+        const config = events.filter(event => event.type === 'request/header').at(-1)?.data?.header?.config ?? null
+        return read({ requestContext: () => context, requestHeader: () => config === null ? undefined : { config } })
+      } finally {
+        await handle.close()
+      }
+    },
+  }
+}
+
 /** Real DSH Host/AgentLoop/Session/Subagent runtime with a scripted model adapter. */
 export async function createMegaRuntime(t, adapter, config = {}) {
-  const { preset = 'standard', executionMode = 'mega', sessionId = 'boss-root', rootPath, resumeBoss = false, ...limits } = config
+  const { preset = 'standard', executionMode = 'mega', sessionId = 'boss-root', rootPath, resumeBoss = false, sessionQueryDouble: coldReads = false, ...limits } = config
   const root = rootPath ?? await mkdtemp(path.join(tmpdir(), 'mega-dsh-integration-'))
   const ctx = new Context()
   ctx.on('agent/error', ({ agent, error }) => t.diagnostic(`Native agent error ${agent.id}: ${String(error?.message ?? error)}`))
@@ -39,6 +75,7 @@ export async function createMegaRuntime(t, adapter, config = {}) {
   ctx.llm.registerAdapter(['mock'], adapter)
   await ctx.plugin(TypertRegistry)
   ctx.provide('remoteAccess', { decide: async () => ({ allowed: true }) })
+  if (coldReads) ctx.provide('sessionQuery', sessionQueryDouble(ctx))
   await ctx.plugin(TypertGatewayService, {})
   ctx.effect(() => ctx.typert.register(TYPERT))
   await ctx.plugin({ apply: mountMegaHost, inject: megaHostInject, Config: MegaHostConfig }, {

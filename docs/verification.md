@@ -6,8 +6,8 @@ The final local commands are run in isolated test harnesses and do not trigger a
 
 | Command | Result | Meaning |
 | --- | --- | --- |
-| `pnpm test` | **107 passed, 0 failed** | Deterministic scheduler, sequential-objective budget/dependency isolation, per-tree hot budgets, native parent replacement, durable Admin child barriers, admission guards for terminal parents / retry limits / exhausted budgets, settlement that includes Admin descendant disposal, pre-publication fallback, result-semantics, Session filtering/history selection, archive recovery, UI pure-function/view-structure, cross-Session anomaly isolation and pre-publication model-route projection unit tests |
-| `pnpm run test:integration` | **35 passed, 0 failed** | Real Cordis/AgentLoop/Session/Subagent/Remote runtime with scripted models on DSH `0.2.2-rc.5`, including nonblocking Boss interactivity, persisted budget settings, cross-fiber injection, native Admin replacement and timeout cleanup, pre-publication fallback, supervision presentation, per-role defaults and durable per-task model overrides |
+| `pnpm test` | **119 passed, 0 failed** | Deterministic scheduler, sequential-objective budget/dependency isolation, per-tree hot budgets, native parent replacement, durable Admin child barriers, admission guards for terminal parents / retry limits / exhausted budgets, settlement that includes Admin descendant disposal, pre-publication fallback, result-semantics, Session filtering/history selection, archive recovery, UI pure-function/view-structure, cross-Session anomaly isolation, pre-publication model-route projection and actual-route observer unit tests |
+| `pnpm run test:integration` | **37 passed, 0 failed** | Real Cordis/AgentLoop/Session/Subagent/Remote runtime with scripted models on DSH `0.2.2-rc.5`, including nonblocking Boss interactivity, persisted budget settings, cross-fiber injection, native Admin replacement and timeout cleanup, pre-publication fallback, supervision presentation, per-role defaults, durable per-task model overrides and actual-route reads from live and cold Session logs |
 | `pnpm run build` | Browser bundle generated successfully | `client.js` is rebuilt from `src/client.js` and UI modules |
 | `pnpm run check` | Syntax and minimum-version checks passed | Host, Client source, scripts and tests |
 | `npm pack --dry-run --json` | Package dry run succeeded | Host/Client/core/UI/docs included; nothing published |
@@ -49,6 +49,7 @@ Integration coverage:
 33. Paused child barrier: pausing a running Worker keeps the Admin's native execution alive (status `running`, no stored result); resuming it re-dispatches the Worker and the same tree reaches `succeeded`.
 34. Per-task model override: a Boss-supplied Admin route beats the configured Admin default in the real native model calls, the Worker default remains independent, and the requested task route survives a full runtime restart. A completed delegation replays its original response after the model leaves the catalog and the root is already finalized.
 35. Task route validation: `mega_delegate` exposes a strict model object, and an unknown provider, unadvertised model, unsupported effort or unknown route field is rejected before lazy Boss adoption creates any tree. A separate unit projection verifies pre-publication task/role routes and preservation of historical native inheritance.
+36. Actual routes: every task's board route equals the route its real model calls used, while the children are live, again after a full runtime restart reads their cold logs, and after a live Boss model change reaches the board without any task event.
 
 The integration model is **scripted**, not an actual model provider. It verifies native DSH runtime behavior, not model planning quality. The test carrier is not presented as browser proof.
 
@@ -258,6 +259,22 @@ The reported Session `session-2b698057-6e35-4f0e-93ef-2fed4d4f3d74` showed that 
 The final `0.1.20` bundle was installed through official `remove_bundle` / `install_bundle` with `application: applied`; both Mega Host fibers are active and the `conversation.view` Mega Slot is active. The reported Session was only read during diagnosis; no new user task was started there.
 
 `pnpm run build`, `pnpm run check`, **107 unit tests** and **35 isolated native integration tests** pass. The two objectives use scripted models in the real DSH runtime; this is not a real-model planning or browser E2E claim.
+
+### Actual model visibility on the board (0.1.21)
+
+The reported Session `session-2b698057-6e35-4f0e-93ef-2fed4d4f3d74` asked why the Mega board showed no model per agent. Read-only diagnosis: the only model line was a `Role model` row inside the collapsed `Task details` diagnostics, Boss tasks omitted it, and it showed Mega's selected route rather than the route the native Session actually used.
+
+Version 0.1.21 adds one model tag to the compact chart, the detailed organization list, every status card, and the task detail header:
+
+- The route comes from the native Session log: the latest resolved `request/context`, with the reasoning effort of the matching `request/header`. Live Sessions are folded directly; cold Sessions are read once through `ctx.sessionQuery.inspectSession` and cached, in the background, so the board snapshot stays synchronous.
+- Until a real route exists the tag shows Mega's selected route and then the honest inheritance fallback. A real route whose provider/model differs from the selected one is flagged; a differently resolved effort is not.
+- `request/header` and `request/context` events republish the board once per real change, and only for Sessions the board already shows. The model-visible `mega_status` shape is unchanged.
+
+Evidence: observer unit tests for live folding, cold caching, permanent versus retryable failures, the parallel limit and disposal; task-view and UI projection/view tests; and native integration tests that compare every task's actual route with the route the scripted adapter really received, live, after a restart, and after a live Boss route change. `pnpm run build`, `pnpm run check`, **119 unit tests** and **37 isolated native integration tests** pass. The cold-read integration path uses a `sessionQuery` stand-in over the same durable JSONL store, because the real service is a separate Host package; the running Profile provides the real service.
+
+The diagnostic script now prints `selectedModel` and `actualModel` per task. For the reported Session it confirms that the three art/UI Admins ran on `blue-region/MiniMax-M4` through their task override, the other Admins and every Worker ran on the `blue-region/volcengine/deepseek-v4.1-flash · max` role default, and the Boss Session itself is on `blue-region/MiniMax-M4 · max`. The Workers created by the art Admin did not inherit `MiniMax-M4`: a configured Worker role default takes precedence over parent inheritance, which is the documented order rather than a board defect.
+
+Installation of `0.1.21` waited until the reported Session's objective tree reached `succeeded`, then used official `remove_bundle` / `install_bundle` with `application: applied` and no warnings. Host Config lists `include:mega` (and `include:mega-agent` resolves), and the Client `conversation.view` Slot shows the Mega occupant (`id: mega`, order 20) as active. No other Mega tree was running at install time: the only non-terminal root in the profile was already paused and stayed paused, and the reported Session's two roots kept their `succeeded` results. The reported Session was only read during diagnosis; no user task was started there. Slot activation is registration evidence, not a visual or browser pass.
 
 ## Not executed
 

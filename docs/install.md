@@ -84,7 +84,9 @@ Replace the placeholders with a route available in this DSH Profile. The Boss sh
 
 The Host validates the route before creating the Boss or child task, persists it for retries and restart recovery, and passes it to native spawn as `agentOptions`. A model name written only in task prose has no routing effect. Provider/model nicknames are not automatically resolved, and an unknown route or unsupported effort is rejected. The same field works when an Admin creates Workers, so sibling Admins or Workers can use different models.
 
-Routing precedence is **task override → role default → parent inheritance**. This changes only the selected child, not the existing Boss or the global role defaults.
+Routing precedence is **task override → role default → parent inheritance**. This changes only the selected child, not the existing Boss or the global role defaults. Because a configured role default outranks inheritance, a Worker created by an Admin that was started with a task override uses the Worker role default unless that Admin passes its own task override for the Worker.
+
+Every Boss, Admin, and Worker row in the board shows the model that agent actually used. The value is read from that agent's own native Session log, so it stays correct after a restart and after a model change inside the Session. Until an agent has made a model call, the tag shows the route Mega selected for it, and a child with no selected route shows that it inherits its parent. A real route that differs from the selected one is highlighted. The full `provider/model · effort` route is in the tag tooltip and in the task details. The Boss line is its own Session's latest route, so every tree of one Session shows the same Boss model, including an older tree.
 
 Budgets gate admission. A completed task whose spend crossed the limit keeps its verified result and is flagged as over budget, and that tree admits no further work until the limit is raised. Agents cannot set per-task token budgets, because a guessed limit used to fail otherwise successful executions.
 

@@ -171,3 +171,38 @@ async function* text(value) {
   yield { type: 'usage', usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 } }
   yield { type: 'finish', reason: { kind: 'stop' } }
 }
+
+export const CATALOG_EFFORTS = [{ id: 'low', name: 'Low' }, { id: 'high', name: 'High' }]
+export const ADVERTISED_MODELS = ['mock', 'mock-boss', 'mock-admin', 'mock-worker', 'mock-task']
+
+/** The scripted model plus a real advertised catalog and a per-call route log. */
+export class RouteRecordingAdapter extends OrganizationAdapter {
+  constructor(options) {
+    super(options)
+    this.routes = []
+    this.catalog = [...ADVERTISED_MODELS]
+  }
+
+  listModels(provider) {
+    return Promise.resolve(this.catalog.map(id => ({ provider, id, name: id })))
+  }
+
+  resolveModel(provider, model) {
+    return Promise.resolve({ provider, id: model, name: model, reasoning: { efforts: CATALOG_EFFORTS, defaultEffort: 'low' } })
+  }
+
+  async *stream(options) {
+    this.routes.push({
+      sessionId: options.sessionId,
+      provider: options.provider,
+      model: options.model,
+      reasoningEffort: options.reasoningEffort ?? null,
+    })
+    yield* super.stream(options)
+  }
+
+  /** Every real model call one role made, in call order. */
+  callsFor(role) {
+    return this.routes.filter(entry => (this.roles.get(entry.sessionId) ?? 'boss') === role)
+  }
+}

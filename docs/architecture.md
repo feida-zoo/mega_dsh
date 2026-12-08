@@ -72,6 +72,17 @@ The Host validates every task route against the live LLM registry before lazy Bo
 - Saving a role default uses the same catalog validation as a task override. A rejected settings update changes nothing.
 - The board exposes `megaBoard.models()` (provider-grouped models with their advertised efforts) for the settings UI. Role defaults apply to roles created after the change; a running child keeps the route it started with.
 
+### What the board shows for each agent
+
+The board's model line is read from the authoritative native Session log, not from Mega's own record of what it requested:
+
+- The route is the Session's latest resolved `request/context` (the provider/model that actually served a request), with the reasoning effort of the `request/header` in force when that header describes the same provider/model. A route never mixes fields from the two events.
+- A live Session folds its own log, so the line is current. A Session that is no longer live (a settled child, a tree from another Host process) is read once through the Host `sessionQuery.inspectSession` and then cached; a finished log cannot change. Reads never resume or attach a cold Session, and the board snapshot stays synchronous: an unresolved cold route is read in the background and republished once it is known.
+- Until a real route exists, the line shows Mega's selected task/role route (marked as selected, not actual), and a child with neither route shows that it inherits its parent. A real route that differs from the selected one is flagged; a differently resolved effort is not a mismatch.
+- The Boss is the user's own root Session, so its line is that Session's latest route and it has no selected child route. Every tree of one Session therefore shows the same Boss route, including a historical tree whose work ran before a later model change.
+- `request/header` and `request/context` events of a Session the board already shows republish the board once per change; unrelated Sessions never do.
+- The model-visible `mega_status` keeps its existing shape and does not carry the actual route.
+
 ## Reporting and final delivery
 
 1. `mega_report` stores a self-contained report, evidence and artifact previews through `recordProgress`. It deliberately does **not** mark the task successful.

@@ -385,6 +385,44 @@ export function roleModelLabel(selection) {
     : `${selection.provider}/${selection.model}`
 }
 
+const routeOf = value => typeof value?.provider === 'string' && value.provider.length > 0
+  && typeof value?.model === 'string' && value.model.length > 0 ? value : null
+const sameRoute = (left, right) => left.provider === right.provider && left.model === right.model
+
+/**
+ * What one task's model line shows. The route the native Session actually
+ * used wins; Mega's selected route is the honest fallback until a real one
+ * exists, and a child without either one inherits its parent.
+ *
+ * `kind` is `actual`, `selected`, `inherit` (a child with no route yet), or
+ * `unknown` (the Boss Session's own route is not readable). `mismatch` marks a
+ * real route that differs from the route Mega selected for that execution;
+ * a differently resolved reasoning effort is not a mismatch.
+ */
+export function taskModelView(task) {
+  const actual = routeOf(task?.actualModel)
+  const selected = routeOf(task?.roleModel)
+  if (actual) {
+    return {
+      kind: 'actual',
+      selection: actual,
+      label: roleModelLabel(actual),
+      short: actual.reasoningEffort ? `${actual.model} · ${actual.reasoningEffort}` : actual.model,
+      mismatch: Boolean(selected) && !sameRoute(actual, selected),
+    }
+  }
+  if (selected) {
+    return {
+      kind: 'selected',
+      selection: selected,
+      label: roleModelLabel(selected),
+      short: selected.reasoningEffort ? `${selected.model} · ${selected.reasoningEffort}` : selected.model,
+      mismatch: false,
+    }
+  }
+  return { kind: task?.role === 'boss' ? 'unknown' : 'inherit', selection: null, label: null, short: null, mismatch: false }
+}
+
 export function catalogGroups(catalog) {
   return Array.isArray(catalog?.groups) ? catalog.groups : []
 }

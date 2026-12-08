@@ -4,6 +4,7 @@ import { TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
 import { z } from 'zod'
 import { Scheduler } from '../core/scheduler.js'
 import { DshTaskRepository, storageKey } from './repository.js'
+import { SessionModelObserver } from './session-models.js'
 import { SubagentExecutor } from './subagent-executor.js'
 import { markRemote } from './remote.js'
 
@@ -131,6 +132,15 @@ export class MegaService extends TypertRemoteService {
       this.roleModels = normalizeRoleModels(null)
     }
     this.executor = new SubagentExecutor(this.hostCtx, this)
+    // Actual model routes come from the native Session logs, never from Mega's
+    // own record of what it requested. Cold logs are read in the background so
+    // the board snapshot stays synchronous.
+    this.sessionModels = new SessionModelObserver({
+      sessions: this.hostCtx.sessions,
+      query: () => this.hostCtx.get('sessionQuery'),
+      onChanged: () => this.scheduleModelPublish(),
+      onError: (scope, error) => this.logError(scope, error),
+    })
     this.scheduler = new Scheduler({
       repository: this.repository,
       executor: this.executor,
@@ -195,6 +205,9 @@ export class MegaService extends TypertRemoteService {
     if (this.closed) return
     this.closed = true
     this.unsubscribeScheduler?.()
+    this.sessionModels?.dispose()
+    clearTimeout(this.modelPublishTimer)
+    this.modelPublishTimer = undefined
     const tasks = await this.scheduler.listTasks()
     for (const task of tasks.filter(task => task.parentId === null && !terminal.has(task.status))) {
       await this.scheduler.pause(task.id, { recursive: true, reason: 'Mega plugin unloading' }).catch(error => this.logError('unload', error))
@@ -298,6 +311,11 @@ export class MegaService extends TypertRemoteService {
 
   async onSessionEvent(session, event) {
     this.executor.observeSessionEvent(session, event)
+    // A route event changes what the board shows for a Session it already
+    // displays; an unrelated Session must never republish the board.
+    if ((event.type === 'request/header' || event.type === 'request/context') && this.sessionModels.refresh(session.id)) {
+      this.scheduleModelPublish()
+    }
     if (event.type !== 'user/message' || event.data.source.kind !== 'user') return
     if (session.header.origin === 'subagent') return
     await this.lockMode(session)
@@ -831,7 +849,14 @@ export class MegaService extends TypertRemoteService {
     return { accepted: true, value: clone(value) }
   }
 
-  taskView(task) {
+  /**
+   * One task as the board and the model-visible tools see it.
+   * @param {object} task authoritative scheduler task
+   * @param {{ actual?: boolean }} [options] `actual` adds the model route the
+   *   native Session actually used; the model-visible status keeps its own
+   *   smaller shape.
+   */
+  taskView(task, { actual = false } = {}) {
     const active = task.executionId ? this.executionById.has(task.executionId) : false
     const native = [...task.progressReports ?? []].reverse().find(report => report.data?.kind === 'native_execution')
     // Before publication, show the selected child task/role route instead of
@@ -842,18 +867,22 @@ export class MegaService extends TypertRemoteService {
       : task.role === 'admin' || task.role === 'worker'
         ? task.model ?? this.roleModels[task.role] ?? null
         : null
+    // The Boss is the user's own root Session; every other role executes as
+    // the native child recorded by its latest publication.
+    const sessionId = task.role === 'boss' ? task.sessionId : native?.data?.childId ?? null
     return {
       ...clone(task),
       bossSessionId: task.sessionId,
       executionEntityId: native?.data?.childId ?? null,
       roleModel: clone(selectedModel),
+      ...actual ? { actualModel: clone(this.sessionModels?.routeOf(sessionId) ?? null) } : {},
       nativeActivity: active ? 'running' : task.executionId ? 'published' : 'inactive',
       progress: task.progressReports?.at(-1)?.summary ?? null,
     }
   }
 
   currentSnapshot() {
-    const tasks = this.repository.snapshot().tasks.map(task => this.taskView(task))
+    const tasks = this.repository.snapshot().tasks.map(task => this.taskView(task, { actual: true }))
     const roots = tasks.filter(task => task.parentId === null)
     const trees = roots.map(root => {
       const members = treeMembers(tasks, root)
@@ -897,6 +926,16 @@ export class MegaService extends TypertRemoteService {
     const revision = this.revision
     void this.domain.global.set({ revision }).catch(error => this.logError('revision', error))
     this.publish(this.currentSnapshot())
+  }
+
+  /** Coalesce route resolutions and route events into one board publication. */
+  scheduleModelPublish() {
+    if (this.closed || this.modelPublishTimer) return
+    this.modelPublishTimer = setTimeout(() => {
+      this.modelPublishTimer = undefined
+      this.stateChanged()
+    }, 0)
+    this.modelPublishTimer.unref?.()
   }
 
   publish(snapshot) { for (const listener of this.listeners) listener(snapshot) }

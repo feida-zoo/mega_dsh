@@ -1,7 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createMegaBoard } from '../../src/ui/board.js'
-import { formatNumber } from '../../src/ui/task-views.js'
+import { createDetailViews } from '../../src/ui/details.js'
+import { createTaskViews, formatNumber } from '../../src/ui/task-views.js'
 import { collectWhere, materialize, reactStub, text } from './helpers/view-harness.js'
 
 const t = key => key
@@ -198,4 +199,56 @@ test('task details keep diagnostics collapsed and primary content open', () => {
   assert.ok(!titles.includes('objective'), 'the header already is the objective, so it is not repeated')
   assert.match(text(byClass(view, 'mega-detail-header')[0]), /Objective root/)
   assert.equal(byClass(view, 'mega-detail-columns').length, 1)
+})
+
+test('every dense view carries the model each agent actually used', () => {
+  const boss = makeTask('root', {
+    role: 'boss', status: 'running', childIds: ['a', 'w', 'p'],
+    actualModel: { provider: 'mock', model: 'mock-boss', reasoningEffort: 'max' },
+  })
+  const admin = makeTask('a', {
+    role: 'admin', parentId: 'root', status: 'running',
+    actualModel: { provider: 'mock', model: 'mock-actual' },
+    roleModel: { provider: 'mock', model: 'mock-selected' },
+  })
+  const worker = makeTask('w', {
+    role: 'worker', parentId: 'a', status: 'running', metadata: { order: 1 },
+    roleModel: { provider: 'mock', model: 'mock-worker' },
+  })
+  const pending = makeTask('p', { role: 'worker', parentId: 'a', status: 'pending', metadata: { order: 2 } })
+  const tree = makeTree([boss, admin, worker, pending])
+  const view = renderBoard({ trees: [tree], sessionId: 'session-a' })
+
+  const tags = node => collectWhere(node, candidate => candidate.props.className === 'mega-model')
+    .map(tag => `${tag.props['data-kind']}:${tag.props['data-mismatch'] ?? '-'}:${text(tag).trim()}`)
+  const expected = ['actual:false:mock-boss · max', 'actual:true:mock-actual', 'selected:false:mock-worker', 'inherit:-:roleModelInherit']
+
+  // The compact organization chart, the status cards, and the detail header.
+  assert.deepEqual(byClass(view, 'mega-chart-node').map(tags), expected.map(line => [line]))
+  // Cards follow the seven-status order, then priority, order, creation, and ID.
+  assert.deepEqual(byClass(view, 'mega-task-card').map(tags), [
+    ['inherit:-:roleModelInherit'], ['actual:true:mock-actual'], ['actual:false:mock-boss · max'], ['selected:false:mock-worker'],
+  ])
+  assert.deepEqual(tags(byClass(view, 'mega-detail-id')[0]), ['actual:false:mock-boss · max'])
+
+  const adminTag = tags(byClass(view, 'mega-chart-node')[1])
+  assert.equal(adminTag.length, 1)
+  const tooltip = collectWhere(byClass(view, 'mega-chart-node')[1], candidate => candidate.props.className === 'mega-model')[0].props.title
+  assert.equal(tooltip, 'actualModel: mock/mock-actual · modelMismatch')
+
+  // The detailed organization list shows the same lines.
+  const detailed = { ...reactStub(), useState: initial => [initial === 'compact' ? 'detailed' : initial, () => {}] }
+  const list = materialize(createTaskViews(detailed).OrganizationTree({ tree, selectedTaskId: null, onSelect: () => {}, t }))
+  assert.deepEqual(byClass(list, 'mega-org-node').map(tags), expected.map(line => [line]))
+
+  // The details keep both facts apart: what ran, and what Mega selected.
+  const React = reactStub()
+  const { TaskDetails } = createDetailViews(React, createTaskViews(React))
+  const details = materialize(TaskDetails({ task: admin, tree, t, locale: 'en', run: () => {}, pending: null }))
+  const facts = text(byClass(details, 'mega-definition-list')[0]).replace(/\s+/g, ' ')
+  assert.match(facts, /actualModel mock\/mock-actual/)
+  assert.match(facts, /roleModel mock\/mock-selected/)
+  const bossFacts = text(byClass(materialize(TaskDetails({ task: boss, tree, t, locale: 'en', run: () => {}, pending: null })), 'mega-definition-list')[0]).replace(/\s+/g, ' ')
+  assert.match(bossFacts, /actualModel mock\/mock-boss · max/)
+  assert.doesNotMatch(bossFacts, /roleModel /, 'the Boss has no selected child route')
 })

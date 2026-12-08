@@ -141,6 +141,26 @@ export const styles = String.raw`
 .mega-role-badge[data-role="boss"] { border-color: var(--dsw-alias-brand-primary); background: var(--dsw-alias-brand-primary); color: var(--dsw-alias-bg-base); }
 .mega-role-badge[data-role="admin"] { border-color: var(--dsw-alias-brand-primary); color: var(--dsw-alias-brand-primary); }
 
+/* Model vocabulary: the route a native Session actually used, or Mega's selected route until one exists. */
+.mega-model {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  padding: 1px 7px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  border: 1px solid var(--dsw-alias-border-l1);
+  border-radius: 999px;
+  color: var(--dsw-alias-label-secondary);
+  background: var(--dsw-alias-bg-base);
+  font-size: 11px;
+  line-height: 1.5;
+}
+.mega-model[data-kind="selected"] { border-style: dashed; }
+.mega-model[data-kind="inherit"] { padding: 1px 0; border-color: transparent; background: transparent; color: var(--dsw-alias-label-tertiary); }
+.mega-model[data-mismatch="true"] { border-color: var(--dsw-alias-state-warn-primary); color: var(--dsw-alias-state-warn-primary); }
+
 /* Selected tree: identity, vital signs, and only the actions that apply. */
 .mega-tree-card { display: grid; gap: 14px; }
 .mega-tree-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }

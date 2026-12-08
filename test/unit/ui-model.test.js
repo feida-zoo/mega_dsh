@@ -37,6 +37,7 @@ import {
   summarizeTree,
   taskActionRequest,
   taskBudget,
+  taskModelView,
   treesForSession,
 } from '../../src/ui/model.js'
 
@@ -463,6 +464,27 @@ test('role model requests carry a complete route or clear the role default', () 
   })
   // Clearing a role default never needs a route.
   assert.equal(roleModelRequest({ commandId: 'c6', role: 'root', mode: 'inherit' }).ok, true)
+})
+
+test('the model line prefers the actual route, falls back to the selected one, and flags a real mismatch', () => {
+  const actual = { provider: 'mock', model: 'mock-actual', reasoningEffort: 'high' }
+  assert.deepEqual(taskModelView({ role: 'admin', actualModel: actual, roleModel: { provider: 'mock', model: 'mock-actual' } }), {
+    kind: 'actual', selection: actual, label: 'mock/mock-actual · high', short: 'mock-actual · high', mismatch: false,
+  })
+  // A differently resolved effort is not a routing mismatch.
+  assert.equal(taskModelView({ role: 'admin', actualModel: actual, roleModel: { provider: 'mock', model: 'mock-actual', reasoningEffort: 'low' } }).mismatch, false)
+  const mismatch = taskModelView({ role: 'admin', actualModel: { provider: 'mock', model: 'mock-actual' }, roleModel: { provider: 'mock', model: 'mock-selected' } })
+  assert.equal(mismatch.kind, 'actual')
+  assert.equal(mismatch.mismatch, true)
+  assert.equal(mismatch.short, 'mock-actual')
+
+  assert.deepEqual(taskModelView({ role: 'worker', actualModel: null, roleModel: { provider: 'mock', model: 'mock-worker' } }), {
+    kind: 'selected', selection: { provider: 'mock', model: 'mock-worker' }, label: 'mock/mock-worker', short: 'mock-worker', mismatch: false,
+  })
+  assert.deepEqual(taskModelView({ role: 'worker' }), { kind: 'inherit', selection: null, label: null, short: null, mismatch: false })
+  assert.equal(taskModelView({ role: 'boss' }).kind, 'unknown', 'the Boss has no selected child route to fall back to')
+  assert.equal(taskModelView({ role: 'admin', actualModel: { provider: 'mock' } }).kind, 'inherit', 'a partial route is not a route')
+  assert.equal(taskModelView(null).kind, 'inherit')
 })
 
 test('role model labels and catalog projections never invent a route', () => {
