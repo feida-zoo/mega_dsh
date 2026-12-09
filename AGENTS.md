@@ -22,7 +22,8 @@
 - 样式只用 `--dsw-alias-*` 主题 token。
 - 视觉验收只能用 DSH 的 **browser-use** 工具（Playwright MCP，工具名 `mcp__playwright-mcp__*`）在**已连接浏览器的 Session** 里完成：真正截图或读取页面之后，才可以声称验收过。
   - browser-use 只在 Session **创建或恢复时**接入；配置生效前就已存在的 Session 没有浏览器工具，需要新建 Session（或卸载后恢复）。
-  - `mode: launch` 启动的是全新的无头 Chrome，没有 Web GUI 的登录 Cookie。要验收真实看板，需要用 `mode: attach` 接已登录的浏览器，或由用户提供带启动令牌的 URL；**不要自行搜寻认证令牌**。
+  - `mode: launch` 启动的是全新的无头 Chrome，没有 Web GUI 的登录 Cookie，裸开 `http://127.0.0.1:<port>` 会返回 401。要验收真实看板有三条路，按顺序试：用 `mode: attach` 接已登录的浏览器；读 `dsh web` 自己的启动 URL（见下条）；或由用户提供带令牌的 URL。**除此之外不要搜寻任何认证信息**（API key、账号 token、Cookie 等一律不碰）。
+  - **允许读取 `dsh web` 的启动令牌**：`dsh web` 每次启动都会把带令牌的 URL 打到自己的 stdout，Host 的 stdout 落在 `~/.dsh/logs/web-agent.log`（每行 `dsh web: http://127.0.0.1:<port>/?token=…`，最后一次启动是文件里最后一行）。用 browser-use 打开这个 URL 就能在无头 Chrome 里验收真实 GUI，不需要用户复制粘贴。令牌只用于本机 GUI 验收：不写进仓库、文档、截图或回复，不外传。
   - 截图需要支持图像的模型路由。
   - 仍然禁止用 React/DOM 模拟、静态 HTML 或截图脚手架冒充对运行中插件的验证。
 
@@ -116,7 +117,8 @@ node scripts/inspect-session.js <sessionId> [...]
 - 安装：`plugin_manager` 的 `install_bundle`，目标为项目绝对路径；卸载 `remove_bundle`；只禁用用 `set_bundle`。
 - 判断是否生效：看返回的 `application` 与 `warnings`，再用 `cordis_inspect_query` 查 Host Config 和 Client Slots。Slot 激活只是注册证据，不是视觉证明。
 - 客户端改动后需要刷新页面（未运行 `dev:web` 时 HMR 不会自动重载）；不要另起 Web 服务器。
-- 视觉验收：在连接了 browser-use 的 Session 里，用 `mcp__playwright-mcp__*` 打开真实 GUI 页面截图检查（浅色、深色主题各一次），把结论写进 `docs/verification.md`；没有截图就不写"已验收"。
+- 视觉验收：在连接了 browser-use 的 Session 里，用 `mcp__playwright-mcp__*` 打开真实 GUI 页面截图检查（浅色、深色主题各一次），把结论写进 `docs/verification.md`；没有截图就不写"已验收"。证据图放 `artifacts/`（不提交）。
+- GUI 验收流程：`browser_navigate` 打开 `~/.dsh/logs/web-agent.log` 里最后一行的 `dsh web:` URL → 页面出现后先看 `browser_console_messages` 有没有报错 → 逐个视图截图（全局看板、Session 的 Mega 页）→ 需要计时就用 `browser_run_code_unsafe` 在页面里轮询 DOM → 结束前 `browser_close`。测完把"测了什么、看到什么、耗时多少"写进 `docs/verification.md`；只读页面和截图，不点会改数据的操作（取消任务、改设置），除非用户要求。
 
 ## 10. Git
 

@@ -135,6 +135,14 @@ A Mega Session owns one Boss tree, and `addSubtasks` rejects a terminal parent. 
 
 Two live Mega Sessions shared the single global `maxConcurrent = 4` pool. One tree's Admins that had not delegated yet occupied slots as leaf executions, so the other tree ran one Worker at a time and its two lower-priority Admins never started. `maxConcurrent` is removed: the scheduler starts every ready task in one pass, highest priority first. DSH still admits only `subagent.maxActiveSubagents` (default 8) live native children per root Session; a start beyond it waits for a slot — the executor retries on `ACTIVATION_LIMIT_REACHED` and the board shows the execution as queued — and never fails the task or consumes an attempt. A real native integration test proves the queue at capacity 2.
 
+### Live GUI check on 2026-12-09
+
+The user authorized reading the `dsh web` launch token, so the real Web GUI was opened through browser-use (Playwright MCP) in a headless Chrome and checked after a Host restart. Evidence is kept under the ignored `artifacts/diag/` (`gui-session-mega-light.png`, `gui-session-mega-dark.png`, `gui-global-settings-dark.png`).
+
+- Global board: live connection, no connection error, four trees, and **单树 Agent 上限** shows its current value with a working save action.
+- Session board: live connection in both themes; the ended tree shows the neutral "finished with failed tasks" record instead of the actionable alert. No Mega console errors; the only two console errors are DSH's own `/api/changes.summary` 404s.
+- Timing in that browser: first open of the ohsteam Session board 139 ms, Tether Session board 72–89 ms once the Session was idle, reopen from cache 1–2 ms with no connecting placeholder. Opening the Tether board immediately after opening its Session took 982 ms, because the conversation history was still rendering on the same page. The global board carries every task (4.5 MB), so its first open in a fresh page shows the connecting placeholder for about half a second.
+
 ### Session-scoped board snapshots and coalesced publications
 
 Opening a Mega Session board rebuilt and shipped every task of every tree, and then read the whole Session log of every task to show actual model routes. On the live Profile that was 121 tasks (4.5 MB JSON, about 16 ms to rebuild and serialize) and 155 cold Session logs (74.7 MB compressed; the largest read, 3.3 MB, took about 140 ms), with one more full snapshot pushed for each completed read. That work ran on the Host while the Web GUI loaded the same Session's history.
