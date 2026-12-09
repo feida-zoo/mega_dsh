@@ -128,6 +128,10 @@ Change these through the plugin's normal Config editor or an explicit user-owned
 
 Mega has no concurrency cap: every ready task starts immediately, parents before their own children, in priority order. The only capacity is DSH's own `subagent.maxActiveSubagents` (default 8 live native children per root Session). A start beyond it waits for a slot — the board shows **等待启动** — and never fails the task. The former `maxConcurrent` key is removed.
 
+## After changing the Host↔Client contract
+
+DSH's `typert-loader` imports a package's `src/typert.js` once per Host process and keeps it. Reinstalling the bundle reloads the plugin code and its Config schema, but **not** the Typert descriptor. After any change to `src/typert.js` (new method, new parameter, new action type, new snapshot field), restart the DSH Host and refresh the page. Until then the running Host answers with its old descriptor: new actions are rejected, new snapshot fields are absent, and a Client that sends a new argument gets `args fields do not match the descriptor`. The board falls back to the unscoped calls in that case, so it stays usable.
+
 ## Uninstall
 
 Use official `remove_bundle` with target `@mega-dsh/mega`:

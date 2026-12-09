@@ -1,13 +1,29 @@
 import { errorMessage } from './model.js'
 
+/**
+ * The Host caches a package's Typert descriptor for the lifetime of its process,
+ * so a Client built against a newer contract can meet an older Host. A scope
+ * argument the Host does not declare is rejected as an invalid argument; the
+ * board then falls back to the unscoped calls instead of showing an error.
+ */
+const scopeUnsupported = error => error?.code === 'gateway/arguments-invalid'
+
 /** React is supplied by the ModuleLoader factory; no second React is bundled. */
 export function createBoardHooks(React) {
-  function useBoardSnapshot(remote) {
+  /**
+   * The last snapshot per scope, so returning to the board paints the known
+   * state immediately instead of flashing "connecting" while the first frame
+   * of a new stream arrives.
+   */
+  const lastSnapshot = new Map()
+
+  function useBoardSnapshot(remote, sessionId = undefined) {
+    const scope = typeof sessionId === 'string' && sessionId.length > 0 ? sessionId : ''
     const [reloadKey, setReloadKey] = React.useState(0)
     const [state, setState] = React.useState({
-      loading: true,
+      loading: !lastSnapshot.has(scope),
       connected: false,
-      snapshot: null,
+      snapshot: lastSnapshot.get(scope) ?? null,
       error: null,
     })
 
@@ -19,6 +35,34 @@ export function createBoardHooks(React) {
       let retryTimer = null
       let retryAttempt = 0
 
+      // The mounted descriptor declares one business argument plus the signal,
+      // so the global board passes an explicit undefined scope. A Host whose
+      // descriptor predates the scope declares only the signal.
+      const readSnapshot = async () => {
+        const scoped = await remote.snapshot(sessionId, controller.signal)
+        if (scoped.ok || scope === '' || !scopeUnsupported(scoped.error)) return scoped
+        return remote.snapshot(controller.signal)
+      }
+      const openStream = () => {
+        const current = remote.watch(sessionId, controller.signal)
+        if (scope === '') return { iterate: current, dispose: () => current.dispose() }
+        let fallback = null
+        return {
+          iterate: (async function* () {
+            try {
+              yield * current
+            } catch (error) {
+              if (!scopeUnsupported(error)) throw error
+              fallback = remote.watch(controller.signal)
+              yield * fallback
+            }
+          })(),
+          dispose: () => {
+            current.dispose()
+            fallback?.dispose()
+          },
+        }
+      }
       const disposeStream = () => {
         stream?.dispose()
         stream = null
@@ -64,9 +108,10 @@ export function createBoardHooks(React) {
         // cannot be missed.
         if (reread) {
           try {
-            const result = await remote.snapshot(controller.signal)
+            const result = await readSnapshot()
             if (!active || ownsGeneration !== generation) return
             if (!result.ok) throw result.error
+            if (result.value.revision >= (lastSnapshot.get(scope)?.revision ?? -1)) lastSnapshot.set(scope, result.value)
             update(previous => ({
               ...previous,
               loading: false,
@@ -81,10 +126,11 @@ export function createBoardHooks(React) {
         }
 
         try {
-          stream = remote.watch(controller.signal)
-          for await (const snapshot of stream) {
+          stream = openStream()
+          for await (const snapshot of stream.iterate) {
             if (!active || ownsGeneration !== generation) break
             retryAttempt = 0
+            if (snapshot.revision >= (lastSnapshot.get(scope)?.revision ?? -1)) lastSnapshot.set(scope, snapshot)
             update(previous => ({
               loading: false,
               connected: true,
@@ -111,7 +157,7 @@ export function createBoardHooks(React) {
         retryTimer = null
         disposeStream()
       }
-    }, [remote, reloadKey])
+    }, [remote, scope, reloadKey])
 
     const reload = React.useCallback(() => setReloadKey(value => value + 1), [])
     return { ...state, reload }

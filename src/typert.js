@@ -66,10 +66,15 @@ const actionSchema = z.strictObject({
 const json = (name, schema) => ({
   mode: 'strict', typeSymbol: `@mega-dsh/mega#${name}`, create: () => schema,
 })
+/** Optional scope: a Session view only needs that Session's trees and binding. */
+const sessionScope = {
+  name: 'sessionId', wire: 'sessionId', source: 'json', acceptsUndefined: true,
+  codec: json('SessionScope', z.string()), strictCodec: json('SessionScopeStrict', z.string()),
+}
 const methods = {
   'megaBoard/snapshot': {
-    service: 'megaBoard', description: 'Read the authoritative Mega board snapshot.',
-    invocation: { kind: 'direct' }, parameters: [], cancellation: { parameter: 'signal' },
+    service: 'megaBoard', description: 'Read the authoritative Mega board snapshot, optionally scoped to one root Session.',
+    invocation: { kind: 'direct' }, parameters: [sessionScope], cancellation: { parameter: 'signal' },
     result: json('Snapshot', snapshotSchema),
   },
   'megaBoard/action': {
@@ -87,8 +92,8 @@ const methods = {
     result: json('ModelCatalog', modelCatalogSchema),
   },
   'megaBoard/watch': {
-    service: 'megaBoard', description: 'Stream authoritative Mega board snapshots.',
-    invocation: { kind: 'direct' }, mode: 'stream', parameters: [], cancellation: { parameter: 'signal' },
+    service: 'megaBoard', description: 'Stream authoritative Mega board snapshots, optionally scoped to one root Session.',
+    invocation: { kind: 'direct' }, mode: 'stream', parameters: [sessionScope], cancellation: { parameter: 'signal' },
     result: json('Snapshot', snapshotSchema),
   },
   'megaBoard/mode': {
@@ -116,10 +121,10 @@ export const TYPERT = {
       description: 'Authoritative Mega task-tree snapshots and scheduler operations.',
       tags: [],
       members: [
-        { kind: 'method', name: 'snapshot', signature: 'snapshot(signal?: AbortSignal): MegaSnapshot' },
+        { kind: 'method', name: 'snapshot', signature: 'snapshot(sessionId?: string, signal?: AbortSignal): MegaSnapshot' },
         { kind: 'method', name: 'action', signature: 'action(request: MegaBoardAction, signal?: AbortSignal): MegaActionResult' },
         { kind: 'method', name: 'models', signature: 'models(signal?: AbortSignal): MegaModelCatalog' },
-        { kind: 'method', name: 'watch', signature: 'watch(signal?: AbortSignal): AsyncIterable<MegaSnapshot>' },
+        { kind: 'method', name: 'watch', signature: 'watch(sessionId?: string, signal?: AbortSignal): AsyncIterable<MegaSnapshot>' },
         { kind: 'method', name: 'mode', signature: 'mode(sessionId: SessionId, signal?: AbortSignal): MegaModeBinding' },
         { kind: 'method', name: 'selectMode', signature: 'selectMode(request: MegaModeRequest, signal?: AbortSignal): MegaModeBinding' },
       ],

@@ -263,7 +263,7 @@ test('role model payloads pass the strict Host and Client Typert boundaries', { 
   const models = await client.remote.megaBoard.models()
   assert.equal(models.ok, true)
   assert.deepEqual(models.value.groups[0].models[2].reasoning.efforts.map(effort => effort.id), ['low', 'high'])
-  const snapshot = await client.remote.megaBoard.snapshot()
+  const snapshot = await client.remote.megaBoard.snapshot(undefined)
   assert.deepEqual(snapshot.value.settings.roleModels.worker, { provider: 'mock', model: 'mock-worker' })
   await client.unmount()
 })

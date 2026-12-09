@@ -113,6 +113,32 @@ test('budget defaults and per-tree overrides are idempotent and survive restart'
   await restarted.ctx.fiber.dispose()
 })
 
+test('a Session-scoped snapshot and watch carry only that Session', { timeout: 15000 }, async t => {
+  const { ctx, service, boss } = await createMegaRuntime(t, new OrganizationAdapter())
+  await service.ensureBoss(boss, 'Scoped objective')
+  const second = await ctx.agentLoop.create('second-root', { provider: 'mock', model: 'mock' }, { cwd: process.cwd() })
+  await service.selectMode({ sessionId: second.id, executionMode: 'mega', commandId: 'test-mode:second-root' }, t.signal)
+  await service.ensureBoss(second, 'Other objective')
+  const base = { peer: ownerPeer(ctx, t.signal), signal: t.signal }
+  const invoke = (method, args) => ctx.typertGateway.invoke({ ...base, namespace: 'megaBoard', method, args })
+
+  const scoped = await invoke('snapshot', { sessionId: boss.id })
+  assert.deepEqual(scoped.trees.map(tree => tree.bossSessionId), [boss.id])
+  assert.deepEqual(scoped.bindings.map(binding => binding.sessionId), [boss.id])
+  const everything = await invoke('snapshot', {})
+  assert.deepEqual(everything.trees.map(tree => tree.bossSessionId).sort(), [boss.id, second.id].sort())
+  assert.equal(everything.bindings.length, 2)
+
+  const stream = await ctx.typertGateway.stream({ ...base, namespace: 'megaBoard', method: 'watch', args: { sessionId: second.id } })
+  const iterator = stream[Symbol.asyncIterator]()
+  const first = (await iterator.next()).value
+  assert.deepEqual(first.trees.map(tree => tree.bossSessionId), [second.id])
+  await service.action({ type: 'pause', taskId: `boss:${boss.id}`, commandId: 'scoped-pause' }, t.signal)
+  const next = (await iterator.next()).value
+  assert.deepEqual(next.trees.map(tree => tree.bossSessionId), [second.id], 'a publication for another Session stays scoped')
+  await iterator.return()
+})
+
 test('official Client $mount installs callable megaBoard namespace', { timeout: 15000 }, async t => {
   const { ctx, service, boss } = await createMegaRuntime(t, new OrganizationAdapter())
   const root = await service.ensureBoss(boss, 'Client mount objective')
@@ -144,9 +170,14 @@ test('official Client $mount installs callable megaBoard namespace', { timeout: 
   await client.plugin(TypertRegistry)
   await client.plugin(ClientGateway)
   const unmount = await client.remote.$mount(TYPERT_REMOTE)
-  const result = await client.remote.megaBoard.snapshot()
+  const result = await client.remote.megaBoard.snapshot(undefined)
   assert.equal(result.ok, true)
   assert.equal(result.value.trees[0].rootTaskId, root.id)
+  // The mounted descriptor takes one business argument plus the signal, so an
+  // explicit empty scope and a real Session scope both reach the Host.
+  const scoped = await client.remote.megaBoard.snapshot(boss.id)
+  assert.equal(scoped.ok, true, JSON.stringify(scoped))
+  assert.deepEqual(scoped.value.trees.map(tree => tree.bossSessionId), [boss.id])
   const action = await client.remote.megaBoard.action({ type: 'pause', taskId: root.id, commandId: 'client-pause' })
   assert.equal(action.ok, true)
   assert.equal(action.value.value.paused, true)

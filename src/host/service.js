@@ -21,6 +21,9 @@ const domainSpec = {
   },
 }
 const clone = value => value === undefined ? undefined : structuredClone(value)
+/** Scheduler events publish at most this often; route changes wait longer. */
+const PUBLISH_DEBOUNCE_MS = 80
+const MODEL_PUBLISH_DEBOUNCE_MS = 500
 const textContent = content => typeof content === 'string'
   ? content
   : (content ?? []).filter(block => block?.type === 'text').map(block => block.text).join('\n')
@@ -98,7 +101,7 @@ export class MegaService extends TypertRemoteService {
       tokenBudget: config.tokenBudget ?? null,
       allowNestedAdmins: config.allowNestedAdmins ?? false,
     }
-    this.listeners = new Set()
+    this.watchers = new Set()
     this.taskByAgent = new Map()
     this.executionById = new Map()
     this.executionHistory = new Map()
@@ -221,14 +224,16 @@ export class MegaService extends TypertRemoteService {
     this.sessionModels?.dispose()
     clearTimeout(this.modelPublishTimer)
     this.modelPublishTimer = undefined
+    clearTimeout(this.publishTimer)
+    this.publishTimer = undefined
     const tasks = await this.scheduler.listTasks()
     for (const task of tasks.filter(task => task.parentId === null && !terminal.has(task.status))) {
       await this.scheduler.pause(task.id, { recursive: true, reason: 'Mega plugin unloading' }).catch(error => this.logError('unload', error))
     }
     for (const listener of this.executionListeners) listener({ closed: true })
     this.executionListeners.clear()
-    for (const listener of this.listeners) listener(undefined)
-    this.listeners.clear()
+    for (const watcher of [...this.watchers]) watcher.close()
+    this.watchers.clear()
     for (const dispose of this.promptDisposers.values()) dispose()
     this.promptDisposers.clear()
     for (const dispose of this.toolRestrictions.values()) dispose()
@@ -940,8 +945,15 @@ export class MegaService extends TypertRemoteService {
     }
   }
 
-  currentSnapshot() {
-    const tasks = this.repository.snapshot().tasks.map(task => this.taskView(task, { actual: true }))
+  /**
+   * One authoritative board snapshot. A Session scope keeps only that Session's
+   * trees and binding, so a Session view never pays for every other tree.
+   */
+  currentSnapshot(sessionId = undefined) {
+    const scoped = typeof sessionId === 'string' && sessionId.length > 0
+    const tasks = this.repository.snapshot().tasks
+      .filter(task => !scoped || task.sessionId === sessionId)
+      .map(task => this.taskView(task, { actual: true }))
     const roots = tasks.filter(task => task.parentId === null)
     const trees = roots.map(root => {
       const members = treeMembers(tasks, root)
@@ -959,22 +971,24 @@ export class MegaService extends TypertRemoteService {
     return {
       revision: this.revision,
       trees,
-      bindings: [...this.domain.table('mode_bindings').entries()].map(([, binding]) => clone(binding)),
+      bindings: [...this.domain.table('mode_bindings').entries()]
+        .filter(([, binding]) => !scoped || binding.sessionId === sessionId)
+        .map(([, binding]) => clone(binding)),
       settings: this.settingsView(),
       capabilities: { dynamicOrganization: true, nativeSubagents: true },
       recovery: { batches: this.recoveredBatches ?? [], interrupted: this.interruptedOnStart ?? [] },
     }
   }
 
-  snapshot(signal) {
+  snapshot(sessionId, signal) {
     signal?.throwIfAborted()
-    return this.currentSnapshot()
+    return this.currentSnapshot(sessionId)
   }
 
-  async *watch(signal) {
-    const queue = new SnapshotQueue(this, signal)
+  async *watch(sessionId, signal) {
+    const queue = new SnapshotQueue(this, sessionId, signal)
     try {
-      yield this.currentSnapshot()
+      yield this.currentSnapshot(sessionId)
       yield *queue
     } finally { queue.close() }
   }
@@ -982,22 +996,53 @@ export class MegaService extends TypertRemoteService {
   stateChanged() {
     if (this.closed) return
     this.revision += 1
-    const revision = this.revision
-    void this.domain.global.set({ revision }).catch(error => this.logError('revision', error))
-    this.publish(this.currentSnapshot())
+    this.schedulePublish()
   }
 
-  /** Coalesce route resolutions and route events into one board publication. */
+  /** Coalesce a burst of scheduler events into one publication. */
+  schedulePublish() {
+    if (this.closed || this.publishTimer) return
+    this.publishTimer = setTimeout(() => {
+      this.publishTimer = undefined
+      this.publish()
+    }, PUBLISH_DEBOUNCE_MS)
+    this.publishTimer.unref?.()
+  }
+
+  /**
+   * Route resolutions and cold session reads are not urgent: one slow trailing
+   * publication carries a whole burst instead of one full snapshot per read.
+   */
   scheduleModelPublish() {
     if (this.closed || this.modelPublishTimer) return
     this.modelPublishTimer = setTimeout(() => {
       this.modelPublishTimer = undefined
-      this.stateChanged()
-    }, 0)
+      if (this.closed) return
+      this.revision += 1
+      this.publish()
+    }, MODEL_PUBLISH_DEBOUNCE_MS)
     this.modelPublishTimer.unref?.()
   }
 
-  publish(snapshot) { for (const listener of this.listeners) listener(snapshot) }
+  /** Build one snapshot per distinct watcher scope and hand it to that watcher. */
+  publish() {
+    if (this.closed) return
+    const revision = this.revision
+    void this.domain.global.set({ revision }).catch(error => this.logError('revision', error))
+    const cache = new Map()
+    const build = sessionId => {
+      const key = sessionId ?? ''
+      if (!cache.has(key)) cache.set(key, this.currentSnapshot(sessionId))
+      return cache.get(key)
+    }
+    for (const watcher of [...this.watchers]) {
+      try {
+        watcher.push(build(watcher.sessionId))
+      } catch (error) {
+        this.logError('publish', error)
+      }
+    }
+  }
 
   async resolveParentAgent(task, signal) {
     signal?.throwIfAborted()
@@ -1351,26 +1396,26 @@ function stageBrief(summary, limit = 600) {
 }
 
 class SnapshotQueue {
-  constructor(service, signal) {
+  constructor(service, sessionId, signal) {
     this.service = service
+    this.sessionId = sessionId
     this.values = []
     this.waiter = undefined
     this.closed = false
-    this.listener = value => {
-      if (this.closed) return
-      if (value === undefined) return this.close()
-      this.values.push(value)
-      this.waiter?.()
-    }
-    service.listeners.add(this.listener)
+    service.watchers.add(this)
     this.abort = () => this.close()
     signal?.addEventListener('abort', this.abort, { once: true })
     this.signal = signal
   }
+  push(value) {
+    if (this.closed) return
+    this.values.push(value)
+    this.waiter?.()
+  }
   close() {
     if (this.closed) return
     this.closed = true
-    this.service.listeners.delete(this.listener)
+    this.service.watchers.delete(this)
     this.signal?.removeEventListener('abort', this.abort)
     this.waiter?.()
   }

@@ -187,7 +187,7 @@ export function createMegaBoard(React, remote, locale, navigation = null) {
     const getLocale = React.useCallback(() => locale.getSnapshot(), [locale])
     const localeSnapshot = React.useSyncExternalStore(subscribeLocale, getLocale, getLocale)
     const t = React.useMemo(() => locale.bind(NS), [locale])
-    const board = useBoardSnapshot(remote)
+    const board = useBoardSnapshot(remote, sessionId)
     const workspaces = useWorkspaces?.(snapshot => snapshot)
     const archivedSessionIds = workspaces?.archivedSessionIds ?? []
     const sessionScoped = typeof sessionId === 'string' && sessionId.length > 0

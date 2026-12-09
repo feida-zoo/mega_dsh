@@ -14741,12 +14741,20 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
     typeSymbol: `@mega-dsh/mega#${name}`,
     create: () => schema
   });
+  var sessionScope = {
+    name: "sessionId",
+    wire: "sessionId",
+    source: "json",
+    acceptsUndefined: true,
+    codec: json2("SessionScope", external_exports.string()),
+    strictCodec: json2("SessionScopeStrict", external_exports.string())
+  };
   var methods = {
     "megaBoard/snapshot": {
       service: "megaBoard",
-      description: "Read the authoritative Mega board snapshot.",
+      description: "Read the authoritative Mega board snapshot, optionally scoped to one root Session.",
       invocation: { kind: "direct" },
-      parameters: [],
+      parameters: [sessionScope],
       cancellation: { parameter: "signal" },
       result: json2("Snapshot", snapshotSchema)
     },
@@ -14774,10 +14782,10 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
     },
     "megaBoard/watch": {
       service: "megaBoard",
-      description: "Stream authoritative Mega board snapshots.",
+      description: "Stream authoritative Mega board snapshots, optionally scoped to one root Session.",
       invocation: { kind: "direct" },
       mode: "stream",
-      parameters: [],
+      parameters: [sessionScope],
       cancellation: { parameter: "signal" },
       result: json2("Snapshot", snapshotSchema)
     },
@@ -15257,13 +15265,16 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
   }
 
   // src/ui/remote.js
+  var scopeUnsupported = (error51) => error51?.code === "gateway/arguments-invalid";
   function createBoardHooks(React) {
-    function useBoardSnapshot(remote) {
+    const lastSnapshot = /* @__PURE__ */ new Map();
+    function useBoardSnapshot(remote, sessionId = void 0) {
+      const scope = typeof sessionId === "string" && sessionId.length > 0 ? sessionId : "";
       const [reloadKey, setReloadKey] = React.useState(0);
       const [state, setState] = React.useState({
-        loading: true,
+        loading: !lastSnapshot.has(scope),
         connected: false,
-        snapshot: null,
+        snapshot: lastSnapshot.get(scope) ?? null,
         error: null
       });
       React.useEffect(() => {
@@ -15273,6 +15284,31 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
         let stream = null;
         let retryTimer = null;
         let retryAttempt = 0;
+        const readSnapshot = async () => {
+          const scoped = await remote.snapshot(sessionId, controller.signal);
+          if (scoped.ok || scope === "" || !scopeUnsupported(scoped.error)) return scoped;
+          return remote.snapshot(controller.signal);
+        };
+        const openStream = () => {
+          const current = remote.watch(sessionId, controller.signal);
+          if (scope === "") return { iterate: current, dispose: () => current.dispose() };
+          let fallback = null;
+          return {
+            iterate: (async function* () {
+              try {
+                yield* current;
+              } catch (error51) {
+                if (!scopeUnsupported(error51)) throw error51;
+                fallback = remote.watch(controller.signal);
+                yield* fallback;
+              }
+            })(),
+            dispose: () => {
+              current.dispose();
+              fallback?.dispose();
+            }
+          };
+        };
         const disposeStream = () => {
           stream?.dispose();
           stream = null;
@@ -15313,9 +15349,10 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
           }));
           if (reread) {
             try {
-              const result = await remote.snapshot(controller.signal);
+              const result = await readSnapshot();
               if (!active || ownsGeneration !== generation) return;
               if (!result.ok) throw result.error;
+              if (result.value.revision >= (lastSnapshot.get(scope)?.revision ?? -1)) lastSnapshot.set(scope, result.value);
               update((previous) => ({
                 ...previous,
                 loading: false,
@@ -15327,10 +15364,11 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
             }
           }
           try {
-            stream = remote.watch(controller.signal);
-            for await (const snapshot of stream) {
+            stream = openStream();
+            for await (const snapshot of stream.iterate) {
               if (!active || ownsGeneration !== generation) break;
               retryAttempt = 0;
+              if (snapshot.revision >= (lastSnapshot.get(scope)?.revision ?? -1)) lastSnapshot.set(scope, snapshot);
               update((previous) => ({
                 loading: false,
                 connected: true,
@@ -15354,7 +15392,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
           retryTimer = null;
           disposeStream();
         };
-      }, [remote, reloadKey]);
+      }, [remote, scope, reloadKey]);
       const reload = React.useCallback(() => setReloadKey((value) => value + 1), []);
       return { ...state, reload };
     }
@@ -17924,7 +17962,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
       const getLocale = React.useCallback(() => locale.getSnapshot(), [locale]);
       const localeSnapshot = React.useSyncExternalStore(subscribeLocale, getLocale, getLocale);
       const t = React.useMemo(() => locale.bind(NS), [locale]);
-      const board = useBoardSnapshot(remote);
+      const board = useBoardSnapshot(remote, sessionId);
       const workspaces = useWorkspaces?.((snapshot) => snapshot);
       const archivedSessionIds = workspaces?.archivedSessionIds ?? [];
       const sessionScoped = typeof sessionId === "string" && sessionId.length > 0;
