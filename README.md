@@ -36,4 +36,4 @@ pnpm test
 pnpm run test:integration
 ```
 
-The corrected implementation passes **143 unit tests + 40 isolated native integration tests**. Integration uses scripted models and is not represented as real-model or browser E2E. See the verification record for live installation evidence and its exact boundary.
+The corrected implementation passes **149 unit tests + 42 isolated native integration tests**. Integration uses scripted models and is not represented as real-model or browser E2E. See the verification record for live installation evidence and its exact boundary.

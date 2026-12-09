@@ -583,3 +583,14 @@ export function errorMessage(error) {
   if (issues?.length) return `${message ?? 'Remote request failed'}: ${stringifyValue(issues)}`
   return message ?? stringifyValue(error)
 }
+
+/**
+ * A page keeps running the client bundle it loaded. After the Host contract or
+ * the bundle changes, that older code is rejected with argument errors on every
+ * call, so reconnecting can never recover it; only a page refresh can.
+ */
+const STALE_CLIENT_ERROR = /arguments-invalid|do not match the descriptor|boundary validation|business argument/i
+
+export function isStaleClientError(message) {
+  return typeof message === 'string' && STALE_CLIENT_ERROR.test(message)
+}

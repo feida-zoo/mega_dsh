@@ -15263,6 +15263,10 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
     if (issues?.length) return `${message ?? "Remote request failed"}: ${stringifyValue(issues)}`;
     return message ?? stringifyValue(error51);
   }
+  var STALE_CLIENT_ERROR = /arguments-invalid|do not match the descriptor|boundary validation|business argument/i;
+  function isStaleClientError(message) {
+    return typeof message === "string" && STALE_CLIENT_ERROR.test(message);
+  }
 
   // src/ui/remote.js
   var scopeUnsupported = (error51) => error51?.code === "gateway/arguments-invalid";
@@ -17079,6 +17083,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
       treeFailuresEndedBody: "\u5931\u8D25\u4EFB\u52A1\u7684\u7ED3\u679C\u5DF2\u4FDD\u7559\uFF0C\u4E0D\u80FD\u5728\u8FD9\u68F5\u6811\u91CC\u91CD\u8BD5\uFF1B\u672A\u5B8C\u6210\u7684\u90E8\u5206\u9700\u8981\u5728\u65B0\u76EE\u6807\u91CC\u91CD\u65B0\u6D3E\u53D1\u3002",
       treeBudgetWarning: "\u4EFB\u52A1\u9884\u7B97\u8B66\u793A",
       connectionError: "\u5B9E\u65F6\u5FEB\u7167\u8FDE\u63A5\u9519\u8BEF",
+      staleClient: "\u8FD9\u4E2A\u9875\u9762\u8FD8\u5728\u8FD0\u884C\u65E7\u7248\u770B\u677F\u4EE3\u7801\uFF0C\u4E0E\u5F53\u524D Host \u7684\u63A5\u53E3\u4E0D\u4E00\u81F4\uFF0C\u91CD\u8FDE\u4E0D\u4F1A\u6062\u590D\u3002\u5237\u65B0\u9875\u9762\uFF08Cmd/Ctrl+R\uFF09\u540E\u91CD\u65B0\u6253\u5F00\u770B\u677F\u3002",
       actionError: "\u770B\u677F\u64CD\u4F5C\u9519\u8BEF",
       milliseconds: "\u6BEB\u79D2",
       selected: "\u5F53\u524D\u9009\u4E2D",
@@ -17305,6 +17310,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
       treeFailuresEndedBody: "Failed task results are preserved and cannot be retried in this tree; unfinished work must be delegated again in a new objective.",
       treeBudgetWarning: "Task budget warning",
       connectionError: "Live snapshot connection error",
+      staleClient: "This page is still running an older board build that no longer matches the Host contract, so reconnecting cannot recover it. Refresh the page and reopen the board.",
       actionError: "Board action error",
       milliseconds: "ms",
       selected: "Selected",
@@ -18053,8 +18059,9 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
           "div",
           { className: "mega-alert", "data-tone": "error", role: "alert" },
           h("p", { className: "mega-alert-title" }, t("connectionError")),
-          h("p", { className: "mega-alert-body" }, `${board.error}
-${t("reconnect")}`)
+          h("p", { className: "mega-alert-body" }, isStaleClientError(board.error) ? board.error : `${board.error}
+${t("reconnect")}`),
+          isStaleClientError(board.error) ? h("p", { className: "mega-alert-body" }, t("staleClient")) : null
         ) : null,
         action.error ? h(
           "div",

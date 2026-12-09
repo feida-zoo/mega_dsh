@@ -67,7 +67,7 @@ function makeTree(tasks, extra = {}) {
   }
 }
 
-function renderBoard({ trees, sessionId, mainTab = 'board', archivedSessionIds = [] }) {
+function renderBoard({ trees, sessionId, mainTab = 'board', archivedSessionIds = [], boardError = null }) {
   const snapshot = {
     revision: 7,
     trees,
@@ -76,7 +76,7 @@ function renderBoard({ trees, sessionId, mainTab = 'board', archivedSessionIds =
     recovery: { batches: [], interrupted: [] },
     settings: { defaultBudget: null, overrides: [] },
   }
-  const { MegaBoard } = createMegaBoard(reactStub({ snapshot, mainTab }), {}, locale)
+  const { MegaBoard } = createMegaBoard(reactStub({ snapshot, mainTab, boardError }), {}, locale)
   const useWorkspaces = selector => selector({ archivedSessionIds })
   return materialize(MegaBoard(sessionId ? { sessionId, useWorkspaces } : { useWorkspaces }))
 }
@@ -151,6 +151,25 @@ test('a finished tree records its failures without asking for actions that no lo
 
   const clean = renderBoard({ trees: [makeTree([makeTask('root', { role: 'boss', status: 'succeeded' })])], sessionId: 'session-a' })
   assert.equal(alertFor(clean), undefined)
+})
+
+test('a contract mismatch asks for a page refresh instead of promising a reconnect', () => {
+  const trees = [makeTree([makeTask('root', { role: 'boss', status: 'running' })])]
+  const alertFor = view => byClass(view, 'mega-alert')[0]
+
+  const stale = renderBoard({
+    trees,
+    sessionId: 'session-a',
+    boardError: 'typert gateway: megaBoard/snapshot: wire field "sessionId" failed boundary validation',
+  })
+  assert.equal(alertFor(stale).props.role, 'alert')
+  assert.match(text(alertFor(stale)), /connectionError/)
+  assert.match(text(alertFor(stale)), /staleClient/)
+  assert.doesNotMatch(text(alertFor(stale)), /reconnect/)
+
+  const transient = renderBoard({ trees, sessionId: 'session-a', boardError: 'Mega board watch ended before disposal' })
+  assert.match(text(alertFor(transient)), /reconnect/)
+  assert.doesNotMatch(text(alertFor(transient)), /staleClient/)
 })
 
 test('the board shows all seven statuses in one strip and groups only non-empty ones', () => {

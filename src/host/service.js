@@ -7,6 +7,7 @@ import { DshTaskRepository, storageKey } from './repository.js'
 import { SessionModelObserver } from './session-models.js'
 import { SubagentExecutor } from './subagent-executor.js'
 import { megaSupervisionSource } from './notice.js'
+import { currentTurnOf, hasVisibleAnswer } from './turn-answer.js'
 import { markRemote } from './remote.js'
 
 const record = z.record(z.string(), z.unknown())
@@ -615,11 +616,11 @@ export class MegaService extends TypertRemoteService {
       metadata: { verified: true, verifiedBy: agent.id },
       usage: { amount: 0 },
     }, { commandId: `finalize:${root.id}:${args.idempotencyKey}` })
-    const currentTurn = [...agent.session.snapshotEvents()].reverse()
-      .find(event => event.type === 'turn/start')?.data?.turn
-    const hasVisibleResponse = agent.session.snapshotEvents().some(event => event.type === 'assistant/message'
-      && event.data.turn === currentTurn && textContent(event.data.message.content).trim().length > 0)
-    if (result.status === 'succeeded' && hasVisibleResponse) toolExec?.concludeTurn()
+    const events = agent.session.snapshotEvents()
+    // Ending the turn here is only safe when the user already has the answer.
+    // A preamble that shipped with work tool calls is not an answer, so the
+    // turn continues and the Boss writes the final response after this result.
+    if (result.status === 'succeeded' && hasVisibleAnswer(events, currentTurnOf(events))) toolExec?.concludeTurn()
     return {
       ok: result.status === 'succeeded',
       taskId: result.id,
@@ -1229,7 +1230,22 @@ export class MegaService extends TypertRemoteService {
     }
     if (this.modeBinding(agent.id)?.executionMode !== 'mega') return
     const root = await this.rootForAgent(agent)
-    if (!root || terminal.has(root.status)) return
+    if (!root) return
+    const events = agent.session.snapshotEvents()
+    if (terminal.has(root.status)) {
+      // A finished tree still owes the user a visible outcome in this turn.
+      if (root.status === 'succeeded' && hasVisibleAnswer(events, currentTurnOf(events))) return
+      const answered = this.turnNudges.get(root.id) ?? 0
+      if (answered >= 2) return
+      this.turnNudges.set(root.id, answered + 1)
+      agent.steer({
+        id: `mega-${randomUUID()}`, role: 'user', source: megaSupervisionSource(),
+        content: [{ type: 'text', text: root.status === 'succeeded'
+          ? 'The Mega objective is finalized and verified, and the user has not seen the answer in this turn. Write the final response now, limited to what the user asked for, and call no more tools.'
+          : `The Mega objective ended as ${root.status}, and the user has not seen an answer in this turn. State the outcome now, including every failure and unresolved item, and call no more tools.` }],
+      })
+      return
+    }
     const tasks = await this.tasksForRoot(root)
     const children = tasks.filter(task => task.id !== root.id)
     if (children.some(task => task.status === 'running' || task.status === 'ready')) return

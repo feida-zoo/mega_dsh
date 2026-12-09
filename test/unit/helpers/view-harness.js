@@ -2,7 +2,7 @@
  * A minimal element-tree harness for view unit tests. It records what a view
  * would render as plain objects; it is not a DOM and proves no visual result.
  */
-export function reactStub({ snapshot = null, mainTab = 'settings' } = {}) {
+export function reactStub({ snapshot = null, mainTab = 'settings', boardError = null } = {}) {
   let nextId = 0
   return {
     Fragment: 'fragment',
@@ -11,7 +11,7 @@ export function reactStub({ snapshot = null, mainTab = 'settings' } = {}) {
     },
     useState(initial) {
       if (snapshot && initial && typeof initial === 'object' && 'loading' in initial && 'snapshot' in initial) {
-        return [{ loading: false, connected: true, snapshot, error: null }, () => {}]
+        return [{ loading: false, connected: boardError === null, snapshot, error: boardError }, () => {}]
       }
       if (initial === 'board' || initial === 'settings') return [mainTab, () => {}]
       return [typeof initial === 'function' ? initial() : initial, () => {}]

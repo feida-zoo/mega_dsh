@@ -69,7 +69,7 @@ node scripts/inspect-session.js <sessionId> [...]
 - **状态**：pending / ready / running / blocked / succeeded / failed / cancelled。`blocked` 只留给可行动的原因（如依赖失败）；依赖阻塞的后代在聚合、监督、finalize、恢复中按"已结算但失败"处理。
 - **预算**：每棵 Boss 树独立，默认不限，由用户在 Mega 设置里修改；**只做准入门槛**。已完成的有效结果不会被事后改判，超支记 `budget.overrun` 并标记；超限的树不再准入新执行。Host 侧另有固定的执行预留，数值看 `src/host/service.js`。
 - **懒创建**：只有真实的委派或结算才创建 Boss 任务树；普通回答不建树、不发内部纠偏。
-- **结算**：`mega_finalize` 返回精简结果（taskId/status/summary/error）；同一 Turn 已有可见回答时使用 `concludeTurn()`。
+- **结算**：`mega_finalize` 返回精简结果（taskId/status/summary/error）；只有当本 Turn 已经出现"可见回答"时才 `concludeTurn()`——回答指纯文字消息，或同时带着文字且只调用 `mega_finalize` 的那条消息；带着工具调用的开场白不算回答，turn 必须继续到 Boss 写出最终回答。树已结束但 Boss 沉默结束 turn 时，`turn-stopping` 提示一次。
 - **顺序目标、一目标一棵树**：活跃树的后续追问仍属于当前目标；旧树终态后，新的真实用户消息创建独立 Boss 根。旧树结果不改写，委派/结算/依赖/预算按根 ID 隔离。
 - **调用者身份**：以精确的 `ToolRunContext.agent` 为准。
 - **看板模型行**：显示原生 Session 日志证明的实际路由（最新 `request/context`，思考等级取同一路由的 `request/header`）；实时 Session 直接折叠，冷 Session 经 `ctx.sessionQuery.inspectSession` 只读一次并缓存，读不到时回退到 Mega 选定路由，再没有就显示继承父级。实际路由与选定路由的 provider/model 不一致才算警告，思考等级不同不算。模型可见的 `mega_status` 不带实际路由。
@@ -117,6 +117,7 @@ node scripts/inspect-session.js <sessionId> [...]
 - 安装：`plugin_manager` 的 `install_bundle`，目标为项目绝对路径；卸载 `remove_bundle`；只禁用用 `set_bundle`。
 - 判断是否生效：看返回的 `application` 与 `warnings`，再用 `cordis_inspect_query` 查 Host Config 和 Client Slots。Slot 激活只是注册证据，不是视觉证明。
 - 客户端改动后需要刷新页面（未运行 `dev:web` 时 HMR 不会自动重载）；不要另起 Web 服务器。
+- **用户已经打开的标签页不会自动换代码**：改过 `src/typert.js` 或重建 `client.js` 之后，旧页面仍在跑旧 bundle，Host 会一直拒绝它的调用，看板停在"实时快照连接错误"（或退回无作用域调用），只有刷新页面才会加载新 bundle。验收要在用户刷新后的页面上确认，并明确提醒用户刷新；只在全新的无头页面里验证，不等于覆盖了用户的标签页。
 - 视觉验收：在连接了 browser-use 的 Session 里，用 `mcp__playwright-mcp__*` 打开真实 GUI 页面截图检查（浅色、深色主题各一次），把结论写进 `docs/verification.md`；没有截图就不写"已验收"。证据图放 `artifacts/`（不提交）。
 - GUI 验收流程：`browser_navigate` 打开 `~/.dsh/logs/web-agent.log` 里最后一行的 `dsh web:` URL → 页面出现后先看 `browser_console_messages` 有没有报错 → 逐个视图截图（全局看板、Session 的 Mega 页）→ 需要计时就用 `browser_run_code_unsafe` 在页面里轮询 DOM → 结束前 `browser_close`。测完把"测了什么、看到什么、耗时多少"写进 `docs/verification.md`；只读页面和截图，不点会改数据的操作（取消任务、改设置），除非用户要求。
 

@@ -8,6 +8,7 @@ import {
   budgetOverrideRequest,
   filterArchivedTrees,
   isTerminalTask,
+  isStaleClientError,
   parseBudgetInput,
   resolveTask,
   resolveTree,
@@ -281,7 +282,12 @@ export function createMegaBoard(React, remote, locale, navigation = null) {
       board.error
         ? h('div', { className: 'mega-alert', 'data-tone': 'error', role: 'alert' },
             h('p', { className: 'mega-alert-title' }, t('connectionError')),
-            h('p', { className: 'mega-alert-body' }, `${board.error}\n${t('reconnect')}`))
+            h('p', { className: 'mega-alert-body' }, isStaleClientError(board.error)
+              ? board.error
+              : `${board.error}\n${t('reconnect')}`),
+            isStaleClientError(board.error)
+              ? h('p', { className: 'mega-alert-body' }, t('staleClient'))
+              : null)
         : null,
       action.error
         ? h('div', { className: 'mega-alert', 'data-tone': 'error', role: 'alert' },
