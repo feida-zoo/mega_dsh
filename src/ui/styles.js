@@ -266,6 +266,9 @@ export const styles = String.raw`
 }
 .mega-chart-node:hover { background: var(--dsw-alias-interactive-bg-hover); }
 .mega-chart-node[data-active="true"] { border-color: var(--dsw-alias-brand-primary); background: var(--dsw-alias-bg-module-platform); }
+.mega-chart-node[data-current="true"], .mega-org-node[data-current="true"] { box-shadow: 0 0 0 2px color-mix(in srgb, var(--dsw-alias-brand-primary) 35%, transparent); }
+.mega-org-current { flex: none; padding: 1px 6px; border-radius: 999px; color: var(--dsw-alias-brand-primary); background: color-mix(in srgb, var(--dsw-alias-brand-primary) 12%, transparent); font-size: 11px; font-weight: 600; line-height: 1.5; white-space: nowrap; }
+.mega-org-legend-hint { border-style: dashed; }
 .mega-chart-node[data-role="boss"] { border-top-color: var(--dsw-alias-brand-primary); }
 .mega-chart-node[data-role="admin"] { border-top-color: color-mix(in srgb, var(--dsw-alias-brand-primary) 50%, var(--dsw-alias-border-l2)); }
 .mega-chart-topline { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; }

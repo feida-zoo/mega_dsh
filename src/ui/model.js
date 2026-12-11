@@ -50,11 +50,85 @@ export function filterArchivedTrees(snapshot, archivedSessionIds = []) {
   }
 }
 
+/**
+ * Whether a Session belongs to a tree: the Boss Session itself, or the Session
+ * of one task's latest native child. An unknown Session belongs to no tree.
+ */
+export function treeContainsSession(tree, sessionId) {
+  if (!tree || typeof sessionId !== 'string' || sessionId.length === 0) return false
+  return tree.bossSessionId === sessionId
+    || (tree.tasks ?? []).some(task => task.executionEntityId === sessionId)
+}
+
+/** The one task whose Agent a Session shows, or null when the Session is not in the tree. */
+export function taskForSession(tree, sessionId) {
+  if (!treeContainsSession(tree, sessionId)) return null
+  if (tree.bossSessionId === sessionId) return rootTask(tree)
+  return tree.tasks.find(task => task.executionEntityId === sessionId) ?? null
+}
+
 export function treesForSession(snapshot, sessionId) {
   if (typeof sessionId !== 'string' || sessionId.length === 0) return []
-  return (snapshot?.trees ?? []).filter(tree => tree.bossSessionId === sessionId)
+  return (snapshot?.trees ?? []).filter(tree => treeContainsSession(tree, sessionId))
     .sort((a, b) => Number(terminal.has(a.status)) - Number(terminal.has(b.status))
       || (b.createdAt ?? 0) - (a.createdAt ?? 0) || String(b.id).localeCompare(String(a.id)))
+}
+
+/**
+ * The Boss root Session a Session belongs to, read from DSH's own lineage: a
+ * retained address, a loaded parent catalog, or a listed subagent header. A
+ * Session without that evidence is its own root, so Mega is asked for exactly
+ * the scope its contract names; tree membership is then verified against the
+ * authoritative tasks rather than trusted from the lineage.
+ */
+export function rootSessionOf(sessions, sessionId, maxDepth = 16) {
+  if (typeof sessionId !== 'string' || sessionId.length === 0) return sessionId
+  const seen = new Set()
+  let current = sessionId
+  for (let depth = 0; depth < maxDepth; depth += 1) {
+    if (seen.has(current)) break
+    seen.add(current)
+    const parent = sessions?.subagentAddress?.(current)?.parentSessionId
+    if (typeof parent !== 'string' || parent.length === 0 || parent === current) break
+    current = parent
+  }
+  return current
+}
+
+/**
+ * What opening one task's conversation needs: the Boss Session itself, or the
+ * native child's durable direct-parent address. The Session Controller's own
+ * address wins; a child it has not discovered yet is addressed from Mega's
+ * task graph, and every Mega child is a continuable native spawn.
+ */
+export function conversationTarget(tree, task, sessions = null) {
+  if (!tree || !task) return null
+  if (task.role === 'boss') return bossSessionTarget(tree)
+  const childSessionId = task.executionEntityId
+  if (typeof childSessionId !== 'string' || childSessionId.length === 0) return null
+  const known = sessions?.subagentAddress?.(childSessionId)
+  if (known) return known
+  const parentTask = (tree.tasks ?? []).find(candidate => candidate.id === task.parentId)
+  if (!parentTask) return null
+  const parentSessionId = parentTask.role === 'boss' ? tree.bossSessionId : parentTask.executionEntityId
+  if (typeof parentSessionId !== 'string' || parentSessionId.length === 0) return null
+  return { parentSessionId, childSessionId, mode: 'continuable' }
+}
+
+/** The Session one conversation target opens, whatever shape the target has. */
+export function targetSessionId(target) {
+  if (typeof target === 'string') return target
+  return typeof target?.childSessionId === 'string' ? target.childSessionId : null
+}
+
+/**
+ * The selection a Session's own conversation links to, or null while it is
+ * already linked. A conversation change therefore selects that Agent's node.
+ */
+export function sessionLink(tree, sessionId, linkedSessionId) {
+  const task = taskForSession(tree, sessionId)
+  if (!task || linkedSessionId === sessionId) return null
+  return { treeId: tree.id, taskId: task.id }
 }
 
 export function isMegaSession(snapshot, sessionId) {

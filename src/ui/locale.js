@@ -226,6 +226,9 @@ export const dictionaries = {
     sessionPending: 'Mega 已启用',
     sessionPendingBody: '等待首个任务；真实组织与状态将在这里显示。',
     openConversation: '打开主对话',
+    openConversationFailed: '无法打开该 Agent 的对话',
+    currentConversation: '当前对话',
+    orgSwitchHint: '点击节点切换对话',
     emptyColumn: '无任务',
   },
   en: {
@@ -453,6 +456,9 @@ export const dictionaries = {
     sessionPending: 'Mega is on',
     sessionPendingBody: 'Send the first task to see its real organization and status here.',
     openConversation: 'Open conversation',
+    openConversationFailed: 'Could not open this Agent\'s conversation',
+    currentConversation: 'Current chat',
+    orgSwitchHint: 'Click a node to switch chat',
     emptyColumn: 'No tasks',
   },
 }

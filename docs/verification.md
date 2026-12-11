@@ -6,8 +6,8 @@ The final local commands are run in isolated test harnesses and do not trigger a
 
 | Command | Result | Meaning |
 | --- | --- | --- |
-| `pnpm test` | **143 passed, 0 failed** | Deterministic scheduler, sequential-objective budget/dependency isolation, per-tree hot budgets, per-tree live Agent ceiling, execution lease renewal, parent-first admission, native parent replacement, durable Admin child barriers, admission guards for terminal parents / retry limits / exhausted budgets, settlement that includes Admin descendant disposal, pre-publication fallback, result-semantics, Session filtering/history selection, archive recovery, UI pure-function/view-structure, cross-Session anomaly isolation, pre-publication model-route projection and actual-route observer unit tests |
-| `pnpm run test:integration` | **40 passed, 0 failed** | Real Cordis/AgentLoop/Session/Subagent/Remote runtime with scripted models on DSH `0.2.2-rc.5`, including nonblocking Boss interactivity, persisted budget and Agent-limit settings, native child capacity queueing, lease renewal with a stage report, Session-scoped snapshots, cross-fiber injection, native Admin replacement and timeout cleanup, pre-publication fallback, supervision presentation, per-role defaults, durable per-task model overrides and actual-route reads from live and cold Session logs |
+| `pnpm test` | **152 passed, 0 failed** | Deterministic scheduler, sequential-objective budget/dependency isolation, per-tree hot budgets, per-tree live Agent ceiling, execution lease renewal, parent-first admission, native parent replacement, durable Admin child barriers, admission guards for terminal parents / retry limits / exhausted budgets, settlement that includes Admin descendant disposal, pre-publication fallback, result-semantics, Session filtering/history selection, organization-tree and conversation linkage, archive recovery, UI pure-function/view-structure, cross-Session anomaly isolation, pre-publication model-route projection and actual-route observer unit tests |
+| `pnpm run test:integration` | **42 passed, 0 failed** | Real Cordis/AgentLoop/Session/Subagent/Remote runtime with scripted models on DSH `0.2.2-rc.5`, including nonblocking Boss interactivity, persisted budget and Agent-limit settings, native child capacity queueing, lease renewal with a stage report, Session-scoped snapshots, cross-fiber injection, native Admin replacement and timeout cleanup, pre-publication fallback, supervision presentation, per-role defaults, durable per-task model overrides and actual-route reads from live and cold Session logs |
 | `pnpm run build` | Browser bundle generated successfully | `client.js` is rebuilt from `src/client.js` and UI modules |
 | `pnpm run check` | Syntax and minimum-version checks passed | Host, Client source, scripts and tests |
 | `npm pack --dry-run --json` | Package dry run succeeded | Host/Client/core/UI/docs included; nothing published |
@@ -330,11 +330,30 @@ The diagnostic script now prints `selectedModel` and `actualModel` per task. For
 
 Installation of `0.1.21` waited until the reported Session's objective tree reached `succeeded`, then used official `remove_bundle` / `install_bundle` with `application: applied` and no warnings. Host Config lists `include:mega` (and `include:mega-agent` resolves), and the Client `conversation.view` Slot shows the Mega occupant (`id: mega`, order 20) as active. No other Mega tree was running at install time: the only non-terminal root in the profile was already paused and stayed paused, and the reported Session's two roots kept their `succeeded` results. The reported Session was only read during diagnosis; no user task was started there. Slot activation is registration evidence, not a visual or browser pass.
 
+### Organization tree and conversation linkage (0.1.27, 2026-12-11)
+
+The user showed a Session board screenshot: clicking an Admin node in the organization tree only selected the task, and **对话** still showed the Boss conversation. In a Session board the organization tree is now the Agent switcher, and the main conversation follows it in both directions.
+
+- **Tree → conversation.** A node click selects the task and calls public `ctx.uiWorkspace.openSession()`: the Boss node with `tree.bossSessionId`, a child node with its native child's durable direct-parent address. The Session Controller's own address wins; a child it has not discovered yet is addressed from Mega's task graph (the Boss Session for an Admin, the Admin's native child for a Worker) with Mega's continuable spawn mode. A task without a native child and the Agent already shown do not navigate. The global board's nodes only select.
+- **Conversation → tree.** A child conversation resolves its Boss root through DSH's own lineage (`ctx.sessions.subagentAddress()`, re-read on Session-list changes) and reads that root's scoped trees; the trees are then filtered by real task membership, so an unknown Session still sees no tree. The node whose conversation is open carries **当前对话**, and a conversation change selects that node.
+- No Host file and no Typert descriptor changed. The Client plugin now injects `sessions` beside `uiWorkspace`.
+
+Evidence: three new unit tests (tree membership and link, lineage root and conversation targets, Session board structure and click targets) on top of the existing suite. `pnpm run check`, `pnpm test` (**152 passed, 0 failed**) and `pnpm run test:integration` (**42 passed, 0 failed**) pass; `pnpm run build` regenerated `client.js`.
+
+Live GUI pass, read-only, in a separate headless Chrome opened with the `dsh web` launch token (the user's own tabs were not touched):
+
+- Session `【项目】《世界之栓》`, Boss Mega view: the hint **点击节点切换对话** and the Boss node marked **当前对话**; clicking the Admin node switched the main conversation to that Admin (`对话` selected, title `You are the ADMIN for …`).
+- The Admin's own Mega view showed the same Boss tree with the Admin node marked and selected and the Admin's details open; clicking the Boss node returned to the Boss conversation on its Mega view. The detailed list carried the same mark.
+- A second tree with Workers: clicking a Worker node opened the Worker conversation with the Boss → Admin → Worker breadcrumb; the Worker's Mega view showed the 17-task tree with that Worker marked and selected, also after a full page reload in the Worker conversation.
+- Light and dark themes were both checked (`artifacts/linkage-*.png`, ignored by Git). The console showed zero errors and zero warnings throughout. The two browser sessions together took about four minutes; individual navigations were not timed.
+
+Before the reinstall the rebuilt `client.js` was already served by the running Host: the installed Bundle is a `link:` to this checkout and DSH's Host stat-polls each client bundle. The reinstall was deferred because unloading Mega pauses every non-terminal tree and disposes its native Activations (`MegaService.close()`). On the user's confirmation that no Mega task was running (persisted state: 24 roots, 23 terminal, one `pending` root already paused), official `remove_bundle` then `install_bundle` returned `application: applied` with no warnings and version 0.1.27. Host Config lists `include:mega`, and the Client `conversation.view` Slot shows Chat `0`, Trajectory `10`, Mega `20` as active. A fresh headless page after the reinstall showed the Session board live at revision 2743 with the same five trees, the hint and the Boss mark, and zero console errors or warnings; the persisted state was unchanged afterwards (189 tasks, 24 roots, the same single paused root). No user Mega task was started for this check. Not verified: the user's own already-open tabs, and the alert shown when a navigation throws (the unit view harness cannot change state).
+
 ## Not executed
 
 - No controlled real-model E2E signoff was performed. User-run Sessions were inspected as diagnostic evidence, not represented as an acceptance pass.
-- No final browser visual/interaction pass was completed. Playwright navigation to the direct unauthenticated GUI URL returned HTTP 401, and no authenticated browser URL was supplied.
-- No genuine board screenshot or recording is supplied.
+- Earlier revisions have no browser pass. The 2026-12-11 linkage revision has the read-only headless pass recorded above; it is not a pass over the user's own tabs.
+- The linkage screenshots are kept under the ignored `artifacts/`; they are not committed.
 - The latest installation was not used to start another user task; live Slot activation is not visual or model-quality proof.
 
 ## Reproducible native example

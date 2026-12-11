@@ -245,7 +245,7 @@ export function createTaskViews(React) {
     return h('span', { className: 'mega-org-guides' }, spans)
   }
 
-  function OrgRow({ row, ids, selected, onSelect, t }) {
+  function OrgRow({ row, ids, selected, current, onSelect, t }) {
     const { task, depth, cyclic, guides, last } = row
     const orphan = Boolean(task.parentId) && !ids.has(task.parentId)
     const progress = progressBrief(task, ORG_PROGRESS_LIMIT)
@@ -255,6 +255,7 @@ export function createTaskViews(React) {
         type: 'button',
         className: 'mega-org-node',
         'data-active': selected ? 'true' : 'false',
+        'data-current': current ? 'true' : 'false',
         'aria-pressed': selected,
         onClick: () => onSelect(task.id),
       },
@@ -262,6 +263,7 @@ export function createTaskViews(React) {
           h('span', { className: 'mega-role-badge', 'data-role': task.role }, t(`role.${task.role}`)),
           h(StatusBadge, { task, t }),
           h(ModelTag, { task, t }),
+          current ? h('span', { className: 'mega-org-current' }, t('currentConversation')) : null,
           h('span', { className: 'mega-org-objective', title: task.objective }, task.objective)),
         progress
           ? h('span', {
@@ -275,14 +277,16 @@ export function createTaskViews(React) {
   }
 
   /** One compact chart card; its children hang below it as a nested list. */
-  function ChartNode({ node, selectedTaskId, onSelect, t }) {
+  function ChartNode({ node, selectedTaskId, currentTaskId, onSelect, t }) {
     const { task } = node
+    const current = task.id === currentTaskId
     return h('li', { className: 'mega-chart-item' },
       h('button', {
         type: 'button',
         className: 'mega-chart-node',
         'data-role': task.role,
         'data-active': task.id === selectedTaskId ? 'true' : 'false',
+        'data-current': current ? 'true' : 'false',
         'aria-pressed': task.id === selectedTaskId,
         title: task.objective,
         onClick: () => onSelect(task.id),
@@ -290,7 +294,8 @@ export function createTaskViews(React) {
         h('span', { className: 'mega-chart-topline' },
           h('span', { className: 'mega-role-badge', 'data-role': task.role }, t(`role.${task.role}`)),
           h(StatusBadge, { task, t }),
-          h(ModelTag, { task, t })),
+          h(ModelTag, { task, t }),
+          current ? h('span', { className: 'mega-org-current' }, t('currentConversation')) : null),
         h('span', { className: 'mega-chart-objective' }, task.objective),
         node.cyclic || node.orphan
           ? h('span', { className: 'mega-org-warning' }, node.cyclic ? t('cyclicReference') : t('orphanTask'))
@@ -300,6 +305,7 @@ export function createTaskViews(React) {
           key: child.task.id,
           node: child,
           selectedTaskId,
+          currentTaskId,
           onSelect,
           t,
         })))
@@ -309,9 +315,10 @@ export function createTaskViews(React) {
   /**
    * The organization tree is the primary structural view. The default compact
    * mode is a top-down chart of small cards with real connectors; the detailed
-   * mode keeps the indented list with objectives and progress briefs.
+   * mode keeps the indented list with objectives and progress briefs. The node
+   * whose Agent's conversation is open carries the current-conversation mark.
    */
-  function OrganizationTree({ tree, selectedTaskId, onSelect, t }) {
+  function OrganizationTree({ tree, selectedTaskId, currentTaskId = null, linked = false, onSelect, t }) {
     const [mode, setMode] = React.useState('compact')
     const ids = new Set(tree.tasks.map(task => task.id))
     const summary = organizationSummary(tree.tasks)
@@ -334,7 +341,8 @@ export function createTaskViews(React) {
               className: 'mega-role-badge',
               'data-role': role,
               key: role,
-            }, `${t(`role.${role}`)} ${count}`))),
+            }, `${t(`role.${role}`)} ${count}`)),
+            linked ? h('span', { className: 'mega-org-legend-item mega-org-legend-hint' }, t('orgSwitchHint')) : null),
           h('div', { className: 'mega-panel-tools', role: 'group', 'aria-label': t('orgViewMode') },
             modeButton('compact', t('orgCompact')),
             modeButton('detailed', t('orgDetailed'))))),
@@ -342,12 +350,13 @@ export function createTaskViews(React) {
         ? h('div', { className: 'mega-chart-scroll' }, organizationTree(tree.tasks).map(node => h('ul', {
           className: 'mega-chart',
           key: node.task.id,
-        }, h(ChartNode, { node, selectedTaskId, onSelect, t }))))
+        }, h(ChartNode, { node, selectedTaskId, currentTaskId, onSelect, t }))))
         : h('ul', { className: 'mega-org-list' }, organizationRows(tree.tasks).map(row => h(OrgRow, {
           key: row.task.id,
           row,
           ids,
           selected: row.task.id === selectedTaskId,
+          current: row.task.id === currentTaskId,
           onSelect,
           t,
         }))))

@@ -56,7 +56,9 @@ After the Client plugin activates, use the global **Mega 设置 / Mega settings*
 
 The global board reads DSH's native `archivedSessionIds` and omits archived Boss trees by default. Unarchiving restores the same durable task tree; archiving never deletes Mega execution history.
 
-Each Session also has a **Mega** view after Trajectory. It shows only that Boss Session's objective trees, with the latest active objective selected by default and a history selector when several exist. Under the accepted fallback, ordinary Sessions show an empty/off state; a compact Mega pill appears in the composer tool row, right after the permission control, only when the authoritative executionMode binding is Mega.
+Each Session also has a **Mega** view after Trajectory. It shows only the objective trees that contain the shown Session, with the latest active objective selected by default and a history selector when several exist; inside an Admin's or Worker's conversation it shows the same Boss tree with that Agent's node marked as the current conversation. Under the accepted fallback, ordinary Sessions show an empty/off state; a compact Mega pill appears in the composer tool row, right after the permission control, only when the authoritative executionMode binding is Mega.
+
+In a Session's Mega view, clicking an organization node switches the main conversation to that Agent: the Boss node returns to the Boss Session, an Admin or Worker node opens that Agent's own conversation, and a task without a native child only selects. The node whose conversation is open carries a **当前对话 / Current chat** mark. The global board has no conversation to switch, so its nodes only select.
 
 Budgets are independent per Boss tree and unlimited by default. In **设置**, leave the default empty for unlimited, set a positive token limit, or override one tree. Per-tree controls distinguish inherited default, custom limit, and explicit unlimited. Saves persist and take effect without restarting DSH; running model calls are not forcibly interrupted. Increasing a limit does not silently retry failed tasks.
 
@@ -106,7 +108,7 @@ The board provides:
 - root Admin append while the root is still active;
 - final result and artifact entries.
 
-There is intentionally no action to open an Admin/Worker as an ordinary sidebar Session.
+There is intentionally no action to open an Admin/Worker as an ordinary sidebar Session. The Session organization tree opens a child only as its addressed subagent conversation.
 
 ## Configuration
 

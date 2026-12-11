@@ -11,7 +11,7 @@ window.__ModuleLoader__.load({
     const React = require('react')
 
     return {
-      inject: ['slots', 'remote', 'layout', 'locale', 'uiWorkspace'],
+      inject: ['slots', 'remote', 'layout', 'locale', 'uiWorkspace', 'sessions'],
       async apply(ctx) {
         const contribution = createTypertRemoteInfo(remoteSpec, z)
         const unmount = await ctx.remote.$mount(contribution)
@@ -19,7 +19,7 @@ window.__ModuleLoader__.load({
         // namespace in a child that explicitly injects remote.megaBoard.
         const board = ctx.inject(['remote.megaBoard'], inner => {
           inner.effect(() => ctx.locale.register(NS, dictionaries), 'mega: dictionaries')
-          const { MegaBoard, PanelIcon } = createMegaBoard(React, inner.remote.megaBoard, inner.locale, inner.uiWorkspace)
+          const { MegaBoard, PanelIcon } = createMegaBoard(React, inner.remote.megaBoard, inner.locale, inner.uiWorkspace, inner.sessions)
           const { MegaModeControl, MegaSessionBadge } = createMegaModeControl(React, inner.remote.megaBoard, inner.locale)
           const t = inner.locale.bind(NS)
           const disposePanel = inner.slots.inject('main', () => inner.slots.register({

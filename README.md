@@ -15,6 +15,7 @@ This is a DSH adaptation, not the MegaAgent authors' official implementation or 
 - Worker execution leases (default 2 h) renew on a stage progress report instead of stopping the Agent.
 - Per-task Admin/Worker model overrides requested through the Boss/Admin delegator, with Host validation and durable retries; role defaults remain configurable in **Mega settings**, and unset routes inherit the parent's live route.
 - The board shows the model each Boss, Admin, and Worker actually used, read from the native Session log; Mega's selected route is the fallback until a real one exists.
+- In a Session's Mega view the organization tree switches the conversation to the clicked Agent and marks the Agent whose conversation is open; inside an Admin's or Worker's conversation the same Boss tree stays available.
 - One authoritative Host state drives both model tools and the Web board.
 
 ## Documentation
@@ -36,4 +37,4 @@ pnpm test
 pnpm run test:integration
 ```
 
-The corrected implementation passes **149 unit tests + 42 isolated native integration tests**. Integration uses scripted models and is not represented as real-model or browser E2E. See the verification record for live installation evidence and its exact boundary.
+The corrected implementation passes **152 unit tests + 42 isolated native integration tests**. Integration uses scripted models and is not represented as real-model or browser E2E. See the verification record for live installation evidence and its exact boundary.

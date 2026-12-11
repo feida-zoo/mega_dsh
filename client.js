@@ -14849,9 +14849,53 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
       trees: (snapshot.trees ?? []).filter((tree) => !archived.has(tree.bossSessionId))
     };
   }
+  function treeContainsSession(tree, sessionId) {
+    if (!tree || typeof sessionId !== "string" || sessionId.length === 0) return false;
+    return tree.bossSessionId === sessionId || (tree.tasks ?? []).some((task) => task.executionEntityId === sessionId);
+  }
+  function taskForSession(tree, sessionId) {
+    if (!treeContainsSession(tree, sessionId)) return null;
+    if (tree.bossSessionId === sessionId) return rootTask(tree);
+    return tree.tasks.find((task) => task.executionEntityId === sessionId) ?? null;
+  }
   function treesForSession(snapshot, sessionId) {
     if (typeof sessionId !== "string" || sessionId.length === 0) return [];
-    return (snapshot?.trees ?? []).filter((tree) => tree.bossSessionId === sessionId).sort((a, b) => Number(terminal.has(a.status)) - Number(terminal.has(b.status)) || (b.createdAt ?? 0) - (a.createdAt ?? 0) || String(b.id).localeCompare(String(a.id)));
+    return (snapshot?.trees ?? []).filter((tree) => treeContainsSession(tree, sessionId)).sort((a, b) => Number(terminal.has(a.status)) - Number(terminal.has(b.status)) || (b.createdAt ?? 0) - (a.createdAt ?? 0) || String(b.id).localeCompare(String(a.id)));
+  }
+  function rootSessionOf(sessions, sessionId, maxDepth = 16) {
+    if (typeof sessionId !== "string" || sessionId.length === 0) return sessionId;
+    const seen = /* @__PURE__ */ new Set();
+    let current = sessionId;
+    for (let depth = 0; depth < maxDepth; depth += 1) {
+      if (seen.has(current)) break;
+      seen.add(current);
+      const parent = sessions?.subagentAddress?.(current)?.parentSessionId;
+      if (typeof parent !== "string" || parent.length === 0 || parent === current) break;
+      current = parent;
+    }
+    return current;
+  }
+  function conversationTarget(tree, task, sessions = null) {
+    if (!tree || !task) return null;
+    if (task.role === "boss") return bossSessionTarget(tree);
+    const childSessionId = task.executionEntityId;
+    if (typeof childSessionId !== "string" || childSessionId.length === 0) return null;
+    const known = sessions?.subagentAddress?.(childSessionId);
+    if (known) return known;
+    const parentTask = (tree.tasks ?? []).find((candidate) => candidate.id === task.parentId);
+    if (!parentTask) return null;
+    const parentSessionId = parentTask.role === "boss" ? tree.bossSessionId : parentTask.executionEntityId;
+    if (typeof parentSessionId !== "string" || parentSessionId.length === 0) return null;
+    return { parentSessionId, childSessionId, mode: "continuable" };
+  }
+  function targetSessionId(target) {
+    if (typeof target === "string") return target;
+    return typeof target?.childSessionId === "string" ? target.childSessionId : null;
+  }
+  function sessionLink(tree, sessionId, linkedSessionId) {
+    const task = taskForSession(tree, sessionId);
+    if (!task || linkedSessionId === sessionId) return null;
+    return { treeId: tree.id, taskId: task.id };
   }
   function isMegaSession(snapshot, sessionId) {
     if (typeof sessionId !== "string" || sessionId.length === 0) return false;
@@ -15697,7 +15741,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
       }));
       return h("span", { className: "mega-org-guides" }, spans);
     }
-    function OrgRow({ row, ids, selected, onSelect, t }) {
+    function OrgRow({ row, ids, selected, current, onSelect, t }) {
       const { task, depth, cyclic, guides, last } = row;
       const orphan = Boolean(task.parentId) && !ids.has(task.parentId);
       const progress = progressBrief(task, ORG_PROGRESS_LIMIT);
@@ -15711,6 +15755,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
             type: "button",
             className: "mega-org-node",
             "data-active": selected ? "true" : "false",
+            "data-current": current ? "true" : "false",
             "aria-pressed": selected,
             onClick: () => onSelect(task.id)
           },
@@ -15720,6 +15765,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
             h("span", { className: "mega-role-badge", "data-role": task.role }, t(`role.${task.role}`)),
             h(StatusBadge, { task, t }),
             h(ModelTag, { task, t }),
+            current ? h("span", { className: "mega-org-current" }, t("currentConversation")) : null,
             h("span", { className: "mega-org-objective", title: task.objective }, task.objective)
           ),
           progress ? h("span", {
@@ -15730,8 +15776,9 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
         )
       );
     }
-    function ChartNode({ node, selectedTaskId, onSelect, t }) {
+    function ChartNode({ node, selectedTaskId, currentTaskId, onSelect, t }) {
       const { task } = node;
+      const current = task.id === currentTaskId;
       return h(
         "li",
         { className: "mega-chart-item" },
@@ -15742,6 +15789,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
             className: "mega-chart-node",
             "data-role": task.role,
             "data-active": task.id === selectedTaskId ? "true" : "false",
+            "data-current": current ? "true" : "false",
             "aria-pressed": task.id === selectedTaskId,
             title: task.objective,
             onClick: () => onSelect(task.id)
@@ -15751,7 +15799,8 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
             { className: "mega-chart-topline" },
             h("span", { className: "mega-role-badge", "data-role": task.role }, t(`role.${task.role}`)),
             h(StatusBadge, { task, t }),
-            h(ModelTag, { task, t })
+            h(ModelTag, { task, t }),
+            current ? h("span", { className: "mega-org-current" }, t("currentConversation")) : null
           ),
           h("span", { className: "mega-chart-objective" }, task.objective),
           node.cyclic || node.orphan ? h("span", { className: "mega-org-warning" }, node.cyclic ? t("cyclicReference") : t("orphanTask")) : null
@@ -15760,12 +15809,13 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
           key: child.task.id,
           node: child,
           selectedTaskId,
+          currentTaskId,
           onSelect,
           t
         }))) : null
       );
     }
-    function OrganizationTree({ tree, selectedTaskId, onSelect, t }) {
+    function OrganizationTree({ tree, selectedTaskId, currentTaskId = null, linked = false, onSelect, t }) {
       const [mode, setMode] = React.useState("compact");
       const ids = new Set(tree.tasks.map((task) => task.id));
       const summary = organizationSummary(tree.tasks);
@@ -15796,7 +15846,8 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
                 className: "mega-role-badge",
                 "data-role": role,
                 key: role
-              }, `${t(`role.${role}`)} ${count}`))
+              }, `${t(`role.${role}`)} ${count}`)),
+              linked ? h("span", { className: "mega-org-legend-item mega-org-legend-hint" }, t("orgSwitchHint")) : null
             ),
             h(
               "div",
@@ -15809,11 +15860,12 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
         mode === "compact" ? h("div", { className: "mega-chart-scroll" }, organizationTree(tree.tasks).map((node) => h("ul", {
           className: "mega-chart",
           key: node.task.id
-        }, h(ChartNode, { node, selectedTaskId, onSelect, t })))) : h("ul", { className: "mega-org-list" }, organizationRows(tree.tasks).map((row) => h(OrgRow, {
+        }, h(ChartNode, { node, selectedTaskId, currentTaskId, onSelect, t })))) : h("ul", { className: "mega-org-list" }, organizationRows(tree.tasks).map((row) => h(OrgRow, {
           key: row.task.id,
           row,
           ids,
           selected: row.task.id === selectedTaskId,
+          current: row.task.id === currentTaskId,
           onSelect,
           t
         })))
@@ -17099,6 +17151,9 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
       sessionPending: "Mega \u5DF2\u542F\u7528",
       sessionPendingBody: "\u7B49\u5F85\u9996\u4E2A\u4EFB\u52A1\uFF1B\u771F\u5B9E\u7EC4\u7EC7\u4E0E\u72B6\u6001\u5C06\u5728\u8FD9\u91CC\u663E\u793A\u3002",
       openConversation: "\u6253\u5F00\u4E3B\u5BF9\u8BDD",
+      openConversationFailed: "\u65E0\u6CD5\u6253\u5F00\u8BE5 Agent \u7684\u5BF9\u8BDD",
+      currentConversation: "\u5F53\u524D\u5BF9\u8BDD",
+      orgSwitchHint: "\u70B9\u51FB\u8282\u70B9\u5207\u6362\u5BF9\u8BDD",
       emptyColumn: "\u65E0\u4EFB\u52A1"
     },
     en: {
@@ -17326,6 +17381,9 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
       sessionPending: "Mega is on",
       sessionPendingBody: "Send the first task to see its real organization and status here.",
       openConversation: "Open conversation",
+      openConversationFailed: "Could not open this Agent's conversation",
+      currentConversation: "Current chat",
+      orgSwitchHint: "Click a node to switch chat",
       emptyColumn: "No tasks"
     }
   };
@@ -17599,6 +17657,9 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
 }
 .mega-chart-node:hover { background: var(--dsw-alias-interactive-bg-hover); }
 .mega-chart-node[data-active="true"] { border-color: var(--dsw-alias-brand-primary); background: var(--dsw-alias-bg-module-platform); }
+.mega-chart-node[data-current="true"], .mega-org-node[data-current="true"] { box-shadow: 0 0 0 2px color-mix(in srgb, var(--dsw-alias-brand-primary) 35%, transparent); }
+.mega-org-current { flex: none; padding: 1px 6px; border-radius: 999px; color: var(--dsw-alias-brand-primary); background: color-mix(in srgb, var(--dsw-alias-brand-primary) 12%, transparent); font-size: 11px; font-weight: 600; line-height: 1.5; white-space: nowrap; }
+.mega-org-legend-hint { border-style: dashed; }
 .mega-chart-node[data-role="boss"] { border-top-color: var(--dsw-alias-brand-primary); }
 .mega-chart-node[data-role="admin"] { border-top-color: color-mix(in srgb, var(--dsw-alias-brand-primary) 50%, var(--dsw-alias-border-l2)); }
 .mega-chart-topline { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; }
@@ -17756,13 +17817,19 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
 `;
 
   // src/ui/board.js
-  function createMegaBoard(React, remote, locale, navigation = null) {
+  function createMegaBoard(React, remote, locale, navigation = null, sessions = null) {
     const h = React.createElement;
     const { useBoardSnapshot, useActionRunner, useModelCatalog } = createBoardHooks(React);
     const views = createTaskViews(React);
     const { AdminForm, FinalDelivery, TaskDetails } = createDetailViews(React, views);
     const { MegaSettings } = createSettingsViews(React, { budgetOverrideRequest, parseBudgetInput });
     const { BudgetAlerts, Kanban, OrganizationTree, StatusBadge, formatDate } = views;
+    function useRootSession(sessionId) {
+      const subscribe = React.useCallback((listener) => sessions?.list?.subscribe(listener) ?? (() => {
+      }), [sessions]);
+      const resolve = React.useCallback(() => rootSessionOf(sessions, sessionId), [sessionId]);
+      return React.useSyncExternalStore(subscribe, resolve, resolve);
+    }
     function PanelIcon({ size = 20 }) {
       return h(
         "svg",
@@ -17968,16 +18035,17 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
       const getLocale = React.useCallback(() => locale.getSnapshot(), [locale]);
       const localeSnapshot = React.useSyncExternalStore(subscribeLocale, getLocale, getLocale);
       const t = React.useMemo(() => locale.bind(NS), [locale]);
-      const board = useBoardSnapshot(remote, sessionId);
+      const sessionScoped = typeof sessionId === "string" && sessionId.length > 0;
+      const scopeSessionId = useRootSession(sessionScoped ? sessionId : void 0);
+      const board = useBoardSnapshot(remote, sessionScoped ? scopeSessionId : void 0);
       const workspaces = useWorkspaces?.((snapshot) => snapshot);
       const archivedSessionIds = workspaces?.archivedSessionIds ?? [];
-      const sessionScoped = typeof sessionId === "string" && sessionId.length > 0;
       const visibleSnapshot = React.useMemo(() => {
         if (!board.snapshot) return board.snapshot;
         const active = sessionScoped ? board.snapshot : filterArchivedTrees(board.snapshot, archivedSessionIds);
         return sessionScoped ? { ...active, trees: treesForSession(active, sessionId) } : active;
       }, [board.snapshot, archivedSessionIds, sessionId, sessionScoped]);
-      const sessionBinding = sessionScoped ? board.snapshot?.bindings?.find((binding) => binding.sessionId === sessionId) : null;
+      const sessionBinding = sessionScoped ? board.snapshot?.bindings?.find((binding) => binding.sessionId === scopeSessionId) : null;
       const action = useActionRunner(remote);
       const [mainTab, setMainTab] = React.useState("settings");
       const boardTabRef = React.useRef(null);
@@ -17986,15 +18054,29 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
       const [selectedTaskId, setSelectedTaskId] = React.useState(null);
       const [detailTab, setDetailTab] = React.useState("task");
       const [adminOpen, setAdminOpen] = React.useState(false);
+      const [navigationError, setNavigationError] = React.useState(null);
       const detailRef = React.useRef(null);
+      const linkedSession = React.useRef(null);
       const tree = resolveTree(visibleSnapshot, selectedTreeId);
       const task = resolveTask(tree, selectedTaskId);
       const root = rootTask(tree);
       const summary = summarizeTree(tree);
+      const currentTask = sessionScoped ? taskForSession(tree, sessionId) : null;
+      const linked = sessionScoped && Boolean(navigation);
       const recovery = board.snapshot?.recovery;
       const showSettings = !sessionScoped && mainTab === "settings";
       const catalog = useModelCatalog(remote, showSettings);
       const activeLocale = localeSnapshot.active;
+      React.useEffect(() => {
+        const link = sessionLink(tree, sessionId, linkedSession.current);
+        if (!link) return;
+        linkedSession.current = sessionId;
+        setSelectedTreeId(link.treeId);
+        setSelectedTaskId(link.taskId);
+        setDetailTab("task");
+        setAdminOpen(false);
+        setNavigationError(null);
+      }, [tree, sessionId]);
       const selectMainTab = (tab) => {
         setMainTab(tab);
         action.clear();
@@ -18025,6 +18107,21 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
         if (reveal) {
           globalThis.requestAnimationFrame(() => detailRef.current?.scrollIntoView({ block: "nearest" }));
         }
+      };
+      const openConversation = (id) => {
+        if (!linked) return;
+        const target = conversationTarget(tree, tree?.tasks?.find((candidate) => candidate.id === id), sessions);
+        if (!target || targetSessionId(target) === sessionId) return;
+        try {
+          navigation.openSession(target);
+          setNavigationError(null);
+        } catch (error51) {
+          setNavigationError(errorMessage(error51));
+        }
+      };
+      const selectOrgTask = (id) => {
+        selectTask(id, true);
+        openConversation(id);
       };
       const showDelivery = () => {
         setDetailTab("delivery");
@@ -18070,6 +18167,12 @@ ${t("reconnect")}`),
           h("p", { className: "mega-alert-body" }, action.error)
         ) : null,
         action.accepted ? h("div", { className: "mega-alert", "data-tone": "info", role: "status" }, t("actionSucceeded")) : null,
+        navigationError ? h(
+          "div",
+          { className: "mega-alert", "data-tone": "error", role: "alert" },
+          h("p", { className: "mega-alert-title" }, t("openConversationFailed")),
+          h("p", { className: "mega-alert-body" }, navigationError)
+        ) : null,
         action.pending ? h("p", { className: "mega-connection", role: "status" }, t("actionPending")) : null,
         recovery && (recovery.batches.length || recovery.interrupted.length) ? h(
           "div",
@@ -18150,7 +18253,9 @@ ${t("reconnect")}`),
           h(OrganizationTree, {
             tree,
             selectedTaskId: task?.id,
-            onSelect: (id) => selectTask(id, true),
+            currentTaskId: currentTask?.id ?? null,
+            linked,
+            onSelect: selectOrgTask,
             t
           }),
           h(Kanban, { tree, selectedTaskId: task?.id, onSelect: selectTask, t, locale: activeLocale }),
@@ -18380,13 +18485,13 @@ ${t("reconnect")}`),
     factory(require2) {
       const React = require2("react");
       return {
-        inject: ["slots", "remote", "layout", "locale", "uiWorkspace"],
+        inject: ["slots", "remote", "layout", "locale", "uiWorkspace", "sessions"],
         async apply(ctx) {
           const contribution = createTypertRemoteInfo(remoteSpec, external_exports);
           const unmount = await ctx.remote.$mount(contribution);
           const board = ctx.inject(["remote.megaBoard"], (inner) => {
             inner.effect(() => ctx.locale.register(NS, dictionaries), "mega: dictionaries");
-            const { MegaBoard, PanelIcon } = createMegaBoard(React, inner.remote.megaBoard, inner.locale, inner.uiWorkspace);
+            const { MegaBoard, PanelIcon } = createMegaBoard(React, inner.remote.megaBoard, inner.locale, inner.uiWorkspace, inner.sessions);
             const { MegaModeControl, MegaSessionBadge } = createMegaModeControl(React, inner.remote.megaBoard, inner.locale);
             const t = inner.locale.bind(NS);
             const disposePanel = inner.slots.inject("main", () => inner.slots.register({

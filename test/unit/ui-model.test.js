@@ -12,6 +12,7 @@ import {
   catalogEfforts,
   catalogGroups,
   catalogModels,
+  conversationTarget,
   deliveryArtifacts,
   dependencyViews,
   displayStatus,
@@ -31,12 +32,16 @@ import {
   resolveTree,
   roleModelLabel,
   roleModelRequest,
+  rootSessionOf,
   rootTask,
   safeHttpUrl,
+  sessionLink,
   stringifyValue,
   summarizeTree,
+  targetSessionId,
   taskActionRequest,
   taskBudget,
+  taskForSession,
   taskModelView,
   treesForSession,
 } from '../../src/ui/model.js'
@@ -408,6 +413,68 @@ test('Session views filter exact Boss IDs and Mega badges use authoritative bind
   assert.equal(resolveTree(historical, older.id), older, 'explicit historical selection remains valid')
   const resumed = { trees: [{ ...older, status: 'running' }, { ...newer, status: 'succeeded' }] }
   assert.deepEqual(treesForSession(resumed, 'session-a').map(tree => tree.id), [older.id, newer.id], 'an active historical tree precedes a terminal newer tree')
+})
+
+test('a native child Session sees the tree that owns it, and a conversation change links to that Agent', () => {
+  const boss = makeTask('root', { role: 'boss', container: true, childIds: ['admin'] })
+  const admin = makeTask('admin', { role: 'admin', parentId: 'root', executionEntityId: 'mega-admin', childIds: ['worker'] })
+  const worker = makeTask('worker', { role: 'worker', parentId: 'admin', executionEntityId: 'mega-worker' })
+  const tree = makeTree([boss, admin, worker])
+  const other = makeTree([makeTask('other-root', { role: 'boss', container: true })], {
+    id: 'other', rootTaskId: 'other-root', bossSessionId: 'session-b',
+  })
+  const snapshot = { trees: [tree, other] }
+
+  assert.deepEqual(treesForSession(snapshot, 'boss-session'), [tree])
+  assert.deepEqual(treesForSession(snapshot, 'mega-admin'), [tree], 'an Admin sees its Boss tree')
+  assert.deepEqual(treesForSession(snapshot, 'mega-worker'), [tree], 'a Worker sees its Boss tree')
+  assert.deepEqual(treesForSession(snapshot, 'unrelated'), [], 'an unknown Session never falls back to another tree')
+  assert.equal(taskForSession(tree, 'boss-session').id, 'root')
+  assert.equal(taskForSession(tree, 'mega-worker').id, 'worker')
+  assert.equal(taskForSession(tree, 'unrelated'), null)
+  assert.equal(taskForSession(null, 'mega-worker'), null)
+
+  assert.deepEqual(sessionLink(tree, 'mega-admin', null), { treeId: 'root', taskId: 'admin' })
+  assert.equal(sessionLink(tree, 'mega-admin', 'mega-admin'), null, 'one conversation change links once')
+  assert.equal(sessionLink(tree, 'unrelated', null), null)
+  assert.equal(sessionLink(tree, undefined, null), null)
+})
+
+test('the Boss root comes from DSH lineage, and conversation targets address real native children', () => {
+  const addresses = {
+    'mega-worker': { parentSessionId: 'mega-admin', childSessionId: 'mega-worker', mode: 'continuable' },
+    'mega-admin': { parentSessionId: 'boss-session', childSessionId: 'mega-admin', mode: 'unknown' },
+  }
+  const sessions = { subagentAddress: id => addresses[id] }
+  assert.equal(rootSessionOf(sessions, 'mega-worker'), 'boss-session')
+  assert.equal(rootSessionOf(sessions, 'mega-admin'), 'boss-session')
+  assert.equal(rootSessionOf(sessions, 'boss-session'), 'boss-session', 'a Session without lineage evidence is its own root')
+  assert.equal(rootSessionOf(null, 'mega-worker'), 'mega-worker')
+  assert.equal(rootSessionOf({}, undefined), undefined)
+  assert.equal(rootSessionOf({ subagentAddress: () => ({ parentSessionId: '' }) }, 'x'), 'x')
+  assert.equal(rootSessionOf({ subagentAddress: id => ({ parentSessionId: id === 'a' ? 'b' : 'a' }) }, 'a'), 'a', 'a lineage cycle stops at the repeat')
+  assert.equal(rootSessionOf({ subagentAddress: id => ({ parentSessionId: `${id}.parent` }) }, 'x', 3), 'x.parent.parent.parent', 'the walk is bounded')
+
+  const boss = makeTask('root', { role: 'boss', container: true, childIds: ['admin'] })
+  const admin = makeTask('admin', { role: 'admin', parentId: 'root', executionEntityId: 'mega-admin', childIds: ['worker', 'pending'] })
+  const worker = makeTask('worker', { role: 'worker', parentId: 'admin', executionEntityId: 'mega-worker' })
+  const pending = makeTask('pending', { role: 'worker', parentId: 'admin' })
+  const tree = makeTree([boss, admin, worker, pending])
+
+  assert.equal(conversationTarget(tree, boss, sessions), 'boss-session')
+  assert.deepEqual(conversationTarget(tree, admin, sessions), addresses['mega-admin'], 'the Session Controller address wins')
+  assert.deepEqual(conversationTarget(tree, worker, null), {
+    parentSessionId: 'mega-admin', childSessionId: 'mega-worker', mode: 'continuable',
+  }, 'an undiscovered Worker is addressed from its Admin task')
+  assert.deepEqual(conversationTarget(tree, admin, null), {
+    parentSessionId: 'boss-session', childSessionId: 'mega-admin', mode: 'continuable',
+  }, 'an undiscovered Admin is addressed from its Boss Session')
+  assert.equal(conversationTarget(tree, pending, sessions), null, 'a task without a native child has no conversation')
+  assert.equal(conversationTarget(null, boss, sessions), null)
+  assert.equal(conversationTarget(tree, null, sessions), null)
+  assert.equal(targetSessionId('boss-session'), 'boss-session')
+  assert.equal(targetSessionId(addresses['mega-worker']), 'mega-worker')
+  assert.equal(targetSessionId(null), null)
 })
 
 test('archived Boss trees leave the global board and recover without deleting task data', () => {

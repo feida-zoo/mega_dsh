@@ -6,27 +6,45 @@ import { NS } from './locale.js'
 import {
   canAction,
   budgetOverrideRequest,
+  conversationTarget,
+  errorMessage,
   filterArchivedTrees,
   isTerminalTask,
   isStaleClientError,
   parseBudgetInput,
   resolveTask,
   resolveTree,
+  rootSessionOf,
   rootTask,
   bossSessionTarget,
+  sessionLink,
+  targetSessionId,
+  taskForSession,
   treesForSession,
   summarizeTree,
   taskActionRequest,
 } from './model.js'
 import { styles } from './styles.js'
 
-export function createMegaBoard(React, remote, locale, navigation = null) {
+export function createMegaBoard(React, remote, locale, navigation = null, sessions = null) {
   const h = React.createElement
   const { useBoardSnapshot, useActionRunner, useModelCatalog } = createBoardHooks(React)
   const views = createTaskViews(React)
   const { AdminForm, FinalDelivery, TaskDetails } = createDetailViews(React, views)
   const { MegaSettings } = createSettingsViews(React, { budgetOverrideRequest, parseBudgetInput })
   const { BudgetAlerts, Kanban, OrganizationTree, StatusBadge, formatDate } = views
+
+  /**
+   * The Boss root Session behind the shown conversation, re-read whenever DSH's
+   * Session lineage changes. Mega's scoped contract names a root Session, so a
+   * child conversation asks for its Boss root's trees and then verifies that
+   * the authoritative tasks really contain it.
+   */
+  function useRootSession(sessionId) {
+    const subscribe = React.useCallback(listener => sessions?.list?.subscribe(listener) ?? (() => {}), [sessions])
+    const resolve = React.useCallback(() => rootSessionOf(sessions, sessionId), [sessionId])
+    return React.useSyncExternalStore(subscribe, resolve, resolve)
+  }
 
   function PanelIcon({ size = 20 }) {
     return h('svg', {
@@ -188,17 +206,18 @@ export function createMegaBoard(React, remote, locale, navigation = null) {
     const getLocale = React.useCallback(() => locale.getSnapshot(), [locale])
     const localeSnapshot = React.useSyncExternalStore(subscribeLocale, getLocale, getLocale)
     const t = React.useMemo(() => locale.bind(NS), [locale])
-    const board = useBoardSnapshot(remote, sessionId)
+    const sessionScoped = typeof sessionId === 'string' && sessionId.length > 0
+    const scopeSessionId = useRootSession(sessionScoped ? sessionId : undefined)
+    const board = useBoardSnapshot(remote, sessionScoped ? scopeSessionId : undefined)
     const workspaces = useWorkspaces?.(snapshot => snapshot)
     const archivedSessionIds = workspaces?.archivedSessionIds ?? []
-    const sessionScoped = typeof sessionId === 'string' && sessionId.length > 0
     const visibleSnapshot = React.useMemo(() => {
       if (!board.snapshot) return board.snapshot
       const active = sessionScoped ? board.snapshot : filterArchivedTrees(board.snapshot, archivedSessionIds)
       return sessionScoped ? { ...active, trees: treesForSession(active, sessionId) } : active
     }, [board.snapshot, archivedSessionIds, sessionId, sessionScoped])
     const sessionBinding = sessionScoped
-      ? board.snapshot?.bindings?.find(binding => binding.sessionId === sessionId)
+      ? board.snapshot?.bindings?.find(binding => binding.sessionId === scopeSessionId)
       : null
     const action = useActionRunner(remote)
     const [mainTab, setMainTab] = React.useState('settings')
@@ -208,16 +227,33 @@ export function createMegaBoard(React, remote, locale, navigation = null) {
     const [selectedTaskId, setSelectedTaskId] = React.useState(null)
     const [detailTab, setDetailTab] = React.useState('task')
     const [adminOpen, setAdminOpen] = React.useState(false)
+    const [navigationError, setNavigationError] = React.useState(null)
     const detailRef = React.useRef(null)
+    const linkedSession = React.useRef(null)
 
     const tree = resolveTree(visibleSnapshot, selectedTreeId)
     const task = resolveTask(tree, selectedTaskId)
     const root = rootTask(tree)
     const summary = summarizeTree(tree)
+    const currentTask = sessionScoped ? taskForSession(tree, sessionId) : null
+    const linked = sessionScoped && Boolean(navigation)
     const recovery = board.snapshot?.recovery
     const showSettings = !sessionScoped && mainTab === 'settings'
     const catalog = useModelCatalog(remote, showSettings)
     const activeLocale = localeSnapshot.active
+
+    // The conversation follows the organization tree in both directions: a
+    // conversation change selects the node of the Agent it now shows.
+    React.useEffect(() => {
+      const link = sessionLink(tree, sessionId, linkedSession.current)
+      if (!link) return
+      linkedSession.current = sessionId
+      setSelectedTreeId(link.treeId)
+      setSelectedTaskId(link.taskId)
+      setDetailTab('task')
+      setAdminOpen(false)
+      setNavigationError(null)
+    }, [tree, sessionId])
 
     const selectMainTab = tab => {
       setMainTab(tab)
@@ -250,6 +286,26 @@ export function createMegaBoard(React, remote, locale, navigation = null) {
       if (reveal) {
         globalThis.requestAnimationFrame(() => detailRef.current?.scrollIntoView({ block: 'nearest' }))
       }
+    }
+    /**
+     * A Session board's organization node switches the main conversation to
+     * that Agent. A task without a native child has no conversation to open,
+     * and the Agent already shown is left alone.
+     */
+    const openConversation = id => {
+      if (!linked) return
+      const target = conversationTarget(tree, tree?.tasks?.find(candidate => candidate.id === id), sessions)
+      if (!target || targetSessionId(target) === sessionId) return
+      try {
+        navigation.openSession(target)
+        setNavigationError(null)
+      } catch (error) {
+        setNavigationError(errorMessage(error))
+      }
+    }
+    const selectOrgTask = id => {
+      selectTask(id, true)
+      openConversation(id)
     }
     const showDelivery = () => {
       setDetailTab('delivery')
@@ -296,6 +352,11 @@ export function createMegaBoard(React, remote, locale, navigation = null) {
         : null,
       action.accepted
         ? h('div', { className: 'mega-alert', 'data-tone': 'info', role: 'status' }, t('actionSucceeded'))
+        : null,
+      navigationError
+        ? h('div', { className: 'mega-alert', 'data-tone': 'error', role: 'alert' },
+            h('p', { className: 'mega-alert-title' }, t('openConversationFailed')),
+            h('p', { className: 'mega-alert-body' }, navigationError))
         : null,
       action.pending ? h('p', { className: 'mega-connection', role: 'status' }, t('actionPending')) : null,
       recovery && (recovery.batches.length || recovery.interrupted.length)
@@ -381,7 +442,9 @@ export function createMegaBoard(React, remote, locale, navigation = null) {
             h(OrganizationTree, {
               tree,
               selectedTaskId: task?.id,
-              onSelect: id => selectTask(id, true),
+              currentTaskId: currentTask?.id ?? null,
+              linked,
+              onSelect: selectOrgTask,
               t,
             }),
             h(Kanban, { tree, selectedTaskId: task?.id, onSelect: selectTask, t, locale: activeLocale }),

@@ -67,7 +67,7 @@ function makeTree(tasks, extra = {}) {
   }
 }
 
-function renderBoard({ trees, sessionId, mainTab = 'board', archivedSessionIds = [], boardError = null }) {
+function renderBoard({ trees, sessionId, mainTab = 'board', archivedSessionIds = [], boardError = null, navigation = null, sessions = null }) {
   const snapshot = {
     revision: 7,
     trees,
@@ -76,13 +76,14 @@ function renderBoard({ trees, sessionId, mainTab = 'board', archivedSessionIds =
     recovery: { batches: [], interrupted: [] },
     settings: { defaultBudget: null, overrides: [] },
   }
-  const { MegaBoard } = createMegaBoard(reactStub({ snapshot, mainTab, boardError }), {}, locale)
+  const { MegaBoard } = createMegaBoard(reactStub({ snapshot, mainTab, boardError }), {}, locale, navigation, sessions)
   const useWorkspaces = selector => selector({ archivedSessionIds })
   return materialize(MegaBoard(sessionId ? { sessionId, useWorkspaces } : { useWorkspaces }))
 }
 
 const buttons = view => collectWhere(view, node => node.type === 'button').map(node => text(node).trim())
 const byClass = (view, className) => collectWhere(view, node => node.props.className === className)
+const withClass = (view, className) => collectWhere(view, node => String(node.props.className ?? '').split(/\s+/).includes(className))
 const treeCard = view => byClass(view, 'mega-panel mega-tree-card')[0]
 const treeButtons = view => collectWhere(treeCard(view), node => node.type === 'button').map(node => text(node).trim())
 
@@ -293,4 +294,65 @@ test('every dense view carries the model each agent actually used', () => {
   const bossFacts = text(byClass(materialize(TaskDetails({ task: boss, tree, t, locale: 'en', run: () => {}, pending: null })), 'mega-definition-list')[0]).replace(/\s+/g, ' ')
   assert.match(bossFacts, /actualModel mock\/mock-boss · max/)
   assert.doesNotMatch(bossFacts, /roleModel /, 'the Boss has no selected child route')
+})
+
+test('a Session organization tree marks the open conversation and switches to the clicked Agent', () => {
+  const boss = makeTask('root', { role: 'boss', status: 'running', childIds: ['admin'] })
+  const admin = makeTask('admin', {
+    role: 'admin', parentId: 'root', status: 'running', executionEntityId: 'mega-admin', childIds: ['worker', 'pending'],
+  })
+  const worker = makeTask('worker', {
+    role: 'worker', parentId: 'admin', status: 'running', executionEntityId: 'mega-worker', metadata: { order: 1 },
+  })
+  const pending = makeTask('pending', { role: 'worker', parentId: 'admin', status: 'pending', metadata: { order: 2 } })
+  const tree = makeTree([boss, admin, worker, pending])
+  const opened = []
+  const navigation = { openSession: target => opened.push(target) }
+  const sessions = {
+    list: { subscribe: () => () => {} },
+    subagentAddress: id => id === 'mega-admin'
+      ? { parentSessionId: 'session-a', childSessionId: id, mode: 'continuable' }
+      : undefined,
+  }
+  const hadFrame = typeof globalThis.requestAnimationFrame === 'function'
+  const frame = globalThis.requestAnimationFrame
+  globalThis.requestAnimationFrame = () => {}
+  try {
+    const adminView = renderBoard({ trees: [tree], sessionId: 'mega-admin', navigation, sessions })
+    const nodes = byClass(adminView, 'mega-chart-node')
+    assert.deepEqual(nodes.map(node => node.props['data-current']), ['false', 'true', 'false', 'false'],
+      'the Admin conversation marks the Admin node')
+    assert.equal(byClass(adminView, 'mega-org-current').length, 1)
+    assert.equal(withClass(adminView, 'mega-org-legend-hint').length, 1)
+
+    nodes[2].props.onClick()
+    nodes[0].props.onClick()
+    nodes[1].props.onClick()
+    nodes[3].props.onClick()
+    assert.deepEqual(opened, [
+      { parentSessionId: 'mega-admin', childSessionId: 'mega-worker', mode: 'continuable' },
+      'session-a',
+    ], 'a Worker opens through its Admin, the Boss opens its own Session, and nothing else navigates')
+
+    const bossView = renderBoard({ trees: [tree], sessionId: 'session-a', navigation, sessions })
+    assert.deepEqual(byClass(bossView, 'mega-chart-node').map(node => node.props['data-current']), ['true', 'false', 'false', 'false'])
+    byClass(bossView, 'mega-chart-node')[1].props.onClick()
+    assert.deepEqual(opened.at(-1), { parentSessionId: 'session-a', childSessionId: 'mega-admin', mode: 'continuable' })
+
+    const globalView = renderBoard({ trees: [tree], navigation, sessions })
+    byClass(globalView, 'mega-chart-node')[2].props.onClick()
+    assert.equal(opened.length, 3, 'the global board has no conversation to switch')
+    assert.equal(withClass(globalView, 'mega-org-legend-hint').length, 0)
+    assert.equal(byClass(globalView, 'mega-org-current').length, 0)
+
+    // The detailed list carries the same mark.
+    const detailed = { ...reactStub(), useState: initial => [initial === 'compact' ? 'detailed' : initial, () => {}] }
+    const list = materialize(createTaskViews(detailed).OrganizationTree({
+      tree, selectedTaskId: null, currentTaskId: 'worker', linked: true, onSelect: () => {}, t,
+    }))
+    assert.deepEqual(byClass(list, 'mega-org-node').map(node => node.props['data-current']), ['false', 'false', 'true', 'false'])
+  } finally {
+    if (hadFrame) globalThis.requestAnimationFrame = frame
+    else delete globalThis.requestAnimationFrame
+  }
 })

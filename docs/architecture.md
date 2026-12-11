@@ -138,14 +138,25 @@ The board does not mutate task records locally. Tree selection and expanded deta
 
 ## Session board and navigation
 
-The same `MegaBoard` component is registered as a Session view at `conversation.view` with `id: mega` and `order: 20`, after Chat and Trajectory. When its public props contain `sessionId`, the snapshot is strictly filtered by `tree.bossSessionId === sessionId`; unknown Sessions never fall back to another tree. Multiple sequential roots are ordered latest-active first, the newest active tree is the default, and a history selector appears only when more than one objective exists.
+The same `MegaBoard` component is registered as a Session view at `conversation.view` with `id: mega` and `order: 20`, after Chat and Trajectory. When its public props contain `sessionId`, the board shows only the trees that contain that Session — `tree.bossSessionId === sessionId` for the Boss Session, or the tree of the task whose latest native child is that Session; unknown Sessions never fall back to another tree. Multiple sequential roots are ordered latest-active first, the newest active tree is the default, and a history selector appears only when more than one objective exists.
+
+The scoped snapshot contract names a root Session, so a child conversation first resolves its Boss root Session from DSH's own lineage (`ctx.sessions.subagentAddress()`, re-read on every Session-list change: a retained address, a loaded parent catalog, or a listed subagent header) and asks Mega for that root's trees. The lineage is only a lookup hint: membership is then verified against the authoritative tasks, so a wrong or missing hint yields the honest empty state instead of another Session's tree. No Host contract changed for this.
 
 The public Slot registry is global, so the accepted fallback allows the Mega Tab on all Sessions. Ordinary Sessions show an explicit off/empty state. A compact pill in `conversation.input.left` (the composer tool row, right after the permission control) renders only when the authoritative `executionMode` binding is `mega`, including before the first task is created.
 
-The global selected-tree action calls public `ctx.uiWorkspace.openSession()` with `tree.bossSessionId`. It never opens a child execution entity. This opens the Conversation and preserves the Session's existing view selection rather than claiming to force Chat.
+The global selected-tree action calls public `ctx.uiWorkspace.openSession()` with `tree.bossSessionId`. This opens the Conversation and preserves the Session's existing view selection rather than claiming to force Chat.
+
+## Organization tree and conversation linkage
+
+In a Session board the organization tree is the Agent switcher, and the main conversation follows it in both directions.
+
+- Clicking a node selects the task and opens that Agent's conversation through public `ctx.uiWorkspace.openSession()`: the Boss node opens `tree.bossSessionId`, a child node opens its native child's durable direct-parent address. The Session Controller's own address wins; a child it has not discovered yet is addressed from Mega's task graph (the Boss Session for an Admin, the Admin's native child for a Worker) with Mega's continuable spawn mode. A task without a native child only selects, and the Agent already shown is left alone.
+- The node whose Agent's conversation is open carries a current-conversation mark in both the compact chart and the detailed list. A conversation change selects that node, so navigating with DSH's own breadcrumb or subagent catalog moves the tree with it.
+- The global board has no conversation to switch, so its nodes only select.
+- DSH stores the selected view per Session, so opening a child shows that child's own saved view (Chat until it has one) and returning to the Boss restores the Boss's view.
 
 ## Sidebar visibility
 
 Native child creation writes `origin: 'subagent'` before Session publication. DSH's Workspace browser excludes that origin from ordinary-sidebar rendering. Mega does not assign the origin itself, apply CSS hiding, or rewrite a display field.
 
-A child remains a durable Session with Host catalog metadata and an internal Client list entry. The guarantee is **never rendered as an ordinary sidebar Session**, not absence from persistence or all administrative APIs. The board exposes execution details without a “jump to child Session” action.
+A child remains a durable Session with Host catalog metadata and an internal Client list entry. The guarantee is **never rendered as an ordinary sidebar Session**, not absence from persistence or all administrative APIs. A child is opened only as an addressed subagent conversation from the organization tree, never as an ordinary sidebar Session.
