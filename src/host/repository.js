@@ -77,6 +77,28 @@ export class DshTaskRepository {
 
   async getTask(taskId) { return clone(this.tasks.get(storageKey(taskId))) ?? null }
 
+  /**
+   * Stored task records for internal read-only use, optionally narrowed to one
+   * Session before anything is copied. Board snapshots build their own detached
+   * views from these, so a Session scope never pays for every other tree and no
+   * caller ever receives the live records themselves.
+   * @param {{ sessionId?: string }} [filter]
+   * @returns {object[]} records owned by the repository; never mutate or retain them
+   */
+  taskRecords({ sessionId } = {}) {
+    const tasks = []
+    for (const [, task] of this.tasks.entries()) {
+      if (sessionId === undefined || task.sessionId === sessionId) tasks.push(task)
+    }
+    return tasks
+  }
+
+  /** The one stored root record with this id, or undefined; never mutate it. */
+  rootRecord(taskId) {
+    const task = this.tasks.get(storageKey(taskId))
+    return task?.parentId === null ? task : undefined
+  }
+
   async listTasks({ sessionId } = {}) {
     const tasks = []
     for (const [, task] of this.tasks.entries()) {

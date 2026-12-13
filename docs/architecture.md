@@ -133,8 +133,13 @@ The Web Client mounts the explicit Typert Remote contribution. Host methods are:
 - `megaBoard.snapshot()` — authoritative point-in-time read;
 - `megaBoard.action()` — validated, idempotent scheduler command;
 - `megaBoard.watch()` — cancellable snapshot stream with an initial frame.
+- `megaBoard.mode()` / `megaBoard.selectMode()` — one root Session's execution-mode binding.
 
 The board does not mutate task records locally. Tree selection and expanded details are presentation-only state. All pause/resume/cancel/retry/reassign/add operations go through the same Host scheduler as model tools.
+
+A snapshot is built synchronously on the Host, so it reads stored records instead of copying storage: a Session scope filters records before anything is copied, each included task is detached exactly once by its view, and a per-tree budget override is resolved from that one root record. The idempotency table is never part of a snapshot. A global snapshot is therefore proportional to the trees it shows, and a Session with no Mega tree costs a filtered scan.
+
+Only a surface that shows trees subscribes to `megaBoard.watch()`: the global panel and the Session Mega view. The always-present composer pill and the hero switch read `megaBoard.mode()` for their own Session and share that binding in the Client, so switching conversations never makes the Host build or send the global board.
 
 ## Session board and navigation
 
@@ -142,7 +147,7 @@ The same `MegaBoard` component is registered as a Session view at `conversation.
 
 The scoped snapshot contract names a root Session, so a child conversation first resolves its Boss root Session from DSH's own lineage (`ctx.sessions.subagentAddress()`, re-read on every Session-list change: a retained address, a loaded parent catalog, or a listed subagent header) and asks Mega for that root's trees. The lineage is only a lookup hint: membership is then verified against the authoritative tasks, so a wrong or missing hint yields the honest empty state instead of another Session's tree. No Host contract changed for this.
 
-The public Slot registry is global, so the accepted fallback allows the Mega Tab on all Sessions. Ordinary Sessions show an explicit off/empty state. A compact pill in `conversation.input.left` (the composer tool row, right after the permission control) renders only when the authoritative `executionMode` binding is `mega`, including before the first task is created.
+The public Slot registry is global, so the accepted fallback allows the Mega Tab on all Sessions. Ordinary Sessions show an explicit off/empty state. A compact pill in `conversation.input.left` (the composer tool row, right after the permission control) renders only when the authoritative `executionMode` binding is `mega`, including before the first task is created. The pill and the `conversation.hero.options` switch share one Client-side binding per Session, read through `megaBoard.mode()`.
 
 The global selected-tree action calls public `ctx.uiWorkspace.openSession()` with `tree.bossSessionId`. This opens the Conversation and preserves the Session's existing view selection rather than claiming to force Chat.
 

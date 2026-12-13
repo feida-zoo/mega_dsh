@@ -14897,10 +14897,6 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
     if (!task || linkedSessionId === sessionId) return null;
     return { treeId: tree.id, taskId: task.id };
   }
-  function isMegaSession(snapshot, sessionId) {
-    if (typeof sessionId !== "string" || sessionId.length === 0) return false;
-    return (snapshot?.bindings ?? []).some((binding) => binding.sessionId === sessionId && binding.executionMode === "mega");
-  }
   function bossSessionTarget(tree) {
     return typeof tree?.bossSessionId === "string" && tree.bossSessionId.length > 0 ? tree.bossSessionId : null;
   }
@@ -15314,6 +15310,13 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
 
   // src/ui/remote.js
   var scopeUnsupported = (error51) => error51?.code === "gateway/arguments-invalid";
+  var modeStore = /* @__PURE__ */ new Map();
+  var modeListeners = /* @__PURE__ */ new Set();
+  var UNKNOWN_MODE = Object.freeze({ view: null, error: null });
+  function publishMode(sessionId, entry) {
+    modeStore.set(sessionId, entry);
+    for (const listener of [...modeListeners]) listener();
+  }
   function createBoardHooks(React) {
     const lastSnapshot = /* @__PURE__ */ new Map();
     function useBoardSnapshot(remote, sessionId = void 0) {
@@ -15510,7 +15513,87 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
       const reload = React.useCallback(() => setReloadKey((value) => value + 1), []);
       return { ...state, reload };
     }
-    return { useBoardSnapshot, useActionRunner, useModelCatalog };
+    function useSessionMode(remote, sessionId) {
+      const valid = typeof sessionId === "string" && sessionId.length > 0;
+      const subscribe = React.useCallback((listener) => {
+        modeListeners.add(listener);
+        return () => {
+          modeListeners.delete(listener);
+        };
+      }, []);
+      const getSnapshot = React.useCallback(
+        () => valid ? modeStore.get(sessionId) ?? UNKNOWN_MODE : UNKNOWN_MODE,
+        [sessionId, valid]
+      );
+      const cached2 = React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+      const [pending, setPending] = React.useState(false);
+      const [error51, setError] = React.useState(null);
+      const mutation = React.useRef(0);
+      React.useEffect(() => {
+        if (!valid) return;
+        let active = true;
+        const generation = ++mutation.current;
+        setError(null);
+        const read = async () => {
+          try {
+            const result = await remote.mode(sessionId);
+            if (!active || generation !== mutation.current) return;
+            if (!result.ok) {
+              setError(errorMessage(result.error));
+              return;
+            }
+            publishMode(sessionId, { view: result.value, error: null });
+          } catch (failure) {
+            if (active && generation === mutation.current) setError(errorMessage(failure));
+          }
+        };
+        void read();
+        return () => {
+          active = false;
+        };
+      }, [remote, sessionId, valid]);
+      const select = React.useCallback(async (executionMode) => {
+        if (!valid) return { ok: false, error: new Error("Mode selection requires a Session") };
+        const generation = ++mutation.current;
+        setPending(true);
+        setError(null);
+        try {
+          const result = await remote.selectMode({
+            sessionId,
+            executionMode,
+            commandId: globalThis.crypto.randomUUID()
+          });
+          if (generation !== mutation.current) return result;
+          if (result.ok) {
+            publishMode(sessionId, { view: result.value, error: null });
+            return result;
+          }
+          setError(errorMessage(result.error));
+          const refreshed = await remote.mode(sessionId);
+          if (generation === mutation.current && refreshed.ok) {
+            publishMode(sessionId, { view: refreshed.value, error: null });
+          }
+          return result;
+        } catch (failure) {
+          if (generation === mutation.current) setError(errorMessage(failure));
+          return { ok: false, error: failure };
+        } finally {
+          if (generation === mutation.current) setPending(false);
+        }
+      }, [remote, sessionId, valid]);
+      const view = cached2.view;
+      return {
+        loading: valid && view === null && error51 === null,
+        saving: pending,
+        executionMode: view?.executionMode ?? "normal",
+        locked: view?.locked ?? false,
+        canChange: view?.canChange ?? false,
+        boundAt: view?.boundAt ?? null,
+        error: error51,
+        select
+      };
+    }
+    return { useBoardSnapshot, useActionRunner, useModelCatalog, useSessionMode };
   }
 
   // src/ui/task-views.js
@@ -18325,71 +18408,18 @@ ${t("reconnect")}`),
   // src/ui/mode.js
   function createMegaModeControl(React, remote, locale) {
     const h = React.createElement;
-    const { useBoardSnapshot } = createBoardHooks(React);
+    const { useSessionMode } = createBoardHooks(React);
     function MegaModeControl({ sessionId }) {
       const subscribe = React.useCallback((callback) => locale.subscribe(callback), [locale]);
       const snapshot = React.useCallback(() => locale.getSnapshot(), [locale]);
       React.useSyncExternalStore(subscribe, snapshot, snapshot);
       const t = React.useMemo(() => locale.bind(NS), [locale]);
-      const board = useBoardSnapshot(remote);
-      const [state, setState] = React.useState({
-        loading: true,
-        saving: false,
-        canChange: false,
-        executionMode: "normal",
-        error: null
-      });
-      const mutation = React.useRef(0);
-      React.useEffect(() => {
-        let active = true;
-        setState({ loading: true, saving: false, canChange: false, executionMode: "normal", error: null });
-        void remote.mode(sessionId).then((result) => {
-          if (!active) return;
-          if (!result.ok) {
-            setState((previous) => ({ ...previous, loading: false, error: errorMessage(result.error) }));
-            return;
-          }
-          setState({ loading: false, saving: false, ...result.value, error: null });
-        });
-        return () => {
-          active = false;
-        };
-      }, [sessionId]);
-      React.useEffect(() => {
-        const binding = board.snapshot?.bindings?.find((item) => item.sessionId === sessionId);
-        if (!binding) return;
-        setState((previous) => ({
-          ...previous,
-          loading: false,
-          executionMode: binding.executionMode,
-          canChange: !binding.locked,
-          error: null
-        }));
-      }, [board.snapshot, sessionId]);
-      const toggle = async () => {
-        if (state.saving || !state.canChange) return;
-        const generation = ++mutation.current;
-        const executionMode = state.executionMode === "mega" ? "normal" : "mega";
-        setState((previous) => ({ ...previous, saving: true, error: null }));
-        const result = await remote.selectMode({
-          sessionId,
-          executionMode,
-          commandId: crypto.randomUUID()
-        });
-        if (generation !== mutation.current) return;
-        if (!result.ok) {
-          const refreshed = await remote.mode(sessionId);
-          setState((previous) => ({
-            ...previous,
-            ...refreshed.ok ? refreshed.value : {},
-            saving: false,
-            error: errorMessage(result.error)
-          }));
-          return;
-        }
-        setState({ loading: false, saving: false, ...result.value, error: null });
+      const mode = useSessionMode(remote, sessionId);
+      const toggle = () => {
+        if (mode.saving || !mode.canChange) return;
+        void mode.select(mode.executionMode === "mega" ? "normal" : "mega");
       };
-      const title = state.error ? `${t("modeFailed")}: ${state.error}` : !state.canChange && !state.loading ? t("modeLocked") : t("modeDescription");
+      const title = mode.error ? `${t("modeFailed")}: ${mode.error}` : !mode.canChange && !mode.loading ? t("modeLocked") : t("modeDescription");
       return h(
         "span",
         { className: "mega-mode-control" },
@@ -18400,12 +18430,12 @@ ${t("reconnect")}`),
             type: "button",
             role: "switch",
             className: "mega-mode-switch",
-            "aria-checked": state.executionMode === "mega",
+            "aria-checked": mode.executionMode === "mega",
             "aria-label": t("modeMega"),
-            "aria-busy": state.saving,
-            "data-enabled": state.executionMode === "mega" ? "true" : "false",
-            "data-error": state.error ? "true" : "false",
-            disabled: state.loading || state.saving || !state.canChange,
+            "aria-busy": mode.saving,
+            "data-enabled": mode.executionMode === "mega" ? "true" : "false",
+            "data-error": mode.error ? "true" : "false",
+            disabled: mode.loading || mode.saving || !mode.canChange,
             title,
             onClick: toggle
           },
@@ -18427,7 +18457,7 @@ ${t("reconnect")}`),
           h("span", { className: "mega-mode-title" }, "Mega"),
           h("span", { className: "mega-mode-track", "aria-hidden": true }, h("span", { className: "mega-mode-thumb" }))
         ),
-        state.error ? h("span", { className: "mega-mode-error", role: "alert", title }, "!") : null
+        mode.error ? h("span", { className: "mega-mode-error", role: "alert", title }, "!") : null
       );
     }
     function MegaSessionBadge({ sessionId }) {
@@ -18435,9 +18465,8 @@ ${t("reconnect")}`),
       const snapshot = React.useCallback(() => locale.getSnapshot(), [locale]);
       React.useSyncExternalStore(subscribe, snapshot, snapshot);
       const t = React.useMemo(() => locale.bind(NS), [locale]);
-      const board = useBoardSnapshot(remote);
-      const mega = isMegaSession(board.snapshot, sessionId);
-      if (!mega) return null;
+      const mode = useSessionMode(remote, sessionId);
+      if (mode.executionMode !== "mega") return null;
       return h(
         "span",
         {

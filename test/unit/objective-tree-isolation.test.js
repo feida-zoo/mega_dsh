@@ -22,7 +22,10 @@ test('orphan and cycle diagnostics never cross Session or objective boundaries',
   service.executionById = new Map()
   service.executor = { isQueued: () => false }
   service.roleModels = { boss: null, admin: null, worker: null }
-  service.repository = { snapshot: () => ({ tasks }) }
+  service.repository = {
+    taskRecords: ({ sessionId } = {}) => tasks.filter(task => sessionId === undefined || task.sessionId === sessionId),
+    rootRecord: taskId => tasks.find(task => task.id === taskId && task.parentId === null),
+  }
   service.treeBudgetRecord = () => null
   service.treeBudgetLimit = () => null
   service.settingsView = () => ({ defaultBudget: null, overrides: [], roleModels: service.roleModels })

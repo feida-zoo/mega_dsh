@@ -6,7 +6,7 @@ The final local commands are run in isolated test harnesses and do not trigger a
 
 | Command | Result | Meaning |
 | --- | --- | --- |
-| `pnpm test` | **152 passed, 0 failed** | Deterministic scheduler, sequential-objective budget/dependency isolation, per-tree hot budgets, per-tree live Agent ceiling, execution lease renewal, parent-first admission, native parent replacement, durable Admin child barriers, admission guards for terminal parents / retry limits / exhausted budgets, settlement that includes Admin descendant disposal, pre-publication fallback, result-semantics, Session filtering/history selection, organization-tree and conversation linkage, archive recovery, UI pure-function/view-structure, cross-Session anomaly isolation, pre-publication model-route projection and actual-route observer unit tests |
+| `pnpm test` | **160 passed, 0 failed** | Deterministic scheduler, sequential-objective budget/dependency isolation, per-tree hot budgets, per-tree live Agent ceiling, execution lease renewal, parent-first admission, native parent replacement, durable Admin child barriers, admission guards for terminal parents / retry limits / exhausted budgets, settlement that includes Admin descendant disposal, pre-publication fallback, result-semantics, Session filtering/history selection, organization-tree and conversation linkage, archive recovery, UI pure-function/view-structure, cross-Session anomaly isolation, pre-publication model-route projection and actual-route observer, board snapshots that never copy the whole repository, and mode switch/badge reads that never touch the board stream |
 | `pnpm run test:integration` | **42 passed, 0 failed** | Real Cordis/AgentLoop/Session/Subagent/Remote runtime with scripted models on DSH `0.2.2-rc.5`, including nonblocking Boss interactivity, persisted budget and Agent-limit settings, native child capacity queueing, lease renewal with a stage report, Session-scoped snapshots, cross-fiber injection, native Admin replacement and timeout cleanup, pre-publication fallback, supervision presentation, per-role defaults, durable per-task model overrides and actual-route reads from live and cold Session logs |
 | `pnpm run build` | Browser bundle generated successfully | `client.js` is rebuilt from `src/client.js` and UI modules |
 | `pnpm run check` | Syntax and minimum-version checks passed | Host, Client source, scripts and tests |
@@ -348,6 +348,51 @@ Live GUI pass, read-only, in a separate headless Chrome opened with the `dsh web
 - Light and dark themes were both checked (`artifacts/linkage-*.png`, ignored by Git). The console showed zero errors and zero warnings throughout. The two browser sessions together took about four minutes; individual navigations were not timed.
 
 Before the reinstall the rebuilt `client.js` was already served by the running Host: the installed Bundle is a `link:` to this checkout and DSH's Host stat-polls each client bundle. The reinstall was deferred because unloading Mega pauses every non-terminal tree and disposes its native Activations (`MegaService.close()`). On the user's confirmation that no Mega task was running (persisted state: 24 roots, 23 terminal, one `pending` root already paused), official `remove_bundle` then `install_bundle` returned `application: applied` with no warnings and version 0.1.27. Host Config lists `include:mega`, and the Client `conversation.view` Slot shows Chat `0`, Trajectory `10`, Mega `20` as active. A fresh headless page after the reinstall showed the Session board live at revision 2743 with the same five trees, the hint and the Boss mark, and zero console errors or warnings; the persisted state was unchanged afterwards (189 tasks, 24 roots, the same single paused root). No user Mega task was started for this check. Not verified: the user's own already-open tabs, and the alert shown when a navigation throws (the unit view harness cannot change state).
+
+### Conversation switch no longer builds the global board (0.1.28, 2026-12-13)
+
+The user reported that with Mega enabled, switching conversations stalled at **载入历史** for 2–3 s although the Mega panel was never opened.
+
+Read-only diagnosis on the running Host, through its own `dsh web` session cookie:
+
+| Live RPC | Response | Time |
+| --- | --- | --- |
+| `megaBoard/snapshot` (global) | 14,764,620 bytes | 1.56 s |
+| `megaBoard/snapshot` (one Session, no Mega tree) | 531 bytes | 0.03 s |
+| `megaBoard/mode` | 235 bytes | 0.001 s |
+
+The same storage (202 tasks, 612 idempotency records, 25 roots) in an isolated runtime showed where the time went: `treeBudgetRecord()` copied the whole repository (tasks and commands) once per call, and `currentSnapshot()` called it twice per tree. One global snapshot therefore took 1,440 ms, a Session-scoped one 85 ms. The composer pill and the hero switch both subscribed to the **global** `megaBoard.watch()`, so the always-present surfaces paid for every Mega tree and the conversation history request waited behind that synchronous Host work.
+
+The fix:
+
+- Host: `DshTaskRepository.taskRecords()` and `rootRecord()` expose stored records for read-only use. `currentSnapshot()` filters by Session before anything is copied, each included task is detached once by its view, and each tree's budget override is resolved from that one root record. `budgetRoot()` uses the same records. The idempotency table is no longer part of any snapshot.
+- Client: the pill and the switch share one binding per Session, read through `megaBoard.mode()`; a rejected selection re-reads the authoritative binding. Only the global panel and the Session Mega view subscribe to `megaBoard.watch()`.
+
+Evidence: new unit tests `host-snapshot` (no full repository copy, scope filtering before copying, direct and legacy budget resolution, detached views) and `ui-mode` (the switch and the badge call neither `snapshot` nor `watch`, a rejected selection re-reads, a known binding paints immediately). `pnpm run check`, `pnpm test` (**160 passed, 0 failed**), `pnpm run test:integration` (**42 passed, 0 failed**) pass; `pnpm run build` regenerated `client.js`.
+
+The same isolated measurement after the fix, on the same storage:
+
+| Isolated runtime path | Before | After |
+| --- | --- | --- |
+| Global snapshot, direct | 1,440 ms | 14.6 ms |
+| Global snapshot through the Typert gateway | 1,447 ms | 14.9 ms |
+| Session-scoped snapshot through the Typert gateway | 85 ms | 0.1 ms |
+| `treeBudgetRecord()` for all 25 roots | 703 ms | 0.1 ms |
+
+The global payload itself is unchanged (9.72 MB of snapshot JSON for this storage): opening the global panel still carries the whole task history by design, and every publication while it is open still sends it.
+
+Not verified: the conversation switch itself was not timed in the browser: the Session's browser-use connection closed when an exception in the measurement handler ended the Playwright MCP process, and it did not reconnect. No Mega task was started or changed for this diagnosis.
+
+On the user's confirmation, official `remove_bundle` then `install_bundle` of this checkout returned `application: applied` with version 0.1.28 and no warnings; Host Config lists `include:mega`. The same live RPCs after the reinstall:
+
+| Live RPC after reinstall | Response | Time |
+| --- | --- | --- |
+| `megaBoard/snapshot` (global) | 14,750,887 bytes | 0.08–0.17 s |
+| `megaBoard/snapshot` (one Session with a tree) | 2,426 bytes | 0.002–0.014 s |
+| `megaBoard/snapshot` (one Session, no Mega tree) | 531 bytes | 0.008–0.019 s |
+| `megaBoard/mode` | 235 bytes | 0.002–0.009 s |
+
+Persisted state is unchanged by the fix: revision 2951, 25 trees, 202 tasks, 39 bindings. The one non-terminal root (an empty `pending` Boss root with no children) is `paused` because unloading Mega pauses every non-terminal tree. The user's already-open tabs still run the previous `client.js` until they are refreshed; the refreshed page was not inspected in this Session.
 
 ## Not executed
 

@@ -8,6 +8,20 @@ import { errorMessage } from './model.js'
  */
 const scopeUnsupported = error => error?.code === 'gateway/arguments-invalid'
 
+/**
+ * The latest mode binding per root Session, shared by the switch and the badge
+ * so both read one Session once and a remount paints what is already known.
+ * One entry is immutable: a change replaces it and notifies the subscribers.
+ */
+const modeStore = new Map()
+const modeListeners = new Set()
+const UNKNOWN_MODE = Object.freeze({ view: null, error: null })
+
+function publishMode(sessionId, entry) {
+  modeStore.set(sessionId, entry)
+  for (const listener of [...modeListeners]) listener()
+}
+
 /** React is supplied by the ModuleLoader factory; no second React is bundled. */
 export function createBoardHooks(React) {
   /**
@@ -237,5 +251,90 @@ export function createBoardHooks(React) {
     return { ...state, reload }
   }
 
-  return { useBoardSnapshot, useActionRunner, useModelCatalog }
+  /**
+   * One Session's execution-mode binding, read per Session instead of streaming
+   * the board. The switch and the badge sit in every conversation, so they must
+   * never make a Session switch open a board stream: a board snapshot carries
+   * every Mega tree, and the Host builds it synchronously.
+   */
+  function useSessionMode(remote, sessionId) {
+    const valid = typeof sessionId === 'string' && sessionId.length > 0
+    const subscribe = React.useCallback(listener => {
+      modeListeners.add(listener)
+      return () => { modeListeners.delete(listener) }
+    }, [])
+    const getSnapshot = React.useCallback(
+      () => (valid ? modeStore.get(sessionId) ?? UNKNOWN_MODE : UNKNOWN_MODE),
+      [sessionId, valid],
+    )
+    const cached = React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
+    const [pending, setPending] = React.useState(false)
+    const [error, setError] = React.useState(null)
+    const mutation = React.useRef(0)
+
+    React.useEffect(() => {
+      if (!valid) return
+      let active = true
+      const generation = ++mutation.current
+      setError(null)
+      const read = async () => {
+        try {
+          const result = await remote.mode(sessionId)
+          if (!active || generation !== mutation.current) return
+          if (!result.ok) {
+            setError(errorMessage(result.error))
+            return
+          }
+          publishMode(sessionId, { view: result.value, error: null })
+        } catch (failure) {
+          if (active && generation === mutation.current) setError(errorMessage(failure))
+        }
+      }
+      void read()
+      return () => { active = false }
+    }, [remote, sessionId, valid])
+
+    const select = React.useCallback(async executionMode => {
+      if (!valid) return { ok: false, error: new Error('Mode selection requires a Session') }
+      const generation = ++mutation.current
+      setPending(true)
+      setError(null)
+      try {
+        const result = await remote.selectMode({
+          sessionId, executionMode, commandId: globalThis.crypto.randomUUID(),
+        })
+        if (generation !== mutation.current) return result
+        if (result.ok) {
+          publishMode(sessionId, { view: result.value, error: null })
+          return result
+        }
+        setError(errorMessage(result.error))
+        // A rejected selection leaves the authoritative binding to be re-read.
+        const refreshed = await remote.mode(sessionId)
+        if (generation === mutation.current && refreshed.ok) {
+          publishMode(sessionId, { view: refreshed.value, error: null })
+        }
+        return result
+      } catch (failure) {
+        if (generation === mutation.current) setError(errorMessage(failure))
+        return { ok: false, error: failure }
+      } finally {
+        if (generation === mutation.current) setPending(false)
+      }
+    }, [remote, sessionId, valid])
+
+    const view = cached.view
+    return {
+      loading: valid && view === null && error === null,
+      saving: pending,
+      executionMode: view?.executionMode ?? 'normal',
+      locked: view?.locked ?? false,
+      canChange: view?.canChange ?? false,
+      boundAt: view?.boundAt ?? null,
+      error,
+      select,
+    }
+  }
+
+  return { useBoardSnapshot, useActionRunner, useModelCatalog, useSessionMode }
 }

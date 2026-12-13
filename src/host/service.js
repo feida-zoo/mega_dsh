@@ -654,8 +654,10 @@ export class MegaService extends TypertRemoteService {
     const direct = this.domain.table('tree_budgets').get(storageKey(treeId))
     if (direct) return clone(direct)
     // Legacy overrides were keyed by Session when only `boss:<session>` could
-    // exist. They continue to apply to that original tree only.
-    const root = this.repository.snapshot().tasks.find(task => task.id === treeId && task.parentId === null)
+    // exist. They continue to apply to that original tree only. The root is
+    // read by id: this runs for every tree of every board snapshot and for
+    // every admission check, so it must never copy the whole task history.
+    const root = this.repository.rootRecord(treeId)
     if (!root || root.id !== `boss:${root.sessionId}`) return null
     const legacy = this.domain.table('tree_budgets').get(storageKey(root.sessionId))
     return legacy ? clone({ ...legacy, treeId }) : null
@@ -678,7 +680,7 @@ export class MegaService extends TypertRemoteService {
   }
 
   budgetRoot(request) {
-    const tasks = this.repository.snapshot().tasks
+    const tasks = this.repository.taskRecords()
     if (request.treeId) {
       const root = tasks.find(task => task.id === request.treeId && task.parentId === null && task.role === 'boss')
       if (!root) throw new Error('Unknown Boss task tree')
@@ -948,23 +950,25 @@ export class MegaService extends TypertRemoteService {
 
   /**
    * One authoritative board snapshot. A Session scope keeps only that Session's
-   * trees and binding, so a Session view never pays for every other tree.
+   * trees and binding, so a Session view never pays for every other tree. The
+   * stored records are filtered before any copy is made, and each included task
+   * is detached exactly once by its view.
    */
   currentSnapshot(sessionId = undefined) {
     const scoped = typeof sessionId === 'string' && sessionId.length > 0
-    const tasks = this.repository.snapshot().tasks
-      .filter(task => !scoped || task.sessionId === sessionId)
+    const tasks = this.repository.taskRecords(scoped ? { sessionId } : {})
       .map(task => this.taskView(task, { actual: true }))
     const roots = tasks.filter(task => task.parentId === null)
     const trees = roots.map(root => {
       const members = treeMembers(tasks, root)
+      const budgetRecord = this.treeBudgetRecord(root.id)
       return {
         id: root.id, bossSessionId: root.sessionId, title: root.metadata?.title ?? root.objective,
         rootTaskId: root.id, status: root.status, createdAt: root.createdAt, updatedAt: root.updatedAt,
         finalResult: root.result, tasks: members,
         budget: members.reduce((sum, task) => sum + task.budget.used, 0),
-        budgetLimit: this.treeBudgetLimit(root.id),
-        budgetSource: this.treeBudgetRecord(root.id) ? 'override' : 'default',
+        budgetLimit: normalizeBudgetLimit(budgetRecord ? budgetRecord.limit : this.defaultTreeBudget),
+        budgetSource: budgetRecord ? 'override' : 'default',
         failed: members.filter(task => task.status === 'failed').length,
         blocked: members.filter(task => task.status === 'blocked').length,
       }

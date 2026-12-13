@@ -1,84 +1,38 @@
-import { errorMessage, isMegaSession } from './model.js'
 import { createBoardHooks } from './remote.js'
 import { NS } from './locale.js'
 
 export function createMegaModeControl(React, remote, locale) {
   const h = React.createElement
-  const { useBoardSnapshot } = createBoardHooks(React)
+  const { useSessionMode } = createBoardHooks(React)
 
   function MegaModeControl({ sessionId }) {
     const subscribe = React.useCallback(callback => locale.subscribe(callback), [locale])
     const snapshot = React.useCallback(() => locale.getSnapshot(), [locale])
     React.useSyncExternalStore(subscribe, snapshot, snapshot)
     const t = React.useMemo(() => locale.bind(NS), [locale])
-    const board = useBoardSnapshot(remote)
-    const [state, setState] = React.useState({
-      loading: true, saving: false, canChange: false, executionMode: 'normal', error: null,
-    })
-    const mutation = React.useRef(0)
+    // One Session's binding, never the board: a conversation switch must not
+    // make the Host build and send every Mega tree.
+    const mode = useSessionMode(remote, sessionId)
 
-    React.useEffect(() => {
-      let active = true
-      setState({ loading: true, saving: false, canChange: false, executionMode: 'normal', error: null })
-      void remote.mode(sessionId).then(result => {
-        if (!active) return
-        if (!result.ok) {
-          setState(previous => ({ ...previous, loading: false, error: errorMessage(result.error) }))
-          return
-        }
-        setState({ loading: false, saving: false, ...result.value, error: null })
-      })
-      return () => { active = false }
-    }, [sessionId])
-
-    React.useEffect(() => {
-      const binding = board.snapshot?.bindings?.find(item => item.sessionId === sessionId)
-      if (!binding) return
-      setState(previous => ({
-        ...previous,
-        loading: false,
-        executionMode: binding.executionMode,
-        canChange: !binding.locked,
-        error: null,
-      }))
-    }, [board.snapshot, sessionId])
-
-    const toggle = async () => {
-      if (state.saving || !state.canChange) return
-      const generation = ++mutation.current
-      const executionMode = state.executionMode === 'mega' ? 'normal' : 'mega'
-      setState(previous => ({ ...previous, saving: true, error: null }))
-      const result = await remote.selectMode({
-        sessionId, executionMode, commandId: crypto.randomUUID(),
-      })
-      if (generation !== mutation.current) return
-      if (!result.ok) {
-        const refreshed = await remote.mode(sessionId)
-        setState(previous => ({
-          ...previous,
-          ...(refreshed.ok ? refreshed.value : {}),
-          saving: false,
-          error: errorMessage(result.error),
-        }))
-        return
-      }
-      setState({ loading: false, saving: false, ...result.value, error: null })
+    const toggle = () => {
+      if (mode.saving || !mode.canChange) return
+      void mode.select(mode.executionMode === 'mega' ? 'normal' : 'mega')
     }
 
-    const title = state.error
-      ? `${t('modeFailed')}: ${state.error}`
-      : !state.canChange && !state.loading ? t('modeLocked') : t('modeDescription')
+    const title = mode.error
+      ? `${t('modeFailed')}: ${mode.error}`
+      : !mode.canChange && !mode.loading ? t('modeLocked') : t('modeDescription')
     return h('span', { className: 'mega-mode-control' },
       h('style', null, modeStyles),
       h('button', {
         type: 'button', role: 'switch',
         className: 'mega-mode-switch',
-        'aria-checked': state.executionMode === 'mega',
+        'aria-checked': mode.executionMode === 'mega',
         'aria-label': t('modeMega'),
-        'aria-busy': state.saving,
-        'data-enabled': state.executionMode === 'mega' ? 'true' : 'false',
-        'data-error': state.error ? 'true' : 'false',
-        disabled: state.loading || state.saving || !state.canChange,
+        'aria-busy': mode.saving,
+        'data-enabled': mode.executionMode === 'mega' ? 'true' : 'false',
+        'data-error': mode.error ? 'true' : 'false',
+        disabled: mode.loading || mode.saving || !mode.canChange,
         title,
         onClick: toggle,
       },
@@ -92,7 +46,7 @@ export function createMegaModeControl(React, remote, locale) {
           h('circle', { cx: 12, cy: 12.5, r: 1.7, stroke: 'currentColor', strokeWidth: 1.3 })),
         h('span', { className: 'mega-mode-title' }, 'Mega'),
         h('span', { className: 'mega-mode-track', 'aria-hidden': true }, h('span', { className: 'mega-mode-thumb' }))),
-      state.error ? h('span', { className: 'mega-mode-error', role: 'alert', title }, '!') : null)
+      mode.error ? h('span', { className: 'mega-mode-error', role: 'alert', title }, '!') : null)
   }
 
   function MegaSessionBadge({ sessionId }) {
@@ -100,9 +54,8 @@ export function createMegaModeControl(React, remote, locale) {
     const snapshot = React.useCallback(() => locale.getSnapshot(), [locale])
     React.useSyncExternalStore(subscribe, snapshot, snapshot)
     const t = React.useMemo(() => locale.bind(NS), [locale])
-    const board = useBoardSnapshot(remote)
-    const mega = isMegaSession(board.snapshot, sessionId)
-    if (!mega) return null
+    const mode = useSessionMode(remote, sessionId)
+    if (mode.executionMode !== 'mega') return null
     return h('span', {
       className: 'mega-session-badge',
       title: t('modeMega'),
