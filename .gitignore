@@ -2,8 +2,7 @@ node_modules/
 .pnpm-store/
 coverage/
 .dsh-test/
-artifacts/test-*
-artifacts/real-e2e/
+artifacts/
 .playwright-mcp/
 scripts/e2e/*.local.patch.yml
 *.log

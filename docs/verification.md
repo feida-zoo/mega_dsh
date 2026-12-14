@@ -140,7 +140,7 @@ Two live Mega Sessions shared the single global `maxConcurrent = 4` pool. One tr
 
 ### Live GUI check on 2026-12-09
 
-The user authorized reading the `dsh web` launch token, so the real Web GUI was opened through browser-use (Playwright MCP) in a headless Chrome and checked after a Host restart. Evidence is kept under the ignored `artifacts/diag/` (`gui-session-mega-light.png`, `gui-session-mega-dark.png`, `gui-global-settings-dark.png`).
+The user authorized reading the `dsh web` launch token, so the real Web GUI was opened through browser-use (Playwright MCP) in a headless Chrome and checked after a Host restart. Evidence was written under the ignored `artifacts/diag/` (`gui-session-mega-light.png`, `gui-session-mega-dark.png`, `gui-global-settings-dark.png`), which is not committed.
 
 - Global board: live connection, no connection error, four trees, and **单树 Agent 上限** shows its current value with a working save action.
 - Session board: live connection in both themes; the ended tree shows the neutral "finished with failed tasks" record instead of the actionable alert. No Mega console errors; the only two console errors are DSH's own `/api/changes.summary` 404s.
@@ -158,7 +158,7 @@ The first live check failed: the Web GUI showed `megaBoard/snapshot: args fields
 
 The user still saw 实时快照连接错误 on the global board after the Host restart. A fresh page opened through browser-use with the launch token connected at once: revision 1832, four visible Boss trees, no console errors, and about 1.2 s to the live state after the last rebuild. Direct calls to the running Host confirmed the contract: `args: {}` returns the global snapshot (16 trees), a Session ID returns that Session's tree, and a non-string scope is rejected with `wire field "sessionId" failed boundary validation`. The user's own Chrome held a stable `remote.mux` WebSocket plus one short HTTP connection about every ten seconds, which is this Client's reconnect backoff: its page was retrying and being rejected.
 
-A page keeps running the client bundle it loaded. `src/typert.js` changed at 11:18 and `client.js` was rebuilt at 11:37, while the Host restarted at 11:33, so a tab loaded in between calls the board with the older argument shape; the current Host rejects every attempt and reconnecting can never recover it. The earlier live check only opened fresh pages, so it could not see this. Serving the current bundle with the older call shape (`remote.snapshot(sessionId ?? controller.signal)`) reproduced the banner exactly. The board now recognises argument and contract errors and says that the page runs an older build and must be refreshed, instead of promising a reconnect; a unit test covers both branches and the real banner is in `artifacts/diag/gui-stale-tab-simulated-light.png`.
+A page keeps running the client bundle it loaded. `src/typert.js` changed at 11:18 and `client.js` was rebuilt at 11:37, while the Host restarted at 11:33, so a tab loaded in between calls the board with the older argument shape; the current Host rejects every attempt and reconnecting can never recover it. The earlier live check only opened fresh pages, so it could not see this. Serving the current bundle with the older call shape (`remote.snapshot(sessionId ?? controller.signal)`) reproduced the banner exactly. The board now recognises argument and contract errors and says that the page runs an older build and must be refreshed, instead of promising a reconnect; a unit test covers both branches and the real banner was captured in `artifacts/diag/gui-stale-tab-simulated-light.png`.
 
 Opening seven GUI tabs in one headless Chrome starved the seventh tab's document request. That happens without any Mega board open (each tab holds its own connections), so it is a property of the Web GUI and not of this plugin; the board stream itself is multiplexed over the tab's existing `remote.mux` socket and adds no connection.
 
@@ -348,7 +348,7 @@ Live GUI pass, read-only, in a separate headless Chrome opened with the `dsh web
 - Session `【项目】《世界之栓》`, Boss Mega view: the hint **点击节点切换对话** and the Boss node marked **当前对话**; clicking the Admin node switched the main conversation to that Admin (`对话` selected, title `You are the ADMIN for …`).
 - The Admin's own Mega view showed the same Boss tree with the Admin node marked and selected and the Admin's details open; clicking the Boss node returned to the Boss conversation on its Mega view. The detailed list carried the same mark.
 - A second tree with Workers: clicking a Worker node opened the Worker conversation with the Boss → Admin → Worker breadcrumb; the Worker's Mega view showed the 17-task tree with that Worker marked and selected, also after a full page reload in the Worker conversation.
-- Light and dark themes were both checked (`artifacts/linkage-*.png`, ignored by Git). The console showed zero errors and zero warnings throughout. The two browser sessions together took about four minutes; individual navigations were not timed.
+- Light and dark themes were both checked (`artifacts/linkage-*.png`, never committed). The console showed zero errors and zero warnings throughout. The two browser sessions together took about four minutes; individual navigations were not timed.
 
 Before the reinstall the rebuilt `client.js` was already served by the running Host: the installed Bundle is a `link:` to this checkout and DSH's Host stat-polls each client bundle. The reinstall was deferred because unloading Mega pauses every non-terminal tree and disposes its native Activations (`MegaService.close()`). On the user's confirmation that no Mega task was running (persisted state: 24 roots, 23 terminal, one `pending` root already paused), official `remove_bundle` then `install_bundle` returned `application: applied` with no warnings and version 0.1.27. Host Config lists `include:mega`, and the Client `conversation.view` Slot shows Chat `0`, Trajectory `10`, Mega `20` as active. A fresh headless page after the reinstall showed the Session board live at revision 2743 with the same five trees, the hint and the Boss mark, and zero console errors or warnings; the persisted state was unchanged afterwards (189 tasks, 24 roots, the same single paused root). No user Mega task was started for this check. Not verified: the user's own already-open tabs, and the alert shown when a navigation throws (the unit view harness cannot change state).
 
@@ -420,7 +420,7 @@ A read-only browser inspection of the running GUI (about three minutes, 2026-12-
 - The global board (Mega 设置 → 看板) selects the first tree in storage order, which for that Session is its failed 2026-12-13 tree, so the active tree with the stopped Workers is the last card rather than the selected one.
 - A conversation of a superseded attempt matches no task, because the Session view verifies membership against each task's latest native execution.
 
-Only navigation and screenshots were used; no task, setting or message was changed. Evidence is kept under the ignored `artifacts/` (`session-mega-tree-2026-12-14.png`, `global-board-2026-12-14.png`).
+Only navigation and screenshots were used; no task, setting or message was changed. Evidence was written under the ignored `artifacts/` (`session-mega-tree-2026-12-14.png`, `global-board-2026-12-14.png`), which is not committed.
 
 ### Docked top block and return to top (0.1.30, 2026-12-14)
 
@@ -449,7 +449,7 @@ Not verified: the user's own already-open tabs. In the Session view the organiza
 
 - No controlled real-model E2E signoff was performed. User-run Sessions were inspected as diagnostic evidence, not represented as an acceptance pass.
 - Earlier revisions have no browser pass. The 2026-12-11 linkage revision has the read-only headless pass recorded above; it is not a pass over the user's own tabs.
-- The linkage screenshots are kept under the ignored `artifacts/`; they are not committed.
+- Screenshots, diagnostics and review snapshots under `artifacts/` are never committed. They were removed from the workspace on 2026-12-14; only the real-model runs under `artifacts/real-e2e/` remain.
 - The latest installation was not used to start another user task; live Slot activation is not visual or model-quality proof.
 
 ## Reproducible native example
