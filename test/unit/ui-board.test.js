@@ -116,6 +116,34 @@ test('a Session board drops the redundant Boss list while the global board keeps
   assert.equal(bossList(multiView).length, 1, 'multiple objectives retain a Session history selector')
 })
 
+test('the header and Boss list are docked above the panels, and a Boss task always returns to the top', () => {
+  const first = makeTree([makeTask('root', { role: 'boss', status: 'running' })])
+  const second = makeTree([makeTask('second-root', { role: 'boss', status: 'succeeded' })], {
+    id: 'second', rootTaskId: 'second-root', title: 'Second objective', status: 'succeeded', createdAt: 2,
+  })
+  const view = renderBoard({ trees: [first, second] })
+  const board = byClass(view, 'mega-board')[0]
+  const dock = byClass(view, 'mega-dock')[0]
+  assert.ok(dock, 'the dock is a block of its own')
+  assert.equal(dock.props['data-docked'], 'false', 'it only reads as docked once the page scrolls under it')
+  assert.equal(byClass(view, 'mega-dock-probe').length, 1, 'the probe sits just above the dock, outside it')
+  assert.equal(byClass(dock, 'mega-header').length, 1, 'the header is docked')
+  assert.equal(withClass(dock, 'mega-bosses').length, 1, 'so is the Boss list')
+  assert.equal(byClass(dock, 'mega-panel mega-tree-card').length, 0, 'the tree card is not')
+
+  const choices = byClass(view, 'mega-tree-choice')
+  assert.deepEqual(choices.map(choice => choice.props['data-active']), ['true', 'false'])
+  const toTop = [
+    ['scrollTo', { top: 0, behavior: 'instant' }],
+    ['scrollIntoView', { block: 'start', behavior: 'instant' }],
+  ]
+  choices[1].props.onClick()
+  assert.deepEqual(board.props.ref.current.calls, toTop, 'switching the tree returns to the top')
+  choices[0].props.onClick()
+  assert.deepEqual(board.props.ref.current.calls, [...toTop, ...toTop],
+    'the tree already shown returns to the top as well')
+})
+
 test('tree actions follow the real state, so a finished tree shows no dead buttons', () => {
   const running = renderBoard({
     trees: [makeTree([makeTask('root', { role: 'boss', status: 'running' })])],

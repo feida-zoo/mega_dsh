@@ -53,7 +53,7 @@ node scripts/inspect-session.js <sessionId> [...]
 | --- | --- |
 | `src/core/` | 纯调度核心：`scheduler.js`（状态机、并发、依赖、预算、重试、取消、恢复）、`repository.js`、`errors.js`、`mock-executor.js`、`index.js`。时间与执行器可注入。 |
 | `src/host/` | Host 侧：`index.js` 插件入口、`agent.js` 模型可见工具、`service.js` 快照/动作/监督/预算设置、`session-models.js` 实际模型路由观察、`subagent-executor.js` 原生 spawn、`repository.js` WAL、`remote.js`。 |
-| `src/ui/` | 客户端视图：`board.js` 页面结构、`task-views.js` 组织树/看板/卡片/状态条、`details.js` 任务详情与最终交付、`settings.js` 预算设置、`mode.js` 开关与 Mega 标识、`model.js` 纯投影函数、`styles.js`、`locale.js`、`remote.js`。 |
+| `src/ui/` | 客户端视图：`board.js` 页面结构、`task-views.js` 组织树/看板/卡片/状态条、`details.js` 任务详情与最终交付、`settings.js` 预算设置、`mode.js` 开关与 Mega 标识、`model.js` 纯投影函数、`scroll.js` 滚动容器与回到顶部、`styles.js`、`locale.js`、`remote.js`。 |
 | `src/client.js` | 客户端入口与 Slot 注册。 |
 | `src/typert.js` | Host↔Client 远程契约。 |
 | `client.js` | 构建产物（已提交）。 |
@@ -91,6 +91,7 @@ node scripts/inspect-session.js <sessionId> [...]
 其它约定：
 
 - Session 视图在单目标时不显示冗余 Boss 列表；多目标时提供历史树选择器，默认显示最新活动目标。全局看板保留。
+- 头部、通知、主标签与 Boss 列表是一整块停靠在滚动容器顶部的区域：全局看板由 `.mega-board` 自己滚动，Session 视图由 DSH 的视图区滚动，所以 Session 看板不能是滚动容器（sticky 会钉在永不滚动的盒子里）。其中 Boss 列表高度上限 `min(24vh, 260px)`，超出时列表自己滚动。点击 Boss 任务切换组织树并回到最上面，同一任务也回顶；被滚入视图的面板用 `--mega-dock-height` 停在停靠区域下方，不被遮住。
 - Session 看板的组织树是对话切换器：点击节点选中任务并用 `ctx.uiWorkspace.openSession` 打开该 Agent 的对话（Boss 节点用根 Session，子节点用原生子 Agent 的直接父地址），没有原生子 Agent 的任务只选中；当前对话对应的节点带"当前对话"标记，对话切换时选中跟随。全局看板的节点只选中。
 - 组织树（精简图与详细列表）、状态卡片和任务详情头部都带同一个模型标签；完整路由只在提示与详情里。
 - Mega 标识是输入框工具行里的胶囊，注册在 `conversation.input.left`（权限控件右侧）；Session 视图注册在 `conversation.view`（id `mega`）；全局入口是 `main` + `sidebar.panellist`。

@@ -17471,20 +17471,45 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
     }
   };
 
+  // src/ui/scroll.js
+  function findScroller(node, view = globalThis) {
+    for (let current = node?.parentElement ?? null; current; current = current.parentElement) {
+      const overflow = view.getComputedStyle?.(current)?.overflowY;
+      if (overflow === "auto" || overflow === "scroll" || overflow === "overlay") return current;
+    }
+    return null;
+  }
+  function scrollToTop(node) {
+    if (!node) return;
+    node.scrollTo?.({ top: 0, behavior: "instant" });
+    node.scrollIntoView?.({ block: "start", behavior: "instant" });
+  }
+
   // src/ui/styles.js
   var styles = String.raw`
 .mega-board {
   box-sizing: border-box;
+  --mega-gutter: clamp(16px, 2.5vw, 32px);
+  --mega-top-gap: 20px;
+  --mega-dock-gap: 16px;
   height: 100%;
   min-height: 0;
   overflow: auto;
-  padding: 20px clamp(16px, 2.5vw, 32px) 40px;
+  /* No top padding: a sticky box docks at the scroller's content box, so a
+     padded board would leave a strip above the docked Boss list. The header
+     carries the top gap instead. */
+  padding: 0 var(--mega-gutter) 40px;
+  isolation: isolate;
   color: var(--dsw-alias-label-primary);
   background: var(--dsw-alias-bg-base);
   font-family: var(--dsw-font-family);
   font-size: 14px;
   line-height: 1.5;
 }
+/* DSH's own view area scrolls a Session's Mega view, so the board must not
+   become a scrollport of its own: the docked Boss list would then be pinned
+   to a box that never scrolls. */
+.mega-board[data-mega-session] { overflow: visible; display: flow-root; }
 .mega-board *, .mega-board *::before, .mega-board *::after { box-sizing: border-box; }
 .mega-board button, .mega-board input, .mega-board textarea, .mega-board select { font: inherit; }
 .mega-board button, .mega-board a, .mega-board input, .mega-board textarea, .mega-board select { -webkit-tap-highlight-color: transparent; }
@@ -17515,7 +17540,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
 }
 
 /* Header: one row, title left, live state and actions right. */
-.mega-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 20px; margin-bottom: 16px; }
+.mega-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 20px; margin: var(--mega-top-gap) 0 16px; }
 .mega-header-copy { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 12px; min-width: 0; }
 .mega-subtitle { color: var(--dsw-alias-label-secondary); font-size: 13px; }
 .mega-header-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px 12px; }
@@ -17561,13 +17586,41 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
   border: 1px solid var(--dsw-alias-border-l1);
   border-radius: var(--dsw-radius-lg);
   background: var(--dsw-alias-bg-layer-1);
+  /* A panel brought into view stops below the docked block, not behind it. */
+  scroll-margin-top: var(--mega-dock-height, 0px);
 }
 .mega-panel-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; margin-bottom: 14px; }
 .mega-panel-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .mega-main-tabs { margin-bottom: 16px; }
 
-/* Boss list (global board only). */
+/* The dock: the board header, any notice, the main tabs and the Boss list stay
+   at the top of the scrollport, so a long execution log scrolls beneath them
+   instead of over them. The backdrop hides whatever passes through the gutters
+   around the docked block and carries the shadow that marks it as a layer. */
+.mega-dock {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: flow-root;
+  margin-bottom: var(--mega-dock-gap);
+}
+.mega-dock > :last-child { margin-bottom: 0; }
+.mega-dock::before {
+  content: '';
+  position: absolute;
+  inset: 0 calc(-1 * var(--mega-gutter)) calc(-1 * var(--mega-dock-gap));
+  z-index: -1;
+  background: var(--dsw-alias-bg-base);
+}
+.mega-dock[data-docked="true"]::before { box-shadow: 0 10px 16px -10px color-mix(in srgb, var(--dsw-alias-label-primary) 30%, transparent); }
+/* A probe that takes no layout height: it leaves the scrollport exactly when
+   the block docks. */
+.mega-dock-probe { display: block; height: 1px; margin-bottom: -1px; }
+/* Boss list: many Boss tasks must not take over the viewport above the panels. */
+.mega-bosses { display: flex; flex-direction: column; max-height: min(24vh, 260px); }
+.mega-bosses .mega-panel-heading { flex: none; }
 .mega-tree-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr)); gap: 8px; }
+.mega-bosses .mega-tree-list { min-height: 0; overflow-y: auto; }
 .mega-tree-choice {
   min-width: 0;
   padding: 12px;
@@ -17882,7 +17935,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
   .mega-detail-columns { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 760px) {
-  .mega-board { padding-top: 16px; }
+  .mega-board { --mega-top-gap: 16px; }
   .mega-header { align-items: flex-start; }
   .mega-header-actions { justify-content: flex-start; }
   .mega-tree-head { flex-direction: column; }
@@ -17972,10 +18025,48 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
         )
       );
     }
+    function Dock({ boardRef, children }) {
+      const probeRef = React.useRef(null);
+      const dockRef = React.useRef(null);
+      const [docked, setDocked] = React.useState(false);
+      React.useEffect(() => {
+        const probe = probeRef.current;
+        const dock = dockRef.current;
+        const board = boardRef.current;
+        if (!probe || !dock || !board) return;
+        const observer = typeof globalThis.IntersectionObserver === "function" ? new globalThis.IntersectionObserver((entries) => {
+          const entry = entries.at(-1);
+          setDocked(entry.boundingClientRect.top < (entry.rootBounds?.top ?? 0));
+        }, { root: findScroller(probe) }) : null;
+        observer?.observe(probe);
+        const measure = () => {
+          const gap = Number.parseFloat(globalThis.getComputedStyle?.(dock)?.marginBottom ?? "") || 0;
+          board.style.setProperty("--mega-dock-height", `${dock.offsetHeight + gap}px`);
+        };
+        measure();
+        const resize = typeof globalThis.ResizeObserver === "function" ? new globalThis.ResizeObserver(measure) : null;
+        resize?.observe(dock);
+        return () => {
+          observer?.disconnect();
+          resize?.disconnect();
+          board.style.removeProperty("--mega-dock-height");
+        };
+      }, [boardRef]);
+      return h(
+        React.Fragment,
+        null,
+        h("span", { className: "mega-dock-probe", "aria-hidden": true, ref: probeRef }),
+        h(
+          "div",
+          { ref: dockRef, className: "mega-dock", "data-docked": docked ? "true" : "false" },
+          children
+        )
+      );
+    }
     function TreeList({ snapshot, tree, onSelect, t }) {
       return h(
         "nav",
-        { className: "mega-panel", "aria-labelledby": "mega-bosses-title" },
+        { className: "mega-panel mega-bosses", "aria-labelledby": "mega-bosses-title" },
         h(
           "div",
           { className: "mega-panel-heading" },
@@ -18138,6 +18229,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
       const [detailTab, setDetailTab] = React.useState("task");
       const [adminOpen, setAdminOpen] = React.useState(false);
       const [navigationError, setNavigationError] = React.useState(null);
+      const boardRef = React.useRef(null);
       const detailRef = React.useRef(null);
       const linkedSession = React.useRef(null);
       const tree = resolveTree(visibleSnapshot, selectedTreeId);
@@ -18182,6 +18274,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
         setDetailTab("task");
         setAdminOpen(false);
         action.clear();
+        scrollToTop(boardRef.current);
       };
       const selectTask = (id, reveal = false) => {
         setSelectedTaskId(id);
@@ -18225,75 +18318,82 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
         setAdminOpen(typeof value === "boolean" ? value : (current) => !current);
         setDetailTab("task");
       };
+      const showBosses = Boolean(tree) && !showSettings && (!sessionScoped || visibleSnapshot.trees.length >= 2);
       return h(
         "main",
         {
+          ref: boardRef,
           className: "mega-board",
           "data-mega-revision": board.snapshot?.revision,
           "data-mega-session": sessionScoped ? sessionId : void 0,
           "data-mega-tab": sessionScoped ? void 0 : mainTab
         },
         h("style", null, styles),
-        h(Header, { t, board, action, sessionScoped }),
-        board.error ? h(
-          "div",
-          { className: "mega-alert", "data-tone": "error", role: "alert" },
-          h("p", { className: "mega-alert-title" }, t("connectionError")),
-          h("p", { className: "mega-alert-body" }, isStaleClientError(board.error) ? board.error : `${board.error}
+        h(
+          Dock,
+          { boardRef },
+          h(Header, { t, board, action, sessionScoped }),
+          board.error ? h(
+            "div",
+            { className: "mega-alert", "data-tone": "error", role: "alert" },
+            h("p", { className: "mega-alert-title" }, t("connectionError")),
+            h("p", { className: "mega-alert-body" }, isStaleClientError(board.error) ? board.error : `${board.error}
 ${t("reconnect")}`),
-          isStaleClientError(board.error) ? h("p", { className: "mega-alert-body" }, t("staleClient")) : null
-        ) : null,
-        action.error ? h(
-          "div",
-          { className: "mega-alert", "data-tone": "error", role: "alert" },
-          h("p", { className: "mega-alert-title" }, t("actionFailed")),
-          h("p", { className: "mega-alert-body" }, action.error)
-        ) : null,
-        action.accepted ? h("div", { className: "mega-alert", "data-tone": "info", role: "status" }, t("actionSucceeded")) : null,
-        navigationError ? h(
-          "div",
-          { className: "mega-alert", "data-tone": "error", role: "alert" },
-          h("p", { className: "mega-alert-title" }, t("openConversationFailed")),
-          h("p", { className: "mega-alert-body" }, navigationError)
-        ) : null,
-        action.pending ? h("p", { className: "mega-connection", role: "status" }, t("actionPending")) : null,
-        recovery && (recovery.batches.length || recovery.interrupted.length) ? h(
-          "div",
-          { className: "mega-alert", "data-tone": "info", role: "status" },
-          h("p", { className: "mega-alert-title" }, t("recoveryTitle")),
-          recovery.batches.length ? h("p", { className: "mega-alert-body" }, `${t("recoveryBatches")}: ${recovery.batches.join(", ")}`) : null,
-          recovery.interrupted.length ? h("p", { className: "mega-alert-body" }, `${t("recoveryInterrupted")}: ${recovery.interrupted.join(", ")}`) : null
-        ) : null,
-        !sessionScoped ? h(
-          "div",
-          { className: "mega-panel-tools mega-main-tabs", role: "tablist", "aria-label": t("settingsTabs") },
-          h("button", {
-            id: "mega-settings-tab",
-            ref: settingsTabRef,
-            type: "button",
-            className: "mega-button",
-            role: "tab",
-            "aria-controls": "mega-settings-panel",
-            "aria-selected": mainTab === "settings",
-            "data-active": mainTab === "settings" ? "true" : "false",
-            tabIndex: mainTab === "settings" ? 0 : -1,
-            onClick: () => selectMainTab("settings"),
-            onKeyDown: onMainTabKeyDown
-          }, t("settingsTab")),
-          h("button", {
-            id: "mega-board-tab",
-            ref: boardTabRef,
-            type: "button",
-            className: "mega-button",
-            role: "tab",
-            "aria-controls": "mega-board-panel",
-            "aria-selected": mainTab === "board",
-            "data-active": mainTab === "board" ? "true" : "false",
-            tabIndex: mainTab === "board" ? 0 : -1,
-            onClick: () => selectMainTab("board"),
-            onKeyDown: onMainTabKeyDown
-          }, t("boardTab"))
-        ) : null,
+            isStaleClientError(board.error) ? h("p", { className: "mega-alert-body" }, t("staleClient")) : null
+          ) : null,
+          action.error ? h(
+            "div",
+            { className: "mega-alert", "data-tone": "error", role: "alert" },
+            h("p", { className: "mega-alert-title" }, t("actionFailed")),
+            h("p", { className: "mega-alert-body" }, action.error)
+          ) : null,
+          action.accepted ? h("div", { className: "mega-alert", "data-tone": "info", role: "status" }, t("actionSucceeded")) : null,
+          navigationError ? h(
+            "div",
+            { className: "mega-alert", "data-tone": "error", role: "alert" },
+            h("p", { className: "mega-alert-title" }, t("openConversationFailed")),
+            h("p", { className: "mega-alert-body" }, navigationError)
+          ) : null,
+          action.pending ? h("p", { className: "mega-connection", role: "status" }, t("actionPending")) : null,
+          recovery && (recovery.batches.length || recovery.interrupted.length) ? h(
+            "div",
+            { className: "mega-alert", "data-tone": "info", role: "status" },
+            h("p", { className: "mega-alert-title" }, t("recoveryTitle")),
+            recovery.batches.length ? h("p", { className: "mega-alert-body" }, `${t("recoveryBatches")}: ${recovery.batches.join(", ")}`) : null,
+            recovery.interrupted.length ? h("p", { className: "mega-alert-body" }, `${t("recoveryInterrupted")}: ${recovery.interrupted.join(", ")}`) : null
+          ) : null,
+          !sessionScoped ? h(
+            "div",
+            { className: "mega-panel-tools mega-main-tabs", role: "tablist", "aria-label": t("settingsTabs") },
+            h("button", {
+              id: "mega-settings-tab",
+              ref: settingsTabRef,
+              type: "button",
+              className: "mega-button",
+              role: "tab",
+              "aria-controls": "mega-settings-panel",
+              "aria-selected": mainTab === "settings",
+              "data-active": mainTab === "settings" ? "true" : "false",
+              tabIndex: mainTab === "settings" ? 0 : -1,
+              onClick: () => selectMainTab("settings"),
+              onKeyDown: onMainTabKeyDown
+            }, t("settingsTab")),
+            h("button", {
+              id: "mega-board-tab",
+              ref: boardTabRef,
+              type: "button",
+              className: "mega-button",
+              role: "tab",
+              "aria-controls": "mega-board-panel",
+              "aria-selected": mainTab === "board",
+              "data-active": mainTab === "board" ? "true" : "false",
+              tabIndex: mainTab === "board" ? 0 : -1,
+              onClick: () => selectMainTab("board"),
+              onKeyDown: onMainTabKeyDown
+            }, t("boardTab"))
+          ) : null,
+          showBosses ? h(TreeList, { snapshot: visibleSnapshot, tree, onSelect: selectTree, t }) : null
+        ),
         !showSettings ? h("div", {
           id: sessionScoped ? void 0 : "mega-board-panel",
           role: sessionScoped ? void 0 : "tabpanel",
@@ -18306,7 +18406,6 @@ ${t("reconnect")}`),
         ) : h(
           React.Fragment,
           null,
-          sessionScoped && visibleSnapshot.trees.length < 2 ? null : h(TreeList, { snapshot: visibleSnapshot, tree, onSelect: selectTree, t }),
           h(TreePanel, {
             tree,
             root,

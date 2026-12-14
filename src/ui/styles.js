@@ -1,16 +1,27 @@
 export const styles = String.raw`
 .mega-board {
   box-sizing: border-box;
+  --mega-gutter: clamp(16px, 2.5vw, 32px);
+  --mega-top-gap: 20px;
+  --mega-dock-gap: 16px;
   height: 100%;
   min-height: 0;
   overflow: auto;
-  padding: 20px clamp(16px, 2.5vw, 32px) 40px;
+  /* No top padding: a sticky box docks at the scroller's content box, so a
+     padded board would leave a strip above the docked Boss list. The header
+     carries the top gap instead. */
+  padding: 0 var(--mega-gutter) 40px;
+  isolation: isolate;
   color: var(--dsw-alias-label-primary);
   background: var(--dsw-alias-bg-base);
   font-family: var(--dsw-font-family);
   font-size: 14px;
   line-height: 1.5;
 }
+/* DSH's own view area scrolls a Session's Mega view, so the board must not
+   become a scrollport of its own: the docked Boss list would then be pinned
+   to a box that never scrolls. */
+.mega-board[data-mega-session] { overflow: visible; display: flow-root; }
 .mega-board *, .mega-board *::before, .mega-board *::after { box-sizing: border-box; }
 .mega-board button, .mega-board input, .mega-board textarea, .mega-board select { font: inherit; }
 .mega-board button, .mega-board a, .mega-board input, .mega-board textarea, .mega-board select { -webkit-tap-highlight-color: transparent; }
@@ -41,7 +52,7 @@ export const styles = String.raw`
 }
 
 /* Header: one row, title left, live state and actions right. */
-.mega-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 20px; margin-bottom: 16px; }
+.mega-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 20px; margin: var(--mega-top-gap) 0 16px; }
 .mega-header-copy { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 12px; min-width: 0; }
 .mega-subtitle { color: var(--dsw-alias-label-secondary); font-size: 13px; }
 .mega-header-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px 12px; }
@@ -87,13 +98,41 @@ export const styles = String.raw`
   border: 1px solid var(--dsw-alias-border-l1);
   border-radius: var(--dsw-radius-lg);
   background: var(--dsw-alias-bg-layer-1);
+  /* A panel brought into view stops below the docked block, not behind it. */
+  scroll-margin-top: var(--mega-dock-height, 0px);
 }
 .mega-panel-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; margin-bottom: 14px; }
 .mega-panel-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .mega-main-tabs { margin-bottom: 16px; }
 
-/* Boss list (global board only). */
+/* The dock: the board header, any notice, the main tabs and the Boss list stay
+   at the top of the scrollport, so a long execution log scrolls beneath them
+   instead of over them. The backdrop hides whatever passes through the gutters
+   around the docked block and carries the shadow that marks it as a layer. */
+.mega-dock {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: flow-root;
+  margin-bottom: var(--mega-dock-gap);
+}
+.mega-dock > :last-child { margin-bottom: 0; }
+.mega-dock::before {
+  content: '';
+  position: absolute;
+  inset: 0 calc(-1 * var(--mega-gutter)) calc(-1 * var(--mega-dock-gap));
+  z-index: -1;
+  background: var(--dsw-alias-bg-base);
+}
+.mega-dock[data-docked="true"]::before { box-shadow: 0 10px 16px -10px color-mix(in srgb, var(--dsw-alias-label-primary) 30%, transparent); }
+/* A probe that takes no layout height: it leaves the scrollport exactly when
+   the block docks. */
+.mega-dock-probe { display: block; height: 1px; margin-bottom: -1px; }
+/* Boss list: many Boss tasks must not take over the viewport above the panels. */
+.mega-bosses { display: flex; flex-direction: column; max-height: min(24vh, 260px); }
+.mega-bosses .mega-panel-heading { flex: none; }
 .mega-tree-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr)); gap: 8px; }
+.mega-bosses .mega-tree-list { min-height: 0; overflow-y: auto; }
 .mega-tree-choice {
   min-width: 0;
   padding: 12px;
@@ -408,7 +447,7 @@ export const styles = String.raw`
   .mega-detail-columns { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 760px) {
-  .mega-board { padding-top: 16px; }
+  .mega-board { --mega-top-gap: 16px; }
   .mega-header { align-items: flex-start; }
   .mega-header-actions { justify-content: flex-start; }
   .mega-tree-head { flex-direction: column; }

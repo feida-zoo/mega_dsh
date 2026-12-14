@@ -36,13 +36,31 @@ export function reactStub({ snapshot = null, mainTab = 'settings', boardError = 
   }
 }
 
+/**
+ * What an object ref would point at: a stand-in that records what a view asks
+ * the browser to do with that element. It is not a DOM and proves no visual
+ * result.
+ */
+function refNode() {
+  const calls = []
+  return {
+    calls,
+    focus() { calls.push(['focus']) },
+    scrollTo(options) { calls.push(['scrollTo', options]) },
+    scrollIntoView(options) { calls.push(['scrollIntoView', options]) },
+  }
+}
+
 export function materialize(node) {
   if (node === null || node === undefined || typeof node !== 'object') return node
   if (Array.isArray(node)) return node.map(materialize)
   if (typeof node.type === 'function') {
     return materialize(node.type({ ...node.props, children: node.children }))
   }
-  return { ...node, children: node.children.map(materialize) }
+  const view = { ...node, children: node.children.map(materialize) }
+  const ref = node.props.ref
+  if (ref && typeof ref === 'object') ref.current = refNode()
+  return view
 }
 
 export function collect(node, type, matches = []) {

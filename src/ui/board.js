@@ -3,6 +3,7 @@ import { createTaskViews, formatNumber } from './task-views.js'
 import { createDetailViews } from './details.js'
 import { createSettingsViews } from './settings.js'
 import { NS } from './locale.js'
+import { findScroller, scrollToTop } from './scroll.js'
 import {
   canAction,
   budgetOverrideRequest,
@@ -95,8 +96,53 @@ export function createMegaBoard(React, remote, locale, navigation = null, sessio
         }, t('refresh'))))
   }
 
+  /**
+   * Everything above the selected tree — the board header, any notice, the
+   * main tabs and the Boss list — is one docked block. It stays at the top of
+   * the scrollport while the panels it switches scroll beneath it, so it is
+   * reachable from the bottom of a long execution log. The probe leaves the
+   * scrollport exactly when the block docks, and the height a docked block
+   * covers is published for the panels that scroll into view below it.
+   */
+  function Dock({ boardRef, children }) {
+    const probeRef = React.useRef(null)
+    const dockRef = React.useRef(null)
+    const [docked, setDocked] = React.useState(false)
+
+    React.useEffect(() => {
+      const probe = probeRef.current
+      const dock = dockRef.current
+      const board = boardRef.current
+      if (!probe || !dock || !board) return
+      const observer = typeof globalThis.IntersectionObserver === 'function'
+        ? new globalThis.IntersectionObserver(entries => {
+            const entry = entries.at(-1)
+            setDocked(entry.boundingClientRect.top < (entry.rootBounds?.top ?? 0))
+          }, { root: findScroller(probe) })
+        : null
+      observer?.observe(probe)
+      const measure = () => {
+        const gap = Number.parseFloat(globalThis.getComputedStyle?.(dock)?.marginBottom ?? '') || 0
+        board.style.setProperty('--mega-dock-height', `${dock.offsetHeight + gap}px`)
+      }
+      measure()
+      const resize = typeof globalThis.ResizeObserver === 'function' ? new globalThis.ResizeObserver(measure) : null
+      resize?.observe(dock)
+      return () => {
+        observer?.disconnect()
+        resize?.disconnect()
+        board.style.removeProperty('--mega-dock-height')
+      }
+    }, [boardRef])
+
+    return h(React.Fragment, null,
+      h('span', { className: 'mega-dock-probe', 'aria-hidden': true, ref: probeRef }),
+      h('div', { ref: dockRef, className: 'mega-dock', 'data-docked': docked ? 'true' : 'false' },
+        children))
+  }
+
   function TreeList({ snapshot, tree, onSelect, t }) {
-    return h('nav', { className: 'mega-panel', 'aria-labelledby': 'mega-bosses-title' },
+    return h('nav', { className: 'mega-panel mega-bosses', 'aria-labelledby': 'mega-bosses-title' },
       h('div', { className: 'mega-panel-heading' },
         h('h2', { id: 'mega-bosses-title' }, t('bosses')),
         h('span', { className: 'mega-column-count' }, snapshot.trees.length)),
@@ -228,6 +274,7 @@ export function createMegaBoard(React, remote, locale, navigation = null, sessio
     const [detailTab, setDetailTab] = React.useState('task')
     const [adminOpen, setAdminOpen] = React.useState(false)
     const [navigationError, setNavigationError] = React.useState(null)
+    const boardRef = React.useRef(null)
     const detailRef = React.useRef(null)
     const linkedSession = React.useRef(null)
 
@@ -278,6 +325,9 @@ export function createMegaBoard(React, remote, locale, navigation = null, sessio
       setDetailTab('task')
       setAdminOpen(false)
       action.clear()
+      // Picking a Boss task is also the way back from the bottom of a long
+      // execution log, so it returns to the top even when the tree is unchanged.
+      scrollToTop(boardRef.current)
     }
     const selectTask = (id, reveal = false) => {
       setSelectedTaskId(id)
@@ -326,74 +376,80 @@ export function createMegaBoard(React, remote, locale, navigation = null, sessio
       setAdminOpen(typeof value === 'boolean' ? value : current => !current)
       setDetailTab('task')
     }
+    // A Session with a single objective has no Boss list to switch; the dock
+    // then keeps only the header and any notice above the tree.
+    const showBosses = Boolean(tree) && !showSettings && (!sessionScoped || visibleSnapshot.trees.length >= 2)
 
     return h('main', {
+      ref: boardRef,
       className: 'mega-board',
       'data-mega-revision': board.snapshot?.revision,
       'data-mega-session': sessionScoped ? sessionId : undefined,
       'data-mega-tab': sessionScoped ? undefined : mainTab,
     },
       h('style', null, styles),
-      h(Header, { t, board, action, sessionScoped }),
-      board.error
-        ? h('div', { className: 'mega-alert', 'data-tone': 'error', role: 'alert' },
-            h('p', { className: 'mega-alert-title' }, t('connectionError')),
-            h('p', { className: 'mega-alert-body' }, isStaleClientError(board.error)
-              ? board.error
-              : `${board.error}\n${t('reconnect')}`),
-            isStaleClientError(board.error)
-              ? h('p', { className: 'mega-alert-body' }, t('staleClient'))
-              : null)
-        : null,
-      action.error
-        ? h('div', { className: 'mega-alert', 'data-tone': 'error', role: 'alert' },
-            h('p', { className: 'mega-alert-title' }, t('actionFailed')),
-            h('p', { className: 'mega-alert-body' }, action.error))
-        : null,
-      action.accepted
-        ? h('div', { className: 'mega-alert', 'data-tone': 'info', role: 'status' }, t('actionSucceeded'))
-        : null,
-      navigationError
-        ? h('div', { className: 'mega-alert', 'data-tone': 'error', role: 'alert' },
-            h('p', { className: 'mega-alert-title' }, t('openConversationFailed')),
-            h('p', { className: 'mega-alert-body' }, navigationError))
-        : null,
-      action.pending ? h('p', { className: 'mega-connection', role: 'status' }, t('actionPending')) : null,
-      recovery && (recovery.batches.length || recovery.interrupted.length)
-        ? h('div', { className: 'mega-alert', 'data-tone': 'info', role: 'status' },
-            h('p', { className: 'mega-alert-title' }, t('recoveryTitle')),
-            recovery.batches.length ? h('p', { className: 'mega-alert-body' }, `${t('recoveryBatches')}: ${recovery.batches.join(', ')}`) : null,
-            recovery.interrupted.length ? h('p', { className: 'mega-alert-body' }, `${t('recoveryInterrupted')}: ${recovery.interrupted.join(', ')}`) : null)
-        : null,
-      !sessionScoped
-        ? h('div', { className: 'mega-panel-tools mega-main-tabs', role: 'tablist', 'aria-label': t('settingsTabs') },
-            h('button', {
-              id: 'mega-settings-tab',
-              ref: settingsTabRef,
-              type: 'button',
-              className: 'mega-button',
-              role: 'tab',
-              'aria-controls': 'mega-settings-panel',
-              'aria-selected': mainTab === 'settings',
-              'data-active': mainTab === 'settings' ? 'true' : 'false',
-              tabIndex: mainTab === 'settings' ? 0 : -1,
-              onClick: () => selectMainTab('settings'),
-              onKeyDown: onMainTabKeyDown,
-            }, t('settingsTab')),
-            h('button', {
-              id: 'mega-board-tab',
-              ref: boardTabRef,
-              type: 'button',
-              className: 'mega-button',
-              role: 'tab',
-              'aria-controls': 'mega-board-panel',
-              'aria-selected': mainTab === 'board',
-              'data-active': mainTab === 'board' ? 'true' : 'false',
-              tabIndex: mainTab === 'board' ? 0 : -1,
-              onClick: () => selectMainTab('board'),
-              onKeyDown: onMainTabKeyDown,
-            }, t('boardTab')))
-        : null,
+      h(Dock, { boardRef },
+        h(Header, { t, board, action, sessionScoped }),
+        board.error
+          ? h('div', { className: 'mega-alert', 'data-tone': 'error', role: 'alert' },
+              h('p', { className: 'mega-alert-title' }, t('connectionError')),
+              h('p', { className: 'mega-alert-body' }, isStaleClientError(board.error)
+                ? board.error
+                : `${board.error}\n${t('reconnect')}`),
+              isStaleClientError(board.error)
+                ? h('p', { className: 'mega-alert-body' }, t('staleClient'))
+                : null)
+          : null,
+        action.error
+          ? h('div', { className: 'mega-alert', 'data-tone': 'error', role: 'alert' },
+              h('p', { className: 'mega-alert-title' }, t('actionFailed')),
+              h('p', { className: 'mega-alert-body' }, action.error))
+          : null,
+        action.accepted
+          ? h('div', { className: 'mega-alert', 'data-tone': 'info', role: 'status' }, t('actionSucceeded'))
+          : null,
+        navigationError
+          ? h('div', { className: 'mega-alert', 'data-tone': 'error', role: 'alert' },
+              h('p', { className: 'mega-alert-title' }, t('openConversationFailed')),
+              h('p', { className: 'mega-alert-body' }, navigationError))
+          : null,
+        action.pending ? h('p', { className: 'mega-connection', role: 'status' }, t('actionPending')) : null,
+        recovery && (recovery.batches.length || recovery.interrupted.length)
+          ? h('div', { className: 'mega-alert', 'data-tone': 'info', role: 'status' },
+              h('p', { className: 'mega-alert-title' }, t('recoveryTitle')),
+              recovery.batches.length ? h('p', { className: 'mega-alert-body' }, `${t('recoveryBatches')}: ${recovery.batches.join(', ')}`) : null,
+              recovery.interrupted.length ? h('p', { className: 'mega-alert-body' }, `${t('recoveryInterrupted')}: ${recovery.interrupted.join(', ')}`) : null)
+          : null,
+        !sessionScoped
+          ? h('div', { className: 'mega-panel-tools mega-main-tabs', role: 'tablist', 'aria-label': t('settingsTabs') },
+              h('button', {
+                id: 'mega-settings-tab',
+                ref: settingsTabRef,
+                type: 'button',
+                className: 'mega-button',
+                role: 'tab',
+                'aria-controls': 'mega-settings-panel',
+                'aria-selected': mainTab === 'settings',
+                'data-active': mainTab === 'settings' ? 'true' : 'false',
+                tabIndex: mainTab === 'settings' ? 0 : -1,
+                onClick: () => selectMainTab('settings'),
+                onKeyDown: onMainTabKeyDown,
+              }, t('settingsTab')),
+              h('button', {
+                id: 'mega-board-tab',
+                ref: boardTabRef,
+                type: 'button',
+                className: 'mega-button',
+                role: 'tab',
+                'aria-controls': 'mega-board-panel',
+                'aria-selected': mainTab === 'board',
+                'data-active': mainTab === 'board' ? 'true' : 'false',
+                tabIndex: mainTab === 'board' ? 0 : -1,
+                onClick: () => selectMainTab('board'),
+                onKeyDown: onMainTabKeyDown,
+              }, t('boardTab')))
+          : null,
+        showBosses ? h(TreeList, { snapshot: visibleSnapshot, tree, onSelect: selectTree, t }) : null),
       !showSettings ? h('div', {
         id: sessionScoped ? undefined : 'mega-board-panel',
         role: sessionScoped ? undefined : 'tabpanel',
@@ -409,9 +465,6 @@ export function createMegaBoard(React, remote, locale, navigation = null, sessio
               ? t(sessionBinding?.executionMode === 'mega' ? 'sessionPendingBody' : 'sessionNoMegaBody')
               : t('noBossesBody')))
         : h(React.Fragment, null,
-            sessionScoped && visibleSnapshot.trees.length < 2
-              ? null
-              : h(TreeList, { snapshot: visibleSnapshot, tree, onSelect: selectTree, t }),
             h(TreePanel, {
               tree,
               root,

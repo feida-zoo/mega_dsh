@@ -164,6 +164,12 @@ In a Session board the organization tree is the Agent switcher, and the main con
 - The global board has no conversation to switch, so its nodes only select.
 - DSH stores the selected view per Session, so opening a child shows that child's own saved view (Chat until it has one) and returning to the Boss restores the Boss's view.
 
+## Docked top block and return to top
+
+Everything above the selected tree — the board header, any notice, the main tabs and the Boss list — is one docked block at the top of whichever box scrolls the board, so a long execution log scrolls beneath it instead of over it. The global panel scrolls the board itself. A Session's Mega view is scrolled by DSH's own view area, so the session-scoped board deliberately does not become a scrollport of its own: a sticky box would then be pinned to a box that never scrolls. Inside the block the Boss list is capped at `min(24vh, 260px)` and scrolls its own list when more Boss tasks exist than fit.
+
+Picking a Boss task switches the organization tree and returns the board to the top. The scroll is imperative, so the task that is already selected returns to the top as well. A panel brought into view — the task details after an organization-tree click, a keyboard focus move — stops below the docked block instead of behind it: the dock publishes the height it covers as `--mega-dock-height`, which every panel uses as its `scroll-margin-top`.
+
 ## Sidebar visibility
 
 Native child creation writes `origin: 'subagent'` before Session publication. DSH's Workspace browser excludes that origin from ordinary-sidebar rendering. Mega does not assign the origin itself, apply CSS hiding, or rewrite a display field.
