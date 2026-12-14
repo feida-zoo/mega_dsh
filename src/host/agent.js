@@ -68,8 +68,9 @@ function defineReport(service) {
           },
         },
       },
-      unresolved: { type: 'array', required: true, items: { type: 'string' }, description: 'Work remaining in this task only; empty when your own work is done. Project defects belong in findings.' },
+      unresolved: { type: 'array', required: true, items: { type: 'string' }, description: 'Work remaining in this task only; empty when your own work is done. Project defects belong in findings, verification limits in caveats.' },
       findings: { type: 'array', items: { type: 'string' }, description: 'Optional discoveries about the reviewed system, separate from unfinished task work.' },
+      caveats: { type: 'array', items: { type: 'string' }, description: 'Optional verification limits you could not remove: not run because of a read-only constraint, out of scope, or an unreachable source. Never unfinished work.' },
       error: { type: 'string', required: true, description: 'Empty string on success; otherwise the concrete error.' },
     },
     output,
@@ -125,6 +126,9 @@ export function apply(ctx) {
   const service = ctx.get('megaBoard')
   if (!service) throw new Error('Mega Host service is unavailable')
   ctx.effect(() => ctx.tools.guard(exec => service.organizationBypassReason(exec.agent, exec.name)))
+  // An Admin's final result ends its native run, so Mega accepts it only once
+  // every direct child has succeeded and the Admin can no longer need its tools.
+  ctx.effect(() => ctx.tools.guard(exec => exec.name === 'structured_output' ? service.adminFinalizeBlock(exec.agent) : undefined))
   ctx.effect(() => ctx.tools.register(defineStatus(service), {
     when: ({ agent, signal }) => service.isMegaAgent(agent, signal),
   }))

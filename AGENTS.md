@@ -70,11 +70,13 @@ node scripts/inspect-session.js <sessionId> [...]
 - **预算**：每棵 Boss 树独立，默认不限，由用户在 Mega 设置里修改；**只做准入门槛**。已完成的有效结果不会被事后改判，超支记 `budget.overrun` 并标记；超限的树不再准入新执行。Host 侧另有固定的执行预留，数值看 `src/host/service.js`。
 - **懒创建**：只有真实的委派或结算才创建 Boss 任务树；普通回答不建树、不发内部纠偏。
 - **结算**：`mega_finalize` 返回精简结果（taskId/status/summary/error）；只有当本 Turn 已经出现"可见回答"时才 `concludeTurn()`——回答指纯文字消息，或同时带着文字且只调用 `mega_finalize` 的那条消息；带着工具调用的开场白不算回答，turn 必须继续到 Boss 写出最终回答。树已结束但 Boss 沉默结束 turn 时，`turn-stopping` 提示一次。
+- **Admin 交卷时机**：DSH 在 `structured_output` 记录的那一刻就结束这次 run 并拒绝之后的一切工具，所以 Admin 只要还有直接子任务不是 succeeded，Host 就以普通工具错误拒绝它的 `structured_output`（不消耗尝试次数）；全部子任务成功后、run 尚未封口时，`turn-stopping` 提示它提交最终结果。子任务失败时提示它用 `mega_retry`（剩余次数内）或补派恢复。父任务"有后代失败即 `descendant_failed`"的规则不变。
+- **重试与报告语义**：重试提示带上一次被拒的原因（错误码、`unresolved` 原文、最后一条消息），否则新 Agent 会原样重犯。`unresolved` 只表示"该做没做"，非空即 `execution_incomplete`；"受约束没跑 / 超出范围 / 来源不可达"属于 `caveats`，发现的工程缺陷属于 `findings`。
 - **顺序目标、一目标一棵树**：活跃树的后续追问仍属于当前目标；旧树终态后，新的真实用户消息创建独立 Boss 根。旧树结果不改写，委派/结算/依赖/预算按根 ID 隔离。
 - **调用者身份**：以精确的 `ToolRunContext.agent` 为准。
 - **看板模型行**：显示原生 Session 日志证明的实际路由（最新 `request/context`，思考等级取同一路由的 `request/header`）；实时 Session 直接折叠，冷 Session 经 `ctx.sessionQuery.inspectSession` 只读一次并缓存，读不到时回退到 Mega 选定路由，再没有就显示继承父级。实际路由与选定路由的 provider/model 不一致才算警告，思考等级不同不算。模型可见的 `mega_status` 不带实际路由。
 - **看板快照**：`snapshot` / `watch` 带可选 `sessionId` 作用域，Session 视图只取本会话的树与绑定；发布按作用域分别构建并合并（调度事件 80 ms，路由/冷读 500 ms），不把全量任务历史推给每个看板。作用域参数始终是 Boss 根 Session：子 Agent 的会话先按 DSH 自身血缘（`ctx.sessions.subagentAddress`）解析出根再读取，成员关系再以权威任务校验，解析不到就显示空状态，不借用别的树。**改了 `src/typert.js` 必须重启 DSH Host**：typert-loader 按包缓存 manifest，重装 bundle 只重载插件代码与 Config，不重新注册描述符；期间旧 Host 会拒绝新 action、忽略新快照字段，Client 遇到参数不匹配会退回无作用域调用。
-- **调度上限与超时**：层级、直接子任务数、单树存活 Agent 数、尝试次数、超时的默认值都在 `cordis.patch.yml`。要点：没有并发上限，所有就绪任务立即启动，父任务永远先于自己的子任务；DSH 原生的每根 Session 活跃 subagent 名额满了、或父任务还没起来时就排队等待（看板显示"等待启动"），不判失败；Worker 的 `taskTimeoutMs` 是租约，到期不停止，Agent 用 `mega_report` 回报阶段性进展即续期，宽限期 `renewalGraceMs` 内没有回报才记 `execution_timeout`；Admin 协调没有总时限；单树 Agent 上限只数未结束的 Admin/Worker（Boss 容器与已结算任务不占名额），没有全局累计总数，可在 Mega 设置里调整。
+- **调度上限与超时**：层级、直接子任务数、单树存活 Agent 数、尝试次数、超时的默认值都在 `cordis.patch.yml`。要点：没有并发上限，所有就绪任务立即启动，父任务永远先于自己的子任务；DSH 原生的每根 Session 活跃 subagent 名额满了、或父任务还没起来时就排队等待（看板显示"等待启动"），不判失败；Worker 的 `taskTimeoutMs` 是租约，到期不停止，Agent 用 `mega_report` 回报阶段性进展即续期，宽限期 `renewalGraceMs` 内没有回报才记 `execution_timeout`；Admin 协调默认没有总时限（Boss 显式给了 `timeoutMs` 才有），Admin 在子任务屏障里等待时收不到自己的到期通知，屏障会为这条通知放行一次，让它自己续期；单树 Agent 上限只数未结束的 Admin/Worker（Boss 容器与已结算任务不占名额），没有全局累计总数，可在 Mega 设置里调整。
 
 ## 6. UI 结构约定（改动时保持）
 

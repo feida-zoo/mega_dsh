@@ -92,3 +92,59 @@ test('a Worker that reports at its deadline renews its lease and hands the stage
     .map(event => textOf([{ content: event.data.content }]))
   assert.ok(notices.some(text => text.includes('renewed its lease') && text.includes('Stage progress')), JSON.stringify(notices))
 })
+
+/**
+ * An Admin held in its child barrier while its Worker runs. The barrier must
+ * let the Admin's own deadline notice through, or the Admin can never renew.
+ */
+class RenewingAdminAdapter extends OrganizationAdapter {
+  constructor() {
+    super({ workerCount: 1, workerParallelism: 1, holdUntilRelease: true, useDefaultTimeouts: true, adminTimeoutMs: 500 })
+    this.deadlineSeen = new Set()
+    this.renewed = new Set()
+  }
+
+  async *stream(options) {
+    const text = textOf(options.messages)
+    if (text.includes('Mega execution deadline reached') && text.includes('You are the ADMIN for a bounded Mega task')) this.deadlineSeen.add(options.sessionId)
+    yield* super.stream(options)
+  }
+
+  async route(role, sessionId, signal) {
+    if (role === 'admin' && this.deadlineSeen.has(sessionId) && !this.renewed.has(sessionId)) {
+      this.renewed.add(sessionId)
+      return { name: 'mega_report', args: {
+        summary: 'Admin stage progress: the Worker is still running and nothing is final yet.',
+        data: { stage: 1 },
+        evidence: ['Outlived the first Admin execution lease while waiting for the Worker'],
+        artifacts: [],
+        unresolved: ['Worker still running'], error: '',
+      } }
+    }
+    return super.route(role, sessionId, signal)
+  }
+}
+
+test('an Admin waiting for a Worker receives its own deadline notice and renews its lease', { timeout: 30000 }, async t => {
+  const adapter = new RenewingAdminAdapter()
+  const { service, boss } = await createMegaRuntime(t, adapter, { taskTimeoutMs: 10000, renewalGraceMs: 1500 })
+  boss.followup({
+    id: 'admin-lease-renewal-objective', role: 'user', source: { kind: 'user' },
+    content: [{ type: 'text', text: 'Exercise Admin execution lease renewal while a Worker runs' }],
+  })
+  await adapter.waitForWorkers(1)
+  const started = await service.scheduler.listTasks({ sessionId: boss.id })
+  const adminId = started.find(task => task.role === 'admin').id
+  const renewed = await waitForTask(service, adminId, task => task.events.some(event => event.type === 'execution_renewed'), 10000)
+  assert.equal(renewed.status, 'running')
+  adapter.releaseWork()
+
+  const root = await waitForTask(service, `boss:${boss.id}`, task => task.status === 'succeeded', 25000)
+  assert.equal(root.status, 'succeeded')
+  const admin = (await service.scheduler.listTasks({ sessionId: boss.id })).find(task => task.role === 'admin')
+  assert.equal(admin.status, 'succeeded')
+  assert.equal(admin.attempt, 1, 'a renewed lease is not a new attempt')
+  assert.equal(admin.executions.some(execution => execution.outcome === 'timeout'), false)
+  assert.equal(adapter.deadlineSeen.size, 1)
+  assert.equal(adapter.renewed.size, 1)
+})

@@ -111,6 +111,11 @@ export class MegaService extends TypertRemoteService {
     // Parents with an unread child renewal notice, and the barrier waiters it wakes.
     this.renewalNotices = new Map()
     this.renewalWaiters = new Map()
+    // Admins whose own deadline notice must pass the child barrier to be answered.
+    this.deadlineNotices = new Set()
+    // Agents whose native run DSH has already sealed with a structured output.
+    this.pendingStructuredCalls = new Map()
+    this.sealedAgents = new Set()
     this.promptDisposers = new Map()
     this.toolRestrictions = new Map()
     this.modelSelectedSessions = new Set()
@@ -328,8 +333,58 @@ export class MegaService extends TypertRemoteService {
     return mega ? `Use Mega's bounded scheduler instead of the unrelated ${toolName} tool` : undefined
   }
 
+  /** Direct children of one Admin task that have not succeeded yet, read from the durable records. */
+  openChildRecords(taskId) {
+    return this.repository.taskRecords().filter(task => task.parentId === taskId && task.status !== 'succeeded')
+  }
+
+  /**
+   * DSH seals a child's run the moment structured output is recorded and then
+   * rejects every tool, so an Admin that submits while a direct child is
+   * unsettled or failed could never recover that child afterwards. Mega denies
+   * the final result until every direct child has succeeded. The denial is an
+   * ordinary tool error and the turn continues.
+   */
+  adminFinalizeBlock(agent) {
+    if (agent?.session?.header?.origin !== 'subagent') return undefined
+    const taskId = this.taskByAgent.get(agent.id)
+    if (!taskId) return undefined
+    const records = this.repository.taskRecords()
+    const task = records.find(item => item.id === taskId)
+    if (!task || task.role !== 'admin' || task.status !== 'running') return undefined
+    const open = records.filter(item => item.parentId === task.id && item.status !== 'succeeded')
+    if (open.length === 0) return undefined
+    const detail = open.map(item => `${item.id} is ${item.status} (attempt ${item.attempt}/${item.retry.maxAttempts})`).join('; ')
+    return `Mega has not accepted this final result: ${detail}. A recorded structured output ends this run and locks every tool, so recover first: wait for the settlement notices, then use mega_retry while attempts remain or mega_delegate a replacement. Mega accepts structured_output only after every Worker has succeeded.`
+  }
+
+  /** Remember the Agents whose native run DSH has already sealed with a structured output. */
+  trackStructuredOutput(session, event) {
+    if (event.type === 'tool/call' && event.data?.name === 'structured_output') {
+      this.pendingStructuredCalls.set(session.id, event.data.callId)
+      return
+    }
+    if (event.type !== 'tool/result' || event.data?.message?.isError) return
+    if (this.pendingStructuredCalls.get(session.id) !== event.data?.message?.toolCallId) return
+    this.pendingStructuredCalls.delete(session.id)
+    this.sealedAgents.add(session.id)
+  }
+
+  /**
+   * An Admin held in its child barrier cannot read its own deadline notice, so
+   * it could never renew its lease. Release the barrier once when the notice
+   * has actually been steered; an Admin that is not waiting needs no release.
+   */
+  adminDeadlineReached(taskId) {
+    const waiters = this.renewalWaiters.get(taskId)
+    if (!waiters || waiters.size === 0) return
+    this.deadlineNotices.add(taskId)
+    for (const wake of [...waiters]) wake()
+  }
+
   async onSessionEvent(session, event) {
     this.executor.observeSessionEvent(session, event)
+    this.trackStructuredOutput(session, event)
     // A route event changes what the board shows for a Session it already
     // displays; an unrelated Session must never republish the board.
     if ((event.type === 'request/header' || event.type === 'request/context') && this.sessionModels.refresh(session.id)) {
@@ -525,6 +580,7 @@ export class MegaService extends TypertRemoteService {
         ...(args.data && typeof args.data === 'object' ? args.data : {}),
         unresolved: args.unresolved,
         findings: args.findings ?? [],
+        caveats: args.caveats ?? [],
         error: args.error,
       },
       evidence: args.evidence,
@@ -539,12 +595,17 @@ export class MegaService extends TypertRemoteService {
     // and the parent Agent receives the stage progress.
     const renewal = await this.scheduler.extendExecution(task.id, task.executionId)
     if (renewal.renewed) this.notifyParentOfRenewal(task, args.summary)
+    // An Admin with open Workers must not be pushed into the final result: it
+    // would seal the run and lose the tools needed to recover those Workers.
+    const open = task.role === 'admin' ? this.openChildRecords(task.id) : []
     return {
       ok: true, taskId: task.id, executionId: task.executionId, revision: updated.revision,
       renewed: renewal.renewed,
       message: renewal.renewed
         ? 'Stage progress recorded and the execution lease renewed for another full period. Continue the task; call structured_output only when it is complete.'
-        : 'Report durably recorded. Call structured_output with the same summary, evidence, artifacts, unresolved issues, and error to settle this Activation.',
+        : open.length > 0
+          ? `Report durably recorded. ${open.length} Worker(s) have not succeeded yet (${open.map(item => `${item.id}: ${item.status}`).join('; ')}). Mega accepts structured_output only after every Worker has succeeded.`
+          : 'Report durably recorded. Call structured_output with the same summary, evidence, artifacts, unresolved issues, and error to settle this Activation.',
     }
   }
 
@@ -1211,7 +1272,7 @@ export class MegaService extends TypertRemoteService {
     const responsibility = role === 'Boss'
       ? 'Analyze the user objective, decide whether Admins are actually needed, and use only mega_delegate for child organization. When the objective is ready to deliver, call mega_finalize with verified=true before the final response; if no children are needed, do this directly in the first turn. Keep the final response limited to what the user requested, without a separate process summary.'
       : role === 'Admin'
-        ? 'Own this bounded subdomain. Use only mega_delegate when Workers are actually needed, supervise native completion notices, and report failures without concealing them.'
+        ? 'Own this bounded subdomain. Use only mega_delegate when Workers are actually needed, supervise native completion notices, and report failures without concealing them. Recover a failed Worker with mega_retry while attempts remain or with a replacement mega_delegate: Mega accepts your final result only after every Worker has succeeded, and a recorded final result locks every tool.'
         : 'Execute only this bounded Worker task. Do not delegate. Use mega_report and then structured_output with complete evidence, artifacts, errors, and unresolved items.'
     const disposer = systemPrompt.section({
       name: 'mega:policy', order: 650,
@@ -1308,9 +1369,13 @@ export class MegaService extends TypertRemoteService {
           this.renewalNotices.delete(parent.id)
           return
         }
+        // The Admin's own deadline notice is in the inbox too, and it is the
+        // only way the Admin can renew its lease.
+        if (this.deadlineNotices.delete(parent.id)) return
         await waiting
       }
     } finally {
+      this.deadlineNotices.delete(parent.id)
       unsubscribe()
       this.executionListeners.delete(closed)
       const waiters = this.renewalWaiters.get(parent.id)
@@ -1359,10 +1424,20 @@ export class MegaService extends TypertRemoteService {
     }
     const failed = children.filter(task => task.status === 'failed' || task.status === 'cancelled' || dependencyBlocked(task))
     const paused = children.filter(task => task.paused)
-    if (failed.length === 0 && paused.length === 0 && children.every(task => task.status === 'succeeded')) return
     const latest = await this.scheduler.getTask(current.id).catch(() => null)
     if (!this.adminExecutionIsCurrent(agent, current, latest)) return
     const count = this.turnNudges.get(agent.id) ?? 0
+    if (failed.length === 0 && paused.length === 0 && children.every(task => task.status === 'succeeded')) {
+      // An unsealed run can still submit: recording the final result now is the
+      // only step left, and a sealed run would only be told to call a locked tool.
+      if (this.sealedAgents.has(agent.id) || count >= 3) return
+      this.turnNudges.set(agent.id, count + 1)
+      agent.steer({
+        id: `mega-${randomUUID()}`, role: 'user', source: megaSupervisionSource(),
+        content: [{ type: 'text', text: 'Every Worker has succeeded. Call structured_output now with the final result for this Admin task; Mega accepts it and nothing else is left to do.' }],
+      })
+      return
+    }
     if (count >= 3) return
     this.turnNudges.set(agent.id, count + 1)
     agent.steer({
@@ -1370,7 +1445,7 @@ export class MegaService extends TypertRemoteService {
       content: [{ type: 'text', text: paused.length
         ? `Mega child tasks are paused: ${paused.map(task => task.id).join(', ')}. Inspect mega_status and resume or replan explicitly; do not report them as completed.`
         : failed.length
-          ? `Mega child failures: ${failed.map(task => task.id).join(', ')}. Use mega_status and bounded mega_retry when allowed; otherwise report the failure explicitly. Do not finish as if all Workers succeeded.`
+          ? `Mega child failures: ${failed.map(task => task.id).join(', ')}. Use mega_status, then recover each one with mega_retry while attempts remain or with a replacement mega_delegate. Mega does not accept your final result until every Worker has succeeded; if a Worker cannot be recovered, end your turn and state exactly why.`
           : 'A Mega child needs attention. Inspect mega_status and continue supervision; do not submit a final result before every necessary Worker succeeds.' }],
     })
   }

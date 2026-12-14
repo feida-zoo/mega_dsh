@@ -84,6 +84,9 @@ export class SubagentExecutor {
         `Without a report within ${minutes(this.host.config.renewalGraceMs)} minutes the execution is stopped and recorded as execution_timeout.`,
       ].join(' ')),
     })
+    // An Admin held in its child barrier cannot read the notice it was just
+    // steered, so the barrier releases once and the Admin renews for itself.
+    if (task.role === 'admin') this.host.adminDeadlineReached?.(task.id)
   }
 
   observeSessionEvent(session, event) {
@@ -230,7 +233,7 @@ export class SubagentExecutor {
           `subagent_${result.stopReason}`,
           result.diagnostic || `Subagent stopped: ${result.stopReason}`,
           result.stopReason !== 'aborted',
-          { childId, stopReason: result.stopReason },
+          { childId, stopReason: result.stopReason, output: contentText(result.output).slice(0, 2000) },
         )
         error.usage = { amount: this.tokenUsage.get(childId) ?? 0 }
         throw error
@@ -341,12 +344,33 @@ export class SubagentExecutor {
       `Dependencies already satisfied: ${JSON.stringify(task.dependsOn)}`,
       dependencies.length ? `Succeeded dependency results: ${JSON.stringify(dependencies.map(dependency => ({ id: dependency.id, result: dependency.result, artifacts: dependency.artifacts })))}` : '',
       task.role === 'admin'
-        ? 'Decide from the actual objective whether to create Workers with mega_delegate. Supervise their results, replace failures when useful, and do not report completion while necessary work is unfinished.'
+        ? 'Decide from the actual objective whether to create Workers with mega_delegate. Supervise their results, replace failures when useful, and do not report completion while necessary work is unfinished. Mega accepts structured_output only after every Worker has succeeded, and a recorded structured output locks every tool, so recover a failed Worker with mega_retry (while attempts remain) or a replacement mega_delegate before finishing.'
         : 'Execute only this bounded task. You cannot create more Agents. Use authorized tools as needed and preserve concrete evidence.',
       'Before finishing, call mega_report with a complete self-contained summary, evidence, artifacts and unresolved issues. Then call structured_output with the same complete result.',
-      'For review/audit tasks, put discovered project defects in findings, not unresolved. unresolved means only work remaining in your own task.',
+      'unresolved means only work you were asked to do and did not finish, and a non-empty unresolved fails the attempt. Verification limits you could not remove (a read-only constraint, out of scope, an unreachable source) are caveats. Discovered project defects belong in findings.',
+      'Keep report payloads compact: a summary of at most about 2000 characters, small flat data, and long tables or transcripts in files listed as artifacts.',
       'Never claim success for missing, failed, or incomplete work. Do not include credentials in reports.',
+      this.retryFeedback(task),
     ].filter(Boolean).join('\n\n')
+  }
+
+  /**
+   * Why the previous attempt of this task was rejected. Without it a fresh
+   * Agent repeats the same ending, which is how a retry budget is spent.
+   */
+  retryFeedback(task) {
+    const previous = [...task.executions ?? []].reverse().find(entry => entry.outcome !== 'running' && entry.error)
+    if (!previous) return ''
+    const error = previous.error
+    const unresolved = Array.isArray(error.details?.unresolved) ? error.details.unresolved : []
+    const clip = (value, max) => typeof value === 'string' && value.length > max ? `${value.slice(0, max)}…` : value
+    return [
+      `Your previous attempt (attempt ${previous.attempt}) was rejected: ${error.code} — ${error.message}.`,
+      error.details?.error ? `It reported this error: ${clip(error.details.error, 400)}` : '',
+      unresolved.length > 0 ? `It reported unresolved work:\n${unresolved.slice(0, 8).map(item => `- ${clip(item, 300)}`).join('\n')}` : '',
+      error.details?.output ? `Its last message was: ${clip(error.details.output, 1200)}` : '',
+      'Do not repeat that ending. Move verification limits to caveats, recover every failed Worker before finishing, and submit the complete result with mega_report and then structured_output.',
+    ].filter(Boolean).join('\n')
   }
 }
 
@@ -369,6 +393,7 @@ export const nativeResultSchema = {
     },
     unresolved: { type: 'array', items: { type: 'string' } },
     findings: { type: 'array', items: { type: 'string' } },
+    caveats: { type: 'array', items: { type: 'string' } },
     error: { type: 'string' },
   },
   required: ['summary', 'evidence', 'artifacts', 'unresolved', 'error'],

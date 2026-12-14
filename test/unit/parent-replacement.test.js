@@ -114,6 +114,7 @@ function childBarrierFixture() {
   service.executionListeners = new Set()
   service.renewalNotices = new Map()
   service.renewalWaiters = new Map()
+  service.deadlineNotices = new Set()
   const listeners = new Set()
   let tasks = []
   service.scheduler = {
@@ -214,6 +215,34 @@ test('fallback steering requires an accepted Activation for the latest native ex
   child.progressReports.push({ executionId: 'worker-retry', data: { kind: 'native_execution' } })
   service.executionHistory.set('worker-retry', { parent: agent })
   assert.equal(await service.adminChildrenNeedSteer(agent, parent), true, 'a retry that fails before publication needs a fresh fallback')
+})
+
+test('the Admin barrier releases once for the Admin own deadline notice', { timeout: 1000 }, async () => {
+  const { service, agent, parent, setTasks } = childBarrierFixture()
+  setTasks(['running'])
+  let settled = false
+  const waiting = service.waitForAdminChildren(agent, parent, new AbortController().signal).then(() => { settled = true })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(settled, false)
+  service.adminDeadlineReached(parent.id)
+  await waiting
+  assert.equal(settled, true, 'the Admin must be able to read and answer its own deadline notice')
+
+  // The notice is consumed: a later barrier keeps waiting for the children.
+  setTasks(['running'])
+  let releasedAgain = false
+  const second = service.waitForAdminChildren(agent, parent, new AbortController().signal).then(() => { releasedAgain = true })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(releasedAgain, false)
+  setTasks(['succeeded'])
+  await second
+  assert.equal(releasedAgain, true)
+})
+
+test('an Admin that is not waiting in the barrier keeps no stale deadline release', () => {
+  const { service, parent } = childBarrierFixture()
+  service.adminDeadlineReached(parent.id)
+  assert.equal(service.deadlineNotices.size, 0)
 })
 
 test('the Admin barrier releases on abort and plugin close without leaking listeners', { timeout: 1000 }, async () => {

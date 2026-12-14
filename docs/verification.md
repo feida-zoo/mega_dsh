@@ -6,8 +6,8 @@ The final local commands are run in isolated test harnesses and do not trigger a
 
 | Command | Result | Meaning |
 | --- | --- | --- |
-| `pnpm test` | **160 passed, 0 failed** | Deterministic scheduler, sequential-objective budget/dependency isolation, per-tree hot budgets, per-tree live Agent ceiling, execution lease renewal, parent-first admission, native parent replacement, durable Admin child barriers, admission guards for terminal parents / retry limits / exhausted budgets, settlement that includes Admin descendant disposal, pre-publication fallback, result-semantics, Session filtering/history selection, organization-tree and conversation linkage, archive recovery, UI pure-function/view-structure, cross-Session anomaly isolation, pre-publication model-route projection and actual-route observer, board snapshots that never copy the whole repository, and mode switch/badge reads that never touch the board stream |
-| `pnpm run test:integration` | **42 passed, 0 failed** | Real Cordis/AgentLoop/Session/Subagent/Remote runtime with scripted models on DSH `0.2.2-rc.5`, including nonblocking Boss interactivity, persisted budget and Agent-limit settings, native child capacity queueing, lease renewal with a stage report, Session-scoped snapshots, cross-fiber injection, native Admin replacement and timeout cleanup, pre-publication fallback, supervision presentation, per-role defaults, durable per-task model overrides and actual-route reads from live and cold Session logs |
+| `pnpm test` | **171 passed, 0 failed** | Deterministic scheduler, sequential-objective budget/dependency isolation, per-tree hot budgets, per-tree live Agent ceiling, execution lease renewal, parent-first admission, native parent replacement, durable Admin child barriers, the Admin final-result guard, retry prompts that carry the previous rejection, admission guards for terminal parents / retry limits / exhausted budgets, settlement that includes Admin descendant disposal, pre-publication fallback, result-semantics, Session filtering/history selection, organization-tree and conversation linkage, archive recovery, UI pure-function/view-structure, cross-Session anomaly isolation, pre-publication model-route projection and actual-route observer, board snapshots that never copy the whole repository, and mode switch/badge reads that never touch the board stream |
+| `pnpm run test:integration` | **45 passed, 0 failed** | Real Cordis/AgentLoop/Session/Subagent/Remote runtime with scripted models on DSH `0.2.2-rc.5`, including nonblocking Boss interactivity, persisted budget and Agent-limit settings, native child capacity queueing, lease renewal with a stage report for a Worker and for an Admin waiting on a Worker, the Admin final-result guard, Session-scoped snapshots, cross-fiber injection, native Admin replacement and timeout cleanup, pre-publication fallback, supervision presentation, per-role defaults, durable per-task model overrides and actual-route reads from live and cold Session logs |
 | `pnpm run build` | Browser bundle generated successfully | `client.js` is rebuilt from `src/client.js` and UI modules |
 | `pnpm run check` | Syntax and minimum-version checks passed | Host, Client source, scripts and tests |
 | `npm pack --dry-run --json` | Package dry run succeeded | Host/Client/core/UI/docs included; nothing published |
@@ -54,6 +54,9 @@ Integration coverage:
 38. Native child capacity: with DSH's `maxActiveSubagents` at 2, the second Worker of a real Boss → Admin → 2 Workers tree waits for a slot (board `nativeActivity: queued`) and then succeeds on its first attempt; no task fails and no attempt is consumed.
 39. Lease renewal: a Worker whose first model call outlives a 500 ms lease receives the deadline notice, renews with a stage `mega_report`, and finishes on the same attempt; the task records `execution_deadline_reached` before `execution_renewed`, keeps both reports as separate durable entries, and the Admin's own Session log contains the stage progress as an internal Mega notice.
 40. Session-scoped board: `snapshot` and `watch` with `sessionId` return only that Session's trees and binding, an unscoped read still returns both Sessions, and a publication caused by another Session stays scoped on the wire.
+41. Premature Admin final result: an Admin that calls `structured_output` while its Worker is running receives a tool error naming that Worker, keeps its tools, and the tree still succeeds on the Admin's first attempt; its Session log contains no sealed-tool rejection.
+42. Failed Worker: every Admin attempt is denied while the Worker is failed, the Admin ends after three attempts as `subagent_error`, and the second and third attempts are prompted with the previous rejection and its last message.
+43. Admin lease while waiting: an Admin held in its child barrier receives its own deadline notice, renews with a stage `mega_report`, and the tree succeeds with no timeout outcome.
 
 The integration model is **scripted**, not an actual model provider. It verifies native DSH runtime behavior, not model planning quality. The test carrier is not presented as browser proof.
 
@@ -393,6 +396,31 @@ On the user's confirmation, official `remove_bundle` then `install_bundle` of th
 | `megaBoard/mode` | 235 bytes | 0.002–0.009 s |
 
 Persisted state is unchanged by the fix: revision 2951, 25 trees, 202 tasks, 39 bindings. The one non-terminal root (an empty `pending` Boss root with no children) is `paused` because unloading Mega pauses every non-terminal tree. The user's already-open tabs still run the previous `client.js` until they are refreshed; the refreshed page was not inspected in this Session.
+
+### Admin final results wait for the Workers (0.1.29)
+
+A real user Session (`session-af2953dd…`, read from its persisted Mega store and native Session logs) failed as a whole although its three Admins had delivered: two Workers failed after three attempts each, both Admins finished their own work (`result.ok: true`) and were still recorded as `descendant_failed`, and the root failed. The persisted evidence showed the same pattern in every Admin failure since 2026-12-08 and explained why larger trees fail more often:
+
+- DSH seals a child's run the moment `structured_output` is recorded and then rejects every tool. Mega's prompt told every role to submit right after `mega_report`, so an Admin sealed its run while Workers were still running. When a Worker failed afterwards, Mega steered the Admin to use `mega_status` / `mega_retry` and every call was rejected (`structured output already recorded`). With a failed descendant the parent can never finalize, so the Admin and the tree were doomed with no recovery path.
+- A retry prompt carried only the attempt number, so a fresh Agent repeated the same ending. In this Session one Worker wrote the same unreachable-source caveat into `unresolved` on its second and third attempts, and another repeated "did not run Godot" twice; across the store 54 of 60 `execution_incomplete` attempts had no error, only `unresolved` items that were verification limits.
+- An Admin held in its child barrier never received its own deadline notice. The notice entered the inbox at 05:47:22 and was delivered only at 06:14:40 when the Worker failed; the Admin was two minutes from `execution_timeout`.
+
+This revision changes the Host contract without changing the result semantics:
+
+- A Host tool guard denies `structured_output` for an Admin while any direct child is not `succeeded`. The denial is an ordinary tool error that names the open Workers, costs no attempt, and leaves the Admin's tools usable. When every child has succeeded and the run is not sealed, the turn-stopping barrier steers the Admin to submit; a failed child steers it to `mega_retry` or a replacement.
+- The Admin's own deadline notice releases the child barrier once, so an Admin waiting for Workers can renew its lease.
+- A retry prompt carries the previous rejection: error code, reported `unresolved` items and last message.
+- `mega_report` and the native result schema accept `caveats` for verification limits; `unresolved` keeps its meaning and still fails the attempt. Prompts ask for compact payloads with long content in artifacts.
+
+Unit tests cover the guard decision, sealed-run tracking, the retry prompt and the barrier release; integration tests prove a premature Admin final result is denied and the tree still succeeds, a failed Worker blocks every Admin attempt with the rejection carried into the retries, and an Admin waiting for a Worker renews its lease. All 171 unit tests and 45 isolated native integration tests pass, as do `pnpm run check` and `pnpm run build`. Official `remove_bundle` then `install_bundle` of this checkout returned `application: applied` with version 0.1.29 and no warnings; the live Host lists `include:mega` and `include:mega-agent` as active. No real-model pass was performed.
+
+A read-only browser inspection of the running GUI (about three minutes, 2026-12-14) answered why a user could not find two stopped Workers in `session-af2953dd…`:
+
+- The Session's own Mega tab selects the non-terminal tree first and shows all nine tasks of that tree, including both stopped Workers as `已成功` under their finished Admin. The organization chart does not fold finished subtrees.
+- The global board (Mega 设置 → 看板) selects the first tree in storage order, which for that Session is its failed 2026-12-13 tree, so the active tree with the stopped Workers is the last card rather than the selected one.
+- A conversation of a superseded attempt matches no task, because the Session view verifies membership against each task's latest native execution.
+
+Only navigation and screenshots were used; no task, setting or message was changed. Evidence is kept under the ignored `artifacts/` (`session-mega-tree-2026-12-14.png`, `global-board-2026-12-14.png`).
 
 ## Not executed
 

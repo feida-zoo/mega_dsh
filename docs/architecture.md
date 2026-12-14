@@ -65,6 +65,8 @@ Per-task token budgets are not model-settable. `mega_delegate` accepts no budget
 
 `taskTimeoutMs` is a lease, not a kill switch. When a Worker execution reaches it, the scheduler records `execution_deadline_reached` and the Host steers the executing Agent: report stage progress now. A `mega_report` made inside the window renews the lease for another full period (`execution_renewed`), and the stage progress is delivered to the live parent Agent as an internal Mega notice; a parent held in the Admin child barrier wakes for it. Only an unrenewed window ends in `execution_timeout` after `renewalGraceMs`, with the existing bounded retry. A report before the deadline is ordinary progress and extends nothing. An execution still waiting for a native child slot cannot report, so its lease is renewed silently. Every report of one execution is its own durable entry, so a stage report never replays the first one.
 
+An Admin has no total deadline by default, but a Boss-supplied `timeoutMs` gives it a lease too. While the Admin is held in its child barrier it cannot read its own deadline notice, so the barrier releases once for that notice (only when the Admin is actually waiting) and the Admin renews for itself; an Admin that is not waiting needs no release.
+
 ## Task and role model routing
 
 Admin and Worker routes resolve in this order:
@@ -98,10 +100,12 @@ The board's model line is read from the authoritative native Session log, not fr
 ## Reporting and final delivery
 
 1. `mega_report` stores a self-contained report, evidence and artifact previews through `recordProgress`. It deliberately does **not** mark the task successful.
-2. The child calls native `structured_output`; DSH validates the output schema.
+2. The child calls native `structured_output`; DSH validates the output schema. DSH seals the run at that moment and rejects every later tool, so an Admin's `structured_output` is denied as an ordinary tool error while any direct child is not `succeeded`: the final result of a supervisor that could no longer recover a failed Worker is never accepted. A denial costs no attempt. Once every direct child has succeeded and the run is not sealed yet, the turn-stopping barrier steers the Admin to submit.
 3. The native Activation settles its own execution. Mega separately waits for durable child state and cleans up any remaining descendants by exact parent generation before the executor submits the validated result and real Session usage.
 4. Admin results return through native parent delivery. The same process applies to Boss.
 5. `mega_finalize` requires `verified: true`, checks every descendant and preserves per-task results, failures and artifact entries. Failed or unfinished descendants cannot become overall success.
+
+A retry is a fresh Agent, so its prompt carries why the previous attempt was rejected: the error code, the reported `unresolved` items and the last message of that attempt. `unresolved` means only assigned work that was not finished, and a non-empty value fails the attempt; verification limits the Agent could not remove are `caveats`, and discovered project defects are `findings`. Report payloads are asked to stay compact, with long content in files listed as artifacts.
 
 `agent/turn-stopping` supplies bounded corrective steering. DSH `0.2.2-rc.5` no longer holds an Admin Activation until its creation descendants settle, so Mega owns an event-driven barrier over the Scheduler's persisted `pending`/`ready`/`running` child states. Native notices addressed to the current Admin drive aggregation; only a replaced or unpublished parent receives a bounded fallback steer. Admin teardown disposes remaining descendants by exact native parent generation, without touching replacement executions.
 
