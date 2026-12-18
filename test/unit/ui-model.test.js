@@ -19,8 +19,11 @@ import {
   errorMessage,
   filterArchivedTrees,
   groupTasksByStatus,
+  historyScopeKey,
   isLongText,
   isMegaSession,
+  latestTreesPerSession,
+  orderSessionTrees,
   organizationRows,
   organizationSummary,
   organizationTree,
@@ -30,12 +33,15 @@ import {
   recentEvents,
   resolveTask,
   resolveTree,
+  revealHistoryPage,
+  revealedHistoryCount,
   roleModelLabel,
   roleModelRequest,
   rootSessionOf,
   rootTask,
   safeHttpUrl,
   sessionLink,
+  sessionTreeWindow,
   stringifyValue,
   summarizeTree,
   targetSessionId,
@@ -573,4 +579,54 @@ test('role model labels and catalog projections never invent a route', () => {
   assert.deepEqual(catalogEfforts(catalog, 'mock', 'mock'), [])
   assert.deepEqual(catalogModels(catalog, 'absent'), [])
   assert.deepEqual(catalogGroups(undefined), [])
+})
+
+test('Session history keeps the latest objective and reveals older trees newest first', () => {
+  const active = makeTree([], { id: 'active', status: 'running', createdAt: 1, bossSessionId: 'session-a' })
+  const newerDone = makeTree([], { id: 'newer', status: 'succeeded', createdAt: 3, bossSessionId: 'session-a' })
+  const otherDone = makeTree([], { id: 'other', status: 'failed', createdAt: 2, bossSessionId: 'session-a' })
+  const trees = [otherDone, newerDone, active]
+  assert.deepEqual(orderSessionTrees(trees).map(tree => tree.id), ['active', 'newer', 'other'],
+    'the active objective stays first; history is newest first')
+  const snapshot = { trees }
+  assert.deepEqual(treesForSession(snapshot, 'session-a').map(tree => tree.id), ['active', 'newer', 'other'])
+
+  const hidden = sessionTreeWindow(trees, 0)
+  assert.deepEqual(hidden.trees.map(tree => tree.id), ['active'])
+  assert.equal(hidden.total, 3)
+  assert.equal(hidden.remaining, 2)
+
+  const shown = sessionTreeWindow(trees, 2)
+  assert.deepEqual(shown.trees.map(tree => tree.id), ['active', 'newer', 'other'])
+  assert.equal(shown.remaining, 0)
+
+  const hostWindow = sessionTreeWindow([active], 3, 9)
+  assert.deepEqual(hostWindow.trees.map(tree => tree.id), ['active'])
+  assert.equal(hostWindow.total, 9)
+  assert.equal(hostWindow.remaining, 8, 'the Host tree count keeps the omitted history countable')
+})
+
+test('the global board groups trees by Session and keeps the latest one', () => {
+  const oldDone = makeTree([], { id: 'a-old', bossSessionId: 'a', status: 'succeeded', createdAt: 1 })
+  const newDone = makeTree([], { id: 'a-new', bossSessionId: 'a', status: 'succeeded', createdAt: 4 })
+  const activeB = makeTree([], { id: 'b-active', bossSessionId: 'b', status: 'running', createdAt: 2 })
+  const doneC = makeTree([], { id: 'c', bossSessionId: 'c', status: 'succeeded', createdAt: 3 })
+  assert.deepEqual(latestTreesPerSession([oldDone, activeB, newDone, doneC]).map(tree => tree.id),
+    ['a-new', 'c', 'b-active'], 'one latest tree per Session, newest first')
+  assert.deepEqual(latestTreesPerSession([{ ...oldDone, status: 'running' }, newDone]).map(tree => tree.id),
+    ['a-old'], 'the active objective wins over a newer terminal one, as on the Session board')
+})
+
+test('Session history expansion is scoped and advances by three', () => {
+  const scopeA = historyScopeKey('session-a', 'session-a')
+  const scopeB = historyScopeKey('session-b', 'session-b')
+  assert.equal(revealedHistoryCount(null, scopeA), 0)
+  const first = revealHistoryPage(null, scopeA)
+  assert.deepEqual(first, { scope: scopeA, revealed: 3 })
+  const second = revealHistoryPage(first, scopeA)
+  assert.equal(second.revealed, 6)
+  assert.equal(revealedHistoryCount(first, scopeB), 0, 'another Session starts collapsed')
+  assert.equal(revealedHistoryCount(second, scopeA), 6)
+  assert.deepEqual(revealHistoryPage(second, scopeB), { scope: scopeB, revealed: 3 })
+  assert.equal(revealHistoryPage(first, scopeA, 0).revealed, 6, 'a non-positive page falls back to three')
 })

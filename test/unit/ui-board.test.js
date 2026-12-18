@@ -67,10 +67,11 @@ function makeTree(tasks, extra = {}) {
   }
 }
 
-function renderBoard({ trees, sessionId, mainTab = 'board', archivedSessionIds = [], boardError = null, navigation = null, sessions = null }) {
+function renderBoard({ trees, sessionId, mainTab = 'board', archivedSessionIds = [], boardError = null, navigation = null, sessions = null, treeCount = undefined }) {
   const snapshot = {
     revision: 7,
     trees,
+    ...treeCount === undefined ? {} : { treeCount },
     bindings: [{ sessionId: 'session-a', executionMode: 'mega' }],
     capabilities: { dynamicOrganization: true, nativeSubagents: true },
     recovery: { batches: [], interrupted: [] },
@@ -113,13 +114,45 @@ test('a Session board drops the redundant Boss list while the global board keeps
     id: 'second', rootTaskId: 'second-root', title: 'Second objective', status: 'succeeded', createdAt: 2,
   })
   const multiView = renderBoard({ trees: [tree, second], sessionId: 'session-a' })
-  assert.equal(bossList(multiView).length, 1, 'multiple objectives retain a Session history selector')
+  assert.equal(bossList(multiView).length, 1, 'history makes the Session Boss panel visible')
+  assert.equal(byClass(multiView, 'mega-tree-choice').length, 1, 'only the latest objective is shown initially')
+  const historyButton = withClass(multiView, 'mega-history-button')[0]
+  assert.match(text(historyButton), /viewHistory\s*\(1\)/)
+  assert.equal(historyButton.props['aria-expanded'], 'false')
+})
+
+test('the global board keeps only the latest Boss tree of each Session, with no history button', () => {
+  const oldA = makeTree([makeTask('old-root', { role: 'boss', status: 'succeeded' })], {
+    id: 'a-old', rootTaskId: 'old-root', title: 'Old A', bossSessionId: 'session-a', status: 'succeeded', createdAt: 1,
+  })
+  const newA = makeTree([makeTask('new-root', { role: 'boss', status: 'succeeded' })], {
+    id: 'a-new', rootTaskId: 'new-root', title: 'New A', bossSessionId: 'session-a', status: 'succeeded', createdAt: 2,
+  })
+  const otherB = makeTree([makeTask('b-root', { role: 'boss', status: 'succeeded' })], {
+    id: 'b', rootTaskId: 'b-root', title: 'B', bossSessionId: 'session-b', status: 'succeeded', createdAt: 3,
+  })
+  const view = renderBoard({ trees: [oldA, newA, otherB] })
+  assert.deepEqual(byClass(view, 'mega-tree-choice-title').map(node => text(node)), ['B', 'New A'])
+  assert.equal(withClass(view, 'mega-history-button').length, 0)
+})
+
+test('a Session board shows the latest tree and counts the hidden history', () => {
+  const latest = makeTree([makeTask('root', { role: 'boss', status: 'running' })], {
+    id: 'latest', rootTaskId: 'root', createdAt: 5,
+  })
+  const view = renderBoard({ trees: [latest], sessionId: 'session-a', treeCount: 5 })
+  assert.equal(byClass(view, 'mega-tree-choice').length, 1)
+  const button = withClass(view, 'mega-history-button')[0]
+  assert.ok(button, 'the history button is shown even though only the latest tree is loaded')
+  assert.match(text(button), /viewHistory\s*\(4\)/)
+  assert.equal(button.props['aria-expanded'], 'false')
 })
 
 test('the header and Boss list are docked above the panels, and a Boss task always returns to the top', () => {
   const first = makeTree([makeTask('root', { role: 'boss', status: 'running' })])
   const second = makeTree([makeTask('second-root', { role: 'boss', status: 'succeeded' })], {
     id: 'second', rootTaskId: 'second-root', title: 'Second objective', status: 'succeeded', createdAt: 2,
+    bossSessionId: 'session-b',
   })
   const view = renderBoard({ trees: [first, second] })
   const board = byClass(view, 'mega-board')[0]

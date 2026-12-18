@@ -10,11 +10,16 @@ import {
   conversationTarget,
   errorMessage,
   filterArchivedTrees,
+  historyScopeKey,
   isTerminalTask,
   isStaleClientError,
+  latestTreesPerSession,
   parseBudgetInput,
   resolveTask,
   resolveTree,
+  revealHistoryPage,
+  revealedHistoryCount,
+  sessionTreeWindow,
   rootSessionOf,
   rootTask,
   bossSessionTarget,
@@ -141,7 +146,7 @@ export function createMegaBoard(React, remote, locale, navigation = null, sessio
         children))
   }
 
-  function TreeList({ snapshot, tree, onSelect, t }) {
+  function TreeList({ snapshot, tree, onSelect, t, history = null }) {
     return h('nav', { className: 'mega-panel mega-bosses', 'aria-labelledby': 'mega-bosses-title' },
       h('div', { className: 'mega-panel-heading' },
         h('h2', { id: 'mega-bosses-title' }, t('bosses')),
@@ -159,7 +164,17 @@ export function createMegaBoard(React, remote, locale, navigation = null, sessio
           h(StatusBadge, { task: rootTask(candidate), t }),
           h('span', null, `${t('taskCount')} ${candidate.tasks.length}`),
           h('span', null, `${t('failedCount')} ${candidate.failed}`),
-          h('span', null, `${t('blockedCount')} ${candidate.blocked}`))))))
+          h('span', null, `${t('blockedCount')} ${candidate.blocked}`))))),
+      history && history.remaining > 0
+        ? h('div', { className: 'mega-history' },
+            h('button', {
+              type: 'button',
+              className: 'mega-button mega-history-button',
+              'data-small': 'true',
+              'aria-expanded': history.expanded ? 'true' : 'false',
+              onClick: history.onShowMore,
+            }, `${t('viewHistory')} (${history.remaining})`))
+        : null)
   }
 
   /**
@@ -254,14 +269,41 @@ export function createMegaBoard(React, remote, locale, navigation = null, sessio
     const t = React.useMemo(() => locale.bind(NS), [locale])
     const sessionScoped = typeof sessionId === 'string' && sessionId.length > 0
     const scopeSessionId = useRootSession(sessionScoped ? sessionId : undefined)
-    const board = useBoardSnapshot(remote, sessionScoped ? scopeSessionId : undefined)
+    const bossView = sessionScoped && sessionId === scopeSessionId
+    const historyScope = sessionScoped ? historyScopeKey(sessionId, scopeSessionId) : ''
+    const [historyState, setHistoryState] = React.useState({ scope: historyScope, revealed: 0 })
+    const revealedHistory = sessionScoped ? revealedHistoryCount(historyState, historyScope) : 0
+    React.useEffect(() => {
+      setHistoryState(previous => previous.scope === historyScope
+        ? previous
+        : { scope: historyScope, revealed: 0 })
+    }, [historyScope])
+    const boardWindow = !sessionScoped
+      ? { latestPerSession: true }
+      : bossView ? { history: revealedHistory } : { memberSession: sessionId }
+    const board = useBoardSnapshot(remote, sessionScoped ? scopeSessionId : undefined, boardWindow)
     const workspaces = useWorkspaces?.(snapshot => snapshot)
     const archivedSessionIds = workspaces?.archivedSessionIds ?? []
-    const visibleSnapshot = React.useMemo(() => {
-      if (!board.snapshot) return board.snapshot
-      const active = sessionScoped ? board.snapshot : filterArchivedTrees(board.snapshot, archivedSessionIds)
-      return sessionScoped ? { ...active, trees: treesForSession(active, sessionId) } : active
-    }, [board.snapshot, archivedSessionIds, sessionId, sessionScoped])
+    const view = React.useMemo(() => {
+      if (!board.snapshot) return { snapshot: board.snapshot, historyRemaining: 0 }
+      if (sessionScoped) {
+        const sessionTrees = treesForSession(board.snapshot, sessionId)
+        const window = sessionTreeWindow(sessionTrees, bossView ? revealedHistory : 0, bossView ? board.snapshot.treeCount : undefined)
+        return {
+          snapshot: { ...board.snapshot, trees: window.trees },
+          historyRemaining: bossView ? window.remaining : 0,
+        }
+      }
+      return {
+        snapshot: filterArchivedTrees({ ...board.snapshot, trees: latestTreesPerSession(board.snapshot.trees ?? []) }, archivedSessionIds),
+        historyRemaining: 0,
+      }
+    }, [board.snapshot, archivedSessionIds, sessionId, sessionScoped, bossView, revealedHistory])
+    const visibleSnapshot = view.snapshot
+    const historyRemaining = view.historyRemaining
+    const revealHistory = () => {
+      setHistoryState(previous => revealHistoryPage(previous, historyScope))
+    }
     const sessionBinding = sessionScoped
       ? board.snapshot?.bindings?.find(binding => binding.sessionId === scopeSessionId)
       : null
@@ -378,7 +420,7 @@ export function createMegaBoard(React, remote, locale, navigation = null, sessio
     }
     // A Session with a single objective has no Boss list to switch; the dock
     // then keeps only the header and any notice above the tree.
-    const showBosses = Boolean(tree) && !showSettings && (!sessionScoped || visibleSnapshot.trees.length >= 2)
+    const showBosses = Boolean(tree) && !showSettings && (!sessionScoped || visibleSnapshot.trees.length >= 2 || historyRemaining > 0)
 
     return h('main', {
       ref: boardRef,
@@ -449,7 +491,15 @@ export function createMegaBoard(React, remote, locale, navigation = null, sessio
                 onKeyDown: onMainTabKeyDown,
               }, t('boardTab')))
           : null,
-        showBosses ? h(TreeList, { snapshot: visibleSnapshot, tree, onSelect: selectTree, t }) : null),
+        showBosses ? h(TreeList, {
+          snapshot: visibleSnapshot,
+          tree,
+          onSelect: selectTree,
+          t,
+          history: sessionScoped
+            ? { remaining: historyRemaining, expanded: revealedHistory > 0, onShowMore: revealHistory }
+            : null,
+        }) : null),
       !showSettings ? h('div', {
         id: sessionScoped ? undefined : 'mega-board-panel',
         role: sessionScoped ? undefined : 'tabpanel',

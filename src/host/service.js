@@ -4,6 +4,7 @@ import { TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
 import { z } from 'zod'
 import { Scheduler } from '../core/scheduler.js'
 import { DshTaskRepository, storageKey } from './repository.js'
+import { groupTreeTasks, latestTreesPerSession, orderSessionTrees } from '../core/board-window.js'
 import { SessionModelObserver } from './session-models.js'
 import { SubagentExecutor } from './subagent-executor.js'
 import { megaSupervisionSource } from './notice.js'
@@ -82,6 +83,38 @@ function latestRoot(tasks) {
 
 /** A child that already settled durably, so the Admin can safely be released. */
 const childSettled = task => terminal.has(task.status) || dependencyBlocked(task)
+
+/** A board scope window arrives from the wire as an optional plain object. */
+function boardWindowOf(value) {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return undefined
+  return {
+    latestPerSession: value.latestPerSession === true,
+    history: Number.isSafeInteger(value.history) && value.history >= 0 ? value.history : 0,
+    memberSession: typeof value.memberSession === 'string' && value.memberSession.length > 0
+      ? value.memberSession
+      : undefined,
+  }
+}
+
+/** Identify one distinct watcher scope and tree window. */
+function boardWindowKey(sessionId, window) {
+  const scope = typeof sessionId === 'string' && sessionId.length > 0 ? sessionId : ''
+  if (window === undefined) return `${scope}\u0000legacy`
+  return `${scope}\u0000${window.latestPerSession ? 'latest' : 'all'}\u0000${window.history}\u0000${window.memberSession ?? ''}`
+}
+
+/** Keep the previous direct signature (sessionId, signal) usable in-process. */
+function invocationWindow(window, signal) {
+  if (signal === undefined && window !== null && typeof window === 'object'
+    && typeof window.aborted === 'boolean' && typeof window.addEventListener === 'function') {
+    return { window: undefined, signal: window }
+  }
+  return { window, signal }
+}
+
+const latestNativeChildId = task =>
+  [...(task.progressReports ?? [])].reverse()
+    .find(report => report.data?.kind === 'native_execution')?.data?.childId ?? null
 
 /** One authoritative Host service shared by model tools and the board. */
 export class MegaService extends TypertRemoteService {
@@ -1015,28 +1048,51 @@ export class MegaService extends TypertRemoteService {
    * stored records are filtered before any copy is made, and each included task
    * is detached exactly once by its view.
    */
-  currentSnapshot(sessionId = undefined) {
+  currentSnapshot(sessionId = undefined, window = undefined) {
     const scoped = typeof sessionId === 'string' && sessionId.length > 0
+    const request = boardWindowOf(window)
     const tasks = this.repository.taskRecords(scoped ? { sessionId } : {})
-      .map(task => this.taskView(task, { actual: true }))
-    const roots = tasks.filter(task => task.parentId === null)
-    const trees = roots.map(root => {
-      const members = treeMembers(tasks, root)
+    const groups = groupTreeTasks(tasks)
+    let selected = groups
+    let treeCount = groups.length
+    const byRoot = new Map(groups.map(group => [group.root.id, group]))
+    if (request !== undefined) {
+      if (scoped) {
+        if (request.memberSession !== undefined && request.memberSession !== sessionId) {
+          const group = groups.find(group =>
+            group.members.some(task => latestNativeChildId(task) === request.memberSession)) ?? null
+          selected = group === null ? [] : [group]
+          treeCount = selected.length
+        } else {
+          selected = orderSessionTrees(groups.map(group => group.root))
+            .slice(0, 1 + request.history)
+            .map(root => byRoot.get(root.id))
+          treeCount = groups.length
+        }
+      } else if (request.latestPerSession) {
+        selected = latestTreesPerSession(groups.map(group => group.root), root => root.sessionId)
+          .map(root => byRoot.get(root.id))
+        treeCount = groups.length
+      }
+    }
+    const trees = selected.map(({ root, members }) => {
+      const views = members.map(task => this.taskView(task, { actual: true }))
       const budgetRecord = this.treeBudgetRecord(root.id)
       return {
         id: root.id, bossSessionId: root.sessionId, title: root.metadata?.title ?? root.objective,
         rootTaskId: root.id, status: root.status, createdAt: root.createdAt, updatedAt: root.updatedAt,
-        finalResult: root.result, tasks: members,
-        budget: members.reduce((sum, task) => sum + task.budget.used, 0),
+        finalResult: root.result, tasks: views,
+        budget: views.reduce((sum, task) => sum + task.budget.used, 0),
         budgetLimit: normalizeBudgetLimit(budgetRecord ? budgetRecord.limit : this.defaultTreeBudget),
         budgetSource: budgetRecord ? 'override' : 'default',
-        failed: members.filter(task => task.status === 'failed').length,
-        blocked: members.filter(task => task.status === 'blocked').length,
+        failed: views.filter(task => task.status === 'failed').length,
+        blocked: views.filter(task => task.status === 'blocked').length,
       }
     })
     return {
       revision: this.revision,
       trees,
+      treeCount,
       bindings: [...this.domain.table('mode_bindings').entries()]
         .filter(([, binding]) => !scoped || binding.sessionId === sessionId)
         .map(([, binding]) => clone(binding)),
@@ -1046,15 +1102,17 @@ export class MegaService extends TypertRemoteService {
     }
   }
 
-  snapshot(sessionId, signal) {
-    signal?.throwIfAborted()
-    return this.currentSnapshot(sessionId)
+  snapshot(sessionId, window, signal) {
+    const invocation = invocationWindow(window, signal)
+    invocation.signal?.throwIfAborted()
+    return this.currentSnapshot(sessionId, invocation.window)
   }
 
-  async *watch(sessionId, signal) {
-    const queue = new SnapshotQueue(this, sessionId, signal)
+  async *watch(sessionId, window, signal) {
+    const invocation = invocationWindow(window, signal)
+    const queue = new SnapshotQueue(this, sessionId, boardWindowOf(invocation.window), invocation.signal)
     try {
-      yield this.currentSnapshot(sessionId)
+      yield this.currentSnapshot(sessionId, queue.window)
       yield *queue
     } finally { queue.close() }
   }
@@ -1096,14 +1154,14 @@ export class MegaService extends TypertRemoteService {
     const revision = this.revision
     void this.domain.global.set({ revision }).catch(error => this.logError('revision', error))
     const cache = new Map()
-    const build = sessionId => {
-      const key = sessionId ?? ''
-      if (!cache.has(key)) cache.set(key, this.currentSnapshot(sessionId))
+    const build = (sessionId, window) => {
+      const key = boardWindowKey(sessionId, window)
+      if (!cache.has(key)) cache.set(key, this.currentSnapshot(sessionId, window))
       return cache.get(key)
     }
     for (const watcher of [...this.watchers]) {
       try {
-        watcher.push(build(watcher.sessionId))
+        watcher.push(build(watcher.sessionId, watcher.window))
       } catch (error) {
         this.logError('publish', error)
       }
@@ -1491,9 +1549,10 @@ function stageBrief(summary, limit = 600) {
 }
 
 class SnapshotQueue {
-  constructor(service, sessionId, signal) {
+  constructor(service, sessionId, window, signal) {
     this.service = service
     this.sessionId = sessionId
+    this.window = window
     this.values = []
     this.waiter = undefined
     this.closed = false

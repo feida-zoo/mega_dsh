@@ -445,6 +445,39 @@ Live GUI pass, read-only apart from scrolling and selecting trees, in a separate
 
 Not verified: the user's own already-open tabs. In the Session view the organization-node click itself was not pressed, because it switches the user's conversation; its scroll was reproduced on the details panel directly.
 
+### Session history paging and lazy Boss-tree windows (0.1.31, 2026-12-18)
+
+The user asked for the global board to keep only the latest Boss tree of every Session, with no history control there; a Session's Mega view shows only the latest objective by default, with a **查看历史任务 (x)** button that reveals the three newest older objectives per click (`x -= 3`), and leaving the Mega view resets the expansion. Older trees should be loaded only after the click.
+
+- **Scope window.** `snapshot` and `watch` accept an optional window object: `{ latestPerSession: true }` for the global board; `{ history: n }` for one root Session; and `{ memberSession }` for a child conversation, so the Host returns only the tree containing that child. The snapshot carries `treeCount`, the number of trees in the requested scope before windowing. A missing window keeps the previous full-scope behavior.
+- **Host-side laziness.** Stored tasks are grouped into their roots in one pass (`src/core/board-window.js`), not with a fresh full-Session scan per root. Only trees in the window become task views, so hidden trees are not cloned, serialized, or read through `inspectSession` for actual model routes.
+- **Client fallback.** A page built with the new descriptor can meet a Host that still serves an older cached Typert manifest: calls retry with the window (or scope) omitted from the wire arguments, so the older Host answers with its older shape and the board still slices trees locally.
+- **UI.** The global board filters to the latest tree per `bossSessionId` and has no history button. A Session board shows the latest objective (active first, else newest), counts the hidden history, reveals three older objectives per click, and resets the expansion when the view is left or the conversation/scope changes. Hidden history is counted from `treeCount` when the Host provides it, otherwise from the loaded trees when only an older Host is available.
+
+Evidence: `pnpm run check`, `pnpm run build`, `pnpm test` (**186 passed, 0 failed**) and `pnpm run test:integration` (**46 passed, 0 failed**) pass. New unit coverage: host windowing and the one-pass grouping (`host-snapshot`), the global/Session projections and history state (`ui-model`), the scoped/windowed/fallback subscription paths (`ui-remote`), and the new Session and global views (`ui-board`); new native integration coverage: a strict Host boundary test for history windows and an official Client `$mount` snapshot with the new argument shape.
+
+Read-only measurements against the local persisted data (346 tasks, 39 roots, 17 Sessions), using the same snapshot builder in an isolated process:
+
+| Snapshot | Trees / tasks | JSON | Host build | Stringify |
+| --- | --- | --- | --- | --- |
+| Global, legacy all | 39 / 346 | 22.3 MB | 20.0 ms | 30.7 ms |
+| Global, latest per Session | 17 / 127 | 5.36 MB | 5.16 ms | 6.87 ms |
+| Session `session-af2953dd...`, legacy all | 14 / 144 | 8.24 MB | 10.71 ms | 12.72 ms |
+| Session, latest + 0 history | 1 / 10 | 0.59 MB | 0.64 ms | 0.91 ms |
+| Session, latest + 3 history | 4 / 38 | 2.16 MB | 2.53 ms | 3.04 ms |
+
+The same synthetic 200 roots × 8 tasks in one Session took about 9.5 s under the previous per-root grouping and takes 5.9 ms for the full legacy snapshot now; with the latest-only window it takes 0.34 ms.
+
+Installation: official `remove_bundle` then `install_bundle` returned `application: applied` with version 0.1.31 and no warnings; Host Config lists `include:mega` and the Client `conversation.view` Slot shows Chat `0`, Trajectory `10`, Mega `20` active. The running Host still had the Typert manifest cached from before this change; the browser pass therefore exercised the Client's older-wire fallback, not the Host window parameter. A DSH Host restart is required for the new Host-side windowing to take effect; the window path itself is covered by the unit and integration tests above.
+
+Real GUI read-only pass (a fresh headless page opened with the `dsh web` launch token, read-only except selecting a Session/view and clicking the history button):
+
+- Global board: 2 Boss cards for the 2 of 17 tree-owning Sessions that were not archived, in newest-first order, with no history button; live connection, zero console errors/warnings.
+- Session `session-af2953dd...` (14 roots, 144 tasks): the Mega view showed only the latest tree and `查看历史任务 (13)`. Two clicks showed 4 trees with `(10)`, then 7 trees with `(7)`. Switching to 对话 and back showed one tree and `(13)` again, live throughout.
+- Light and dark system themes were both checked with screenshots under `artifacts/board-window-2026-12-18/` (not committed).
+
+Not verified: the user's own already-open tabs; the Host-side windowed path in the running Host until it restarts.
+
 ## Not executed
 
 - No controlled real-model E2E signoff was performed. User-run Sessions were inspected as diagnostic evidence, not represented as an acceptance pass.

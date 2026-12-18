@@ -14675,6 +14675,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
   var snapshotSchema = external_exports.object({
     revision: external_exports.number().int().nonnegative(),
     trees: external_exports.array(external_exports.record(external_exports.string(), external_exports.unknown())),
+    treeCount: external_exports.number().int().nonnegative().optional(),
     bindings: external_exports.array(external_exports.record(external_exports.string(), external_exports.unknown())),
     capabilities: external_exports.object({ dynamicOrganization: external_exports.boolean(), nativeSubagents: external_exports.boolean() }),
     recovery: external_exports.object({ batches: external_exports.array(external_exports.string()), interrupted: external_exports.array(external_exports.string()) }),
@@ -14706,6 +14707,11 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
     failures: external_exports.array(external_exports.object({ id: external_exports.string().min(1), name: external_exports.string(), message: external_exports.string() }))
   });
   var actionResultSchema = external_exports.object({ accepted: external_exports.boolean(), value: external_exports.unknown().optional() });
+  var boardWindowSchema = external_exports.strictObject({
+    latestPerSession: external_exports.boolean().optional(),
+    history: external_exports.number().int().nonnegative().optional(),
+    memberSession: external_exports.string().min(1).optional()
+  });
   var modeSchema = external_exports.object({
     sessionId: external_exports.string(),
     executionMode: external_exports.enum(["normal", "mega"]),
@@ -14749,12 +14755,21 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
     codec: json2("SessionScope", external_exports.string()),
     strictCodec: json2("SessionScopeStrict", external_exports.string())
   };
+  var boardWindow = {
+    name: "window",
+    wire: "window",
+    source: "json",
+    acceptsUndefined: true,
+    description: "Tree window: latestPerSession, history count, or a member Session to include.",
+    codec: json2("BoardWindow", boardWindowSchema),
+    strictCodec: json2("BoardWindowStrict", boardWindowSchema)
+  };
   var methods = {
     "megaBoard/snapshot": {
       service: "megaBoard",
-      description: "Read the authoritative Mega board snapshot, optionally scoped to one root Session.",
+      description: "Read the authoritative Mega board snapshot, scoped to one root Session and/or a tree window.",
       invocation: { kind: "direct" },
-      parameters: [sessionScope],
+      parameters: [sessionScope, boardWindow],
       cancellation: { parameter: "signal" },
       result: json2("Snapshot", snapshotSchema)
     },
@@ -14782,10 +14797,10 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
     },
     "megaBoard/watch": {
       service: "megaBoard",
-      description: "Stream authoritative Mega board snapshots, optionally scoped to one root Session.",
+      description: "Stream authoritative Mega board snapshots, scoped to one root Session and/or a tree window.",
       invocation: { kind: "direct" },
       mode: "stream",
-      parameters: [sessionScope],
+      parameters: [sessionScope, boardWindow],
       cancellation: { parameter: "signal" },
       result: json2("Snapshot", snapshotSchema)
     },
@@ -14808,6 +14823,38 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
   };
   var remoteSpec = { package: "@mega-dsh/mega", methods };
   var TYPERT_REMOTE = createTypertRemoteInfo(remoteSpec, external_exports);
+
+  // src/core/board-window.js
+  var TERMINAL = /* @__PURE__ */ new Set(["succeeded", "failed", "cancelled"]);
+  var newer = (left, right) => (right.createdAt ?? 0) - (left.createdAt ?? 0) || String(right.id).localeCompare(String(left.id));
+  var preferred = (left, right) => Number(TERMINAL.has(left.status)) - Number(TERMINAL.has(right.status)) || newer(left, right);
+  function orderSessionTrees(trees = []) {
+    if (trees.length === 0) return [];
+    const [latest, ...history] = [...trees].sort(preferred);
+    history.sort(newer);
+    return [latest, ...history];
+  }
+  function latestTreesPerSession(trees = [], sessionOf = (tree) => tree?.bossSessionId) {
+    const groups = /* @__PURE__ */ new Map();
+    for (const tree of trees) {
+      const key = sessionOf(tree);
+      const group = groups.get(key);
+      if (group) group.push(tree);
+      else groups.set(key, [tree]);
+    }
+    return [...groups.values()].map((group) => orderSessionTrees(group)[0]).sort(newer);
+  }
+  function sessionTreeWindow(trees = [], revealed = 0, total = void 0) {
+    const ordered = orderSessionTrees(trees);
+    const limit = Number.isSafeInteger(revealed) && revealed > 0 ? revealed : 0;
+    const visible = ordered.slice(0, 1 + limit);
+    const available = Number.isSafeInteger(total) && total >= 0 ? Math.max(total, ordered.length) : ordered.length;
+    return {
+      trees: visible,
+      total: available,
+      remaining: Math.max(0, available - visible.length)
+    };
+  }
 
   // src/ui/model.js
   var TASK_STATUSES = Object.freeze([
@@ -14860,7 +14907,18 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
   }
   function treesForSession(snapshot, sessionId) {
     if (typeof sessionId !== "string" || sessionId.length === 0) return [];
-    return (snapshot?.trees ?? []).filter((tree) => treeContainsSession(tree, sessionId)).sort((a, b) => Number(terminal.has(a.status)) - Number(terminal.has(b.status)) || (b.createdAt ?? 0) - (a.createdAt ?? 0) || String(b.id).localeCompare(String(a.id)));
+    return orderSessionTrees((snapshot?.trees ?? []).filter((tree) => treeContainsSession(tree, sessionId)));
+  }
+  var HISTORY_PAGE = 3;
+  function historyScopeKey(sessionId, rootSessionId) {
+    return `${sessionId ?? ""}\0${rootSessionId ?? ""}`;
+  }
+  function revealedHistoryCount(state, scope) {
+    return state?.scope === scope && Number.isSafeInteger(state.revealed) && state.revealed > 0 ? state.revealed : 0;
+  }
+  function revealHistoryPage(state, scope, page = HISTORY_PAGE) {
+    const current = revealedHistoryCount(state, scope);
+    return { scope, revealed: current + (Number.isSafeInteger(page) && page > 0 ? page : HISTORY_PAGE) };
   }
   function rootSessionOf(sessions, sessionId, maxDepth = 16) {
     if (typeof sessionId !== "string" || sessionId.length === 0) return sessionId;
@@ -15309,7 +15367,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
   }
 
   // src/ui/remote.js
-  var scopeUnsupported = (error51) => error51?.code === "gateway/arguments-invalid";
+  var argumentShapeError = (error51) => error51?.code === "gateway/arguments-invalid" || /(?:args fields do not match the descriptor|failed boundary validation|client api: .* expected \d+ business argument)/i.test(error51?.message ?? "");
   var modeStore = /* @__PURE__ */ new Map();
   var modeListeners = /* @__PURE__ */ new Set();
   var UNKNOWN_MODE = Object.freeze({ view: null, error: null });
@@ -15319,13 +15377,23 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
   }
   function createBoardHooks(React) {
     const lastSnapshot = /* @__PURE__ */ new Map();
-    function useBoardSnapshot(remote, sessionId = void 0) {
-      const scope = typeof sessionId === "string" && sessionId.length > 0 ? sessionId : "";
+    function useBoardSnapshot(remote, sessionId = void 0, scope = void 0) {
+      const scopeId = typeof sessionId === "string" && sessionId.length > 0 ? sessionId : "";
+      const history = scope?.history;
+      const latestPerSession = scope?.latestPerSession === true;
+      const memberSession = typeof scope?.memberSession === "string" && scope.memberSession.length > 0 ? scope.memberSession : void 0;
+      const windowRequest = scope === void 0 ? void 0 : {
+        ...latestPerSession ? { latestPerSession: true } : {},
+        ...Number.isSafeInteger(history) && history >= 0 ? { history } : {},
+        ...memberSession === void 0 ? {} : { memberSession }
+      };
+      const windowKey = windowRequest === void 0 ? "" : JSON.stringify(windowRequest);
+      const cacheKey = `${scopeId}\0${latestPerSession ? "latest" : "window"}\0${memberSession ?? ""}`;
       const [reloadKey, setReloadKey] = React.useState(0);
       const [state, setState] = React.useState({
-        loading: !lastSnapshot.has(scope),
+        loading: !lastSnapshot.has(cacheKey),
         connected: false,
-        snapshot: lastSnapshot.get(scope) ?? null,
+        snapshot: lastSnapshot.get(cacheKey) ?? null,
         error: null
       });
       React.useEffect(() => {
@@ -15335,28 +15403,71 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
         let stream = null;
         let retryTimer = null;
         let retryAttempt = 0;
+        const requestScopes = [[sessionId, windowRequest]];
+        if (windowRequest !== void 0) requestScopes.push([sessionId, void 0]);
+        if (sessionId !== void 0) requestScopes.push([void 0, void 0]);
         const readSnapshot = async () => {
-          const scoped = await remote.snapshot(sessionId, controller.signal);
-          if (scoped.ok || scope === "" || !scopeUnsupported(scoped.error)) return scoped;
-          return remote.snapshot(controller.signal);
+          let lastError;
+          for (const [scope2, windowValue] of requestScopes) {
+            let result;
+            try {
+              result = await remote.snapshot(scope2, windowValue, controller.signal);
+            } catch (error51) {
+              if (!argumentShapeError(error51)) throw error51;
+              lastError = error51;
+              continue;
+            }
+            if (result.ok) return result;
+            if (!argumentShapeError(result.error)) return result;
+            lastError = result.error;
+          }
+          return { ok: false, error: lastError ?? new Error("Mega board snapshot failed") };
         };
         const openStream = () => {
-          const current = remote.watch(sessionId, controller.signal);
-          if (scope === "") return { iterate: current, dispose: () => current.dispose() };
-          let fallback = null;
+          const opens = requestScopes.map(([scope2, windowValue]) => () => remote.watch(scope2, windowValue, controller.signal));
+          const handles = [];
           return {
             iterate: (async function* () {
-              try {
-                yield* current;
-              } catch (error51) {
-                if (!scopeUnsupported(error51)) throw error51;
-                fallback = remote.watch(controller.signal);
-                yield* fallback;
+              let lastError;
+              for (const open of opens) {
+                let handle;
+                try {
+                  handle = open();
+                } catch (error51) {
+                  if (!argumentShapeError(error51)) throw error51;
+                  lastError = error51;
+                  continue;
+                }
+                handles.push(handle);
+                let yielded = false;
+                try {
+                  for await (const snapshot of handle) {
+                    yielded = true;
+                    yield snapshot;
+                  }
+                  return;
+                } catch (error51) {
+                  if (yielded || !argumentShapeError(error51)) throw error51;
+                  lastError = error51;
+                  try {
+                    handle?.dispose?.();
+                  } catch {
+                  }
+                  const index = handles.indexOf(handle);
+                  if (index !== -1) handles.splice(index, 1);
+                  continue;
+                }
               }
+              throw lastError ?? new Error("Mega board watch ended before disposal");
             })(),
             dispose: () => {
-              current.dispose();
-              fallback?.dispose();
+              for (const handle of handles) {
+                try {
+                  handle?.dispose?.();
+                } catch {
+                }
+              }
+              handles.length = 0;
             }
           };
         };
@@ -15403,7 +15514,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
               const result = await readSnapshot();
               if (!active || ownsGeneration !== generation) return;
               if (!result.ok) throw result.error;
-              if (result.value.revision >= (lastSnapshot.get(scope)?.revision ?? -1)) lastSnapshot.set(scope, result.value);
+              if (result.value.revision >= (lastSnapshot.get(cacheKey)?.revision ?? -1)) lastSnapshot.set(cacheKey, result.value);
               update((previous) => ({
                 ...previous,
                 loading: false,
@@ -15419,8 +15530,9 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
             for await (const snapshot of stream.iterate) {
               if (!active || ownsGeneration !== generation) break;
               retryAttempt = 0;
-              if (snapshot.revision >= (lastSnapshot.get(scope)?.revision ?? -1)) lastSnapshot.set(scope, snapshot);
+              if (snapshot.revision >= (lastSnapshot.get(cacheKey)?.revision ?? -1)) lastSnapshot.set(cacheKey, snapshot);
               update((previous) => ({
+                ...previous,
                 loading: false,
                 connected: true,
                 error: null,
@@ -15443,7 +15555,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
           retryTimer = null;
           disposeStream();
         };
-      }, [remote, scope, reloadKey]);
+      }, [remote, scopeId, windowKey, reloadKey]);
       const reload = React.useCallback(() => setReloadKey((value) => value + 1), []);
       return { ...state, reload };
     }
@@ -17032,6 +17144,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
       recoveryBatches: "\u5DF2\u6062\u590D\u6279\u6B21",
       recoveryInterrupted: "\u542F\u52A8\u65F6\u4E2D\u65AD\u7684\u6267\u884C",
       bosses: "Boss \u5217\u8868",
+      viewHistory: "\u67E5\u770B\u5386\u53F2\u4EFB\u52A1",
       noBossesTitle: "\u8FD8\u6CA1\u6709 Mega \u4EFB\u52A1\u6811",
       noBossesBody: "\u65B0\u4F1A\u8BDD\u5728\u9996\u8F6E\u524D\u542F\u7528 Mega \u540E\uFF0C\u5B9E\u9645\u521B\u5EFA\u7684\u4EFB\u52A1\u6811\u4F1A\u663E\u793A\u5728\u8FD9\u91CC\u3002",
       taskCount: "\u4EFB\u52A1",
@@ -17262,6 +17375,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
       recoveryBatches: "Recovered batches",
       recoveryInterrupted: "Executions interrupted at startup",
       bosses: "Boss trees",
+      viewHistory: "View history",
       noBossesTitle: "No Mega task trees yet",
       noBossesBody: "Enable Mega before a new Session starts; its real task tree will appear here when Mega work begins.",
       taskCount: "Tasks",
@@ -17634,6 +17748,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
 .mega-tree-choice[data-active="true"] { border-color: var(--dsw-alias-brand-primary); background: var(--dsw-alias-bg-module-platform); }
 .mega-tree-choice-title { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
 .mega-tree-choice-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin-top: 7px; color: var(--dsw-alias-label-secondary); font-size: 12px; }
+.mega-history { flex: none; display: flex; justify-content: flex-start; padding-top: 8px; }
 
 /* Status vocabulary: one pill, one dot, one strip. */
 .mega-status {
@@ -18063,7 +18178,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
         )
       );
     }
-    function TreeList({ snapshot, tree, onSelect, t }) {
+    function TreeList({ snapshot, tree, onSelect, t, history = null }) {
       return h(
         "nav",
         { className: "mega-panel mega-bosses", "aria-labelledby": "mega-bosses-title" },
@@ -18092,7 +18207,18 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
             h("span", null, `${t("failedCount")} ${candidate.failed}`),
             h("span", null, `${t("blockedCount")} ${candidate.blocked}`)
           )
-        )))
+        ))),
+        history && history.remaining > 0 ? h(
+          "div",
+          { className: "mega-history" },
+          h("button", {
+            type: "button",
+            className: "mega-button mega-history-button",
+            "data-small": "true",
+            "aria-expanded": history.expanded ? "true" : "false",
+            onClick: history.onShowMore
+          }, `${t("viewHistory")} (${history.remaining})`)
+        ) : null
       );
     }
     function TreePanel({
@@ -18211,14 +18337,37 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
       const t = React.useMemo(() => locale.bind(NS), [locale]);
       const sessionScoped = typeof sessionId === "string" && sessionId.length > 0;
       const scopeSessionId = useRootSession(sessionScoped ? sessionId : void 0);
-      const board = useBoardSnapshot(remote, sessionScoped ? scopeSessionId : void 0);
+      const bossView = sessionScoped && sessionId === scopeSessionId;
+      const historyScope = sessionScoped ? historyScopeKey(sessionId, scopeSessionId) : "";
+      const [historyState, setHistoryState] = React.useState({ scope: historyScope, revealed: 0 });
+      const revealedHistory = sessionScoped ? revealedHistoryCount(historyState, historyScope) : 0;
+      React.useEffect(() => {
+        setHistoryState((previous) => previous.scope === historyScope ? previous : { scope: historyScope, revealed: 0 });
+      }, [historyScope]);
+      const boardWindow2 = !sessionScoped ? { latestPerSession: true } : bossView ? { history: revealedHistory } : { memberSession: sessionId };
+      const board = useBoardSnapshot(remote, sessionScoped ? scopeSessionId : void 0, boardWindow2);
       const workspaces = useWorkspaces?.((snapshot) => snapshot);
       const archivedSessionIds = workspaces?.archivedSessionIds ?? [];
-      const visibleSnapshot = React.useMemo(() => {
-        if (!board.snapshot) return board.snapshot;
-        const active = sessionScoped ? board.snapshot : filterArchivedTrees(board.snapshot, archivedSessionIds);
-        return sessionScoped ? { ...active, trees: treesForSession(active, sessionId) } : active;
-      }, [board.snapshot, archivedSessionIds, sessionId, sessionScoped]);
+      const view = React.useMemo(() => {
+        if (!board.snapshot) return { snapshot: board.snapshot, historyRemaining: 0 };
+        if (sessionScoped) {
+          const sessionTrees = treesForSession(board.snapshot, sessionId);
+          const window2 = sessionTreeWindow(sessionTrees, bossView ? revealedHistory : 0, bossView ? board.snapshot.treeCount : void 0);
+          return {
+            snapshot: { ...board.snapshot, trees: window2.trees },
+            historyRemaining: bossView ? window2.remaining : 0
+          };
+        }
+        return {
+          snapshot: filterArchivedTrees({ ...board.snapshot, trees: latestTreesPerSession(board.snapshot.trees ?? []) }, archivedSessionIds),
+          historyRemaining: 0
+        };
+      }, [board.snapshot, archivedSessionIds, sessionId, sessionScoped, bossView, revealedHistory]);
+      const visibleSnapshot = view.snapshot;
+      const historyRemaining = view.historyRemaining;
+      const revealHistory = () => {
+        setHistoryState((previous) => revealHistoryPage(previous, historyScope));
+      };
       const sessionBinding = sessionScoped ? board.snapshot?.bindings?.find((binding) => binding.sessionId === scopeSessionId) : null;
       const action = useActionRunner(remote);
       const [mainTab, setMainTab] = React.useState("settings");
@@ -18318,7 +18467,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
         setAdminOpen(typeof value === "boolean" ? value : (current) => !current);
         setDetailTab("task");
       };
-      const showBosses = Boolean(tree) && !showSettings && (!sessionScoped || visibleSnapshot.trees.length >= 2);
+      const showBosses = Boolean(tree) && !showSettings && (!sessionScoped || visibleSnapshot.trees.length >= 2 || historyRemaining > 0);
       return h(
         "main",
         {
@@ -18392,7 +18541,13 @@ ${t("reconnect")}`),
               onKeyDown: onMainTabKeyDown
             }, t("boardTab"))
           ) : null,
-          showBosses ? h(TreeList, { snapshot: visibleSnapshot, tree, onSelect: selectTree, t }) : null
+          showBosses ? h(TreeList, {
+            snapshot: visibleSnapshot,
+            tree,
+            onSelect: selectTree,
+            t,
+            history: sessionScoped ? { remaining: historyRemaining, expanded: revealedHistory > 0, onShowMore: revealHistory } : null
+          }) : null
         ),
         !showSettings ? h("div", {
           id: sessionScoped ? void 0 : "mega-board-panel",

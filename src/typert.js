@@ -9,6 +9,7 @@ const roleSelectionSchema = z.object({
 const snapshotSchema = z.object({
   revision: z.number().int().nonnegative(),
   trees: z.array(z.record(z.string(), z.unknown())),
+  treeCount: z.number().int().nonnegative().optional(),
   bindings: z.array(z.record(z.string(), z.unknown())),
   capabilities: z.object({ dynamicOrganization: z.boolean(), nativeSubagents: z.boolean() }),
   recovery: z.object({ batches: z.array(z.string()), interrupted: z.array(z.string()) }),
@@ -38,6 +39,12 @@ const modelCatalogSchema = z.object({
   failures: z.array(z.object({ id: z.string().min(1), name: z.string(), message: z.string() })),
 })
 const actionResultSchema = z.object({ accepted: z.boolean(), value: z.unknown().optional() })
+/** Optional tree window: the Session board pages older Boss trees on demand. */
+const boardWindowSchema = z.strictObject({
+  latestPerSession: z.boolean().optional(),
+  history: z.number().int().nonnegative().optional(),
+  memberSession: z.string().min(1).optional(),
+})
 const modeSchema = z.object({
   sessionId: z.string(), executionMode: z.enum(['normal', 'mega']),
   locked: z.boolean(), canChange: z.boolean(), boundAt: z.number().nullable(),
@@ -71,10 +78,16 @@ const sessionScope = {
   name: 'sessionId', wire: 'sessionId', source: 'json', acceptsUndefined: true,
   codec: json('SessionScope', z.string()), strictCodec: json('SessionScopeStrict', z.string()),
 }
+/** Optional window: latest per Session globally, or latest + history for one Session. */
+const boardWindow = {
+  name: 'window', wire: 'window', source: 'json', acceptsUndefined: true,
+  description: 'Tree window: latestPerSession, history count, or a member Session to include.',
+  codec: json('BoardWindow', boardWindowSchema), strictCodec: json('BoardWindowStrict', boardWindowSchema),
+}
 const methods = {
   'megaBoard/snapshot': {
-    service: 'megaBoard', description: 'Read the authoritative Mega board snapshot, optionally scoped to one root Session.',
-    invocation: { kind: 'direct' }, parameters: [sessionScope], cancellation: { parameter: 'signal' },
+    service: 'megaBoard', description: 'Read the authoritative Mega board snapshot, scoped to one root Session and/or a tree window.',
+    invocation: { kind: 'direct' }, parameters: [sessionScope, boardWindow], cancellation: { parameter: 'signal' },
     result: json('Snapshot', snapshotSchema),
   },
   'megaBoard/action': {
@@ -92,8 +105,8 @@ const methods = {
     result: json('ModelCatalog', modelCatalogSchema),
   },
   'megaBoard/watch': {
-    service: 'megaBoard', description: 'Stream authoritative Mega board snapshots, optionally scoped to one root Session.',
-    invocation: { kind: 'direct' }, mode: 'stream', parameters: [sessionScope], cancellation: { parameter: 'signal' },
+    service: 'megaBoard', description: 'Stream authoritative Mega board snapshots, scoped to one root Session and/or a tree window.',
+    invocation: { kind: 'direct' }, mode: 'stream', parameters: [sessionScope, boardWindow], cancellation: { parameter: 'signal' },
     result: json('Snapshot', snapshotSchema),
   },
   'megaBoard/mode': {
@@ -121,14 +134,17 @@ export const TYPERT = {
       description: 'Authoritative Mega task-tree snapshots and scheduler operations.',
       tags: [],
       members: [
-        { kind: 'method', name: 'snapshot', signature: 'snapshot(sessionId?: string, signal?: AbortSignal): MegaSnapshot' },
+        { kind: 'method', name: 'snapshot', signature: 'snapshot(sessionId?: string, window?: MegaBoardWindow, signal?: AbortSignal): MegaSnapshot' },
         { kind: 'method', name: 'action', signature: 'action(request: MegaBoardAction, signal?: AbortSignal): MegaActionResult' },
         { kind: 'method', name: 'models', signature: 'models(signal?: AbortSignal): MegaModelCatalog' },
-        { kind: 'method', name: 'watch', signature: 'watch(sessionId?: string, signal?: AbortSignal): AsyncIterable<MegaSnapshot>' },
+        { kind: 'method', name: 'watch', signature: 'watch(sessionId?: string, window?: MegaBoardWindow, signal?: AbortSignal): AsyncIterable<MegaSnapshot>' },
         { kind: 'method', name: 'mode', signature: 'mode(sessionId: SessionId, signal?: AbortSignal): MegaModeBinding' },
         { kind: 'method', name: 'selectMode', signature: 'selectMode(request: MegaModeRequest, signal?: AbortSignal): MegaModeBinding' },
       ],
-      types: [{ name: 'MegaSnapshot', declaration: 'type MegaSnapshot = { revision: number; trees: Record<string, unknown>[] }' }],
+      types: [
+        { name: 'MegaSnapshot', declaration: 'type MegaSnapshot = { revision: number; trees: Record<string, unknown>[]; treeCount?: number }' },
+        { name: 'MegaBoardWindow', declaration: 'type MegaBoardWindow = { latestPerSession?: boolean; history?: number; memberSession?: string }' },
+      ],
     }],
     events: [], objects: [],
   },

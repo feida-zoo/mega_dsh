@@ -139,6 +139,42 @@ test('a Session-scoped snapshot and watch carry only that Session', { timeout: 1
   await iterator.return()
 })
 
+test('a Session history window is enforced by the strict Host boundary', { timeout: 15000 }, async t => {
+  const { ctx, service, boss } = await createMegaRuntime(t, new OrganizationAdapter())
+  const first = await service.ensureBoss(boss, 'First objective')
+  const second = await service.ensureBoss(boss, 'Second objective', {
+    rootId: `boss:${boss.id}:2`, userMessageSeq: 2,
+  })
+  const base = { peer: ownerPeer(ctx, t.signal), signal: t.signal }
+  const invoke = (method, args) => ctx.typertGateway.invoke({ ...base, namespace: 'megaBoard', method, args })
+
+  const latest = await invoke('snapshot', { sessionId: boss.id, window: { history: 0 } })
+  assert.equal(latest.treeCount, 2)
+  assert.deepEqual(latest.trees.map(tree => tree.id), [second.id])
+  const older = await invoke('snapshot', { sessionId: boss.id, window: { history: 1 } })
+  assert.deepEqual(older.trees.map(tree => tree.id), [second.id, first.id])
+  assert.equal(older.treeCount, 2)
+  assert.equal(older.trees[1].id, first.id)
+
+  const globalLatest = await invoke('snapshot', { window: { latestPerSession: true } })
+  assert.deepEqual(globalLatest.trees.map(tree => tree.id), [second.id])
+  assert.equal(globalLatest.treeCount, 2)
+
+  const stream = await ctx.typertGateway.stream({
+    ...base, namespace: 'megaBoard', method: 'watch', args: { sessionId: boss.id, window: { history: 0 } },
+  })
+  const iterator = stream[Symbol.asyncIterator]()
+  const frame = (await iterator.next()).value
+  assert.deepEqual(frame.trees.map(tree => tree.id), [second.id])
+  assert.equal(frame.treeCount, 2)
+  await iterator.return()
+
+  await assert.rejects(
+    () => invoke('snapshot', { sessionId: boss.id, window: { history: -1 } }),
+    error => error.code === 'gateway/input-invalid',
+  )
+})
+
 test('official Client $mount installs callable megaBoard namespace', { timeout: 15000 }, async t => {
   const { ctx, service, boss } = await createMegaRuntime(t, new OrganizationAdapter())
   const root = await service.ensureBoss(boss, 'Client mount objective')
@@ -170,14 +206,15 @@ test('official Client $mount installs callable megaBoard namespace', { timeout: 
   await client.plugin(TypertRegistry)
   await client.plugin(ClientGateway)
   const unmount = await client.remote.$mount(TYPERT_REMOTE)
-  const result = await client.remote.megaBoard.snapshot(undefined)
+  const result = await client.remote.megaBoard.snapshot(undefined, { latestPerSession: true })
   assert.equal(result.ok, true)
   assert.equal(result.value.trees[0].rootTaskId, root.id)
-  // The mounted descriptor takes one business argument plus the signal, so an
-  // explicit empty scope and a real Session scope both reach the Host.
-  const scoped = await client.remote.megaBoard.snapshot(boss.id)
+  assert.equal(result.value.treeCount, 1)
+  // The mounted descriptor takes the Session scope and window plus the signal.
+  const scoped = await client.remote.megaBoard.snapshot(boss.id, { history: 0 })
   assert.equal(scoped.ok, true, JSON.stringify(scoped))
   assert.deepEqual(scoped.value.trees.map(tree => tree.bossSessionId), [boss.id])
+  assert.equal(scoped.value.treeCount, 1)
   const action = await client.remote.megaBoard.action({ type: 'pause', taskId: root.id, commandId: 'client-pause' })
   assert.equal(action.ok, true)
   assert.equal(action.value.value.paused, true)

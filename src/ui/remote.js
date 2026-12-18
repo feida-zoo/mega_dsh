@@ -2,11 +2,12 @@ import { errorMessage } from './model.js'
 
 /**
  * The Host caches a package's Typert descriptor for the lifetime of its process,
- * so a Client built against a newer contract can meet an older Host. A scope
- * argument the Host does not declare is rejected as an invalid argument; the
- * board then falls back to the unscoped calls instead of showing an error.
+ * so a Client built against a newer contract can meet an older Host. A scope or
+ * window argument the Host does not declare is rejected as an invalid argument;
+ * the board then sends the older wire shape instead of showing an error.
  */
-const scopeUnsupported = error => error?.code === 'gateway/arguments-invalid'
+const argumentShapeError = error => error?.code === 'gateway/arguments-invalid'
+  || /(?:args fields do not match the descriptor|failed boundary validation|client api: .* expected \d+ business argument)/i.test(error?.message ?? '')
 
 /**
  * The latest mode binding per root Session, shared by the switch and the badge
@@ -27,17 +28,33 @@ export function createBoardHooks(React) {
   /**
    * The last snapshot per scope, so returning to the board paints the known
    * state immediately instead of flashing "connecting" while the first frame
-   * of a new stream arrives.
+   * of a new stream arrives. History expansion shares the same cached
+   * snapshot; the board slices the trees it should show from it.
    */
   const lastSnapshot = new Map()
 
-  function useBoardSnapshot(remote, sessionId = undefined) {
-    const scope = typeof sessionId === 'string' && sessionId.length > 0 ? sessionId : ''
+  function useBoardSnapshot(remote, sessionId = undefined, scope = undefined) {
+    const scopeId = typeof sessionId === 'string' && sessionId.length > 0 ? sessionId : ''
+    const history = scope?.history
+    const latestPerSession = scope?.latestPerSession === true
+    const memberSession = typeof scope?.memberSession === 'string' && scope.memberSession.length > 0
+      ? scope.memberSession
+      : undefined
+    const windowRequest = scope === undefined
+      ? undefined
+      : {
+          ...(latestPerSession ? { latestPerSession: true } : {}),
+          ...(Number.isSafeInteger(history) && history >= 0 ? { history } : {}),
+          ...(memberSession === undefined ? {} : { memberSession }),
+        }
+    const windowKey = windowRequest === undefined ? '' : JSON.stringify(windowRequest)
+    // Expanding history keeps the cached snapshot; the board slices from it.
+    const cacheKey = `${scopeId}\u0000${latestPerSession ? 'latest' : 'window'}\u0000${memberSession ?? ''}`
     const [reloadKey, setReloadKey] = React.useState(0)
     const [state, setState] = React.useState({
-      loading: !lastSnapshot.has(scope),
+      loading: !lastSnapshot.has(cacheKey),
       connected: false,
-      snapshot: lastSnapshot.get(scope) ?? null,
+      snapshot: lastSnapshot.get(cacheKey) ?? null,
       error: null,
     })
 
@@ -49,31 +66,73 @@ export function createBoardHooks(React) {
       let retryTimer = null
       let retryAttempt = 0
 
-      // The mounted descriptor declares one business argument plus the signal,
-      // so the global board passes an explicit undefined scope. A Host whose
-      // descriptor predates the scope declares only the signal.
+      // A newer Host accepts the tree window; a Host with an older cached
+      // descriptor accepts only the Session (or neither). Every attempt keeps
+      // the two positional holes the current descriptor declares, so the wire
+      // args just omit the fields an older Host does not know. Any other
+      // validation error is returned unchanged.
+      const requestScopes = [[sessionId, windowRequest]]
+      if (windowRequest !== undefined) requestScopes.push([sessionId, undefined])
+      if (sessionId !== undefined) requestScopes.push([undefined, undefined])
+
       const readSnapshot = async () => {
-        const scoped = await remote.snapshot(sessionId, controller.signal)
-        if (scoped.ok || scope === '' || !scopeUnsupported(scoped.error)) return scoped
-        return remote.snapshot(controller.signal)
+        let lastError
+        for (const [scope, windowValue] of requestScopes) {
+          let result
+          try {
+            result = await remote.snapshot(scope, windowValue, controller.signal)
+          } catch (error) {
+            if (!argumentShapeError(error)) throw error
+            lastError = error
+            continue
+          }
+          if (result.ok) return result
+          if (!argumentShapeError(result.error)) return result
+          lastError = result.error
+        }
+        return { ok: false, error: lastError ?? new Error('Mega board snapshot failed') }
       }
+
       const openStream = () => {
-        const current = remote.watch(sessionId, controller.signal)
-        if (scope === '') return { iterate: current, dispose: () => current.dispose() }
-        let fallback = null
+        const opens = requestScopes.map(([scope, windowValue]) =>
+          () => remote.watch(scope, windowValue, controller.signal))
+        const handles = []
         return {
           iterate: (async function* () {
-            try {
-              yield * current
-            } catch (error) {
-              if (!scopeUnsupported(error)) throw error
-              fallback = remote.watch(controller.signal)
-              yield * fallback
+            let lastError
+            for (const open of opens) {
+              let handle
+              try {
+                handle = open()
+              } catch (error) {
+                if (!argumentShapeError(error)) throw error
+                lastError = error
+                continue
+              }
+              handles.push(handle)
+              let yielded = false
+              try {
+                for await (const snapshot of handle) {
+                  yielded = true
+                  yield snapshot
+                }
+                return
+              } catch (error) {
+                if (yielded || !argumentShapeError(error)) throw error
+                lastError = error
+                try { handle?.dispose?.() } catch {}
+                const index = handles.indexOf(handle)
+                if (index !== -1) handles.splice(index, 1)
+                continue
+              }
             }
+            throw lastError ?? new Error('Mega board watch ended before disposal')
           })(),
           dispose: () => {
-            current.dispose()
-            fallback?.dispose()
+            for (const handle of handles) {
+              try { handle?.dispose?.() } catch {}
+            }
+            handles.length = 0
           },
         }
       }
@@ -125,7 +184,7 @@ export function createBoardHooks(React) {
             const result = await readSnapshot()
             if (!active || ownsGeneration !== generation) return
             if (!result.ok) throw result.error
-            if (result.value.revision >= (lastSnapshot.get(scope)?.revision ?? -1)) lastSnapshot.set(scope, result.value)
+            if (result.value.revision >= (lastSnapshot.get(cacheKey)?.revision ?? -1)) lastSnapshot.set(cacheKey, result.value)
             update(previous => ({
               ...previous,
               loading: false,
@@ -144,8 +203,9 @@ export function createBoardHooks(React) {
           for await (const snapshot of stream.iterate) {
             if (!active || ownsGeneration !== generation) break
             retryAttempt = 0
-            if (snapshot.revision >= (lastSnapshot.get(scope)?.revision ?? -1)) lastSnapshot.set(scope, snapshot)
+            if (snapshot.revision >= (lastSnapshot.get(cacheKey)?.revision ?? -1)) lastSnapshot.set(cacheKey, snapshot)
             update(previous => ({
+              ...previous,
               loading: false,
               connected: true,
               error: null,
@@ -171,7 +231,7 @@ export function createBoardHooks(React) {
         retryTimer = null
         disposeStream()
       }
-    }, [remote, scope, reloadKey])
+    }, [remote, scopeId, windowKey, reloadKey])
 
     const reload = React.useCallback(() => setReloadKey(value => value + 1), [])
     return { ...state, reload }

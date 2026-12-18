@@ -146,6 +146,7 @@ export const styles = String.raw`
 .mega-tree-choice[data-active="true"] { border-color: var(--dsw-alias-brand-primary); background: var(--dsw-alias-bg-module-platform); }
 .mega-tree-choice-title { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
 .mega-tree-choice-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin-top: 7px; color: var(--dsw-alias-label-secondary); font-size: 12px; }
+.mega-history { flex: none; display: flex; justify-content: flex-start; padding-top: 8px; }
 
 /* Status vocabulary: one pill, one dot, one strip. */
 .mega-status {

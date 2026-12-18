@@ -1,3 +1,7 @@
+import { latestTreesPerSession, orderSessionTrees, sessionTreeWindow } from '../core/board-window.js'
+
+export { latestTreesPerSession, orderSessionTrees, sessionTreeWindow }
+
 export const TASK_STATUSES = Object.freeze([
   'pending',
   'ready',
@@ -69,9 +73,26 @@ export function taskForSession(tree, sessionId) {
 
 export function treesForSession(snapshot, sessionId) {
   if (typeof sessionId !== 'string' || sessionId.length === 0) return []
-  return (snapshot?.trees ?? []).filter(tree => treeContainsSession(tree, sessionId))
-    .sort((a, b) => Number(terminal.has(a.status)) - Number(terminal.has(b.status))
-      || (b.createdAt ?? 0) - (a.createdAt ?? 0) || String(b.id).localeCompare(String(a.id)))
+  return orderSessionTrees((snapshot?.trees ?? []).filter(tree => treeContainsSession(tree, sessionId)))
+}
+
+/** The Session board reveals three older Boss objectives per request. */
+export const HISTORY_PAGE = 3
+
+/** Expansion state belongs to one conversation/root pair and resets otherwise. */
+export function historyScopeKey(sessionId, rootSessionId) {
+  return `${sessionId ?? ''}\u0000${rootSessionId ?? ''}`
+}
+
+export function revealedHistoryCount(state, scope) {
+  return state?.scope === scope && Number.isSafeInteger(state.revealed) && state.revealed > 0
+    ? state.revealed
+    : 0
+}
+
+export function revealHistoryPage(state, scope, page = HISTORY_PAGE) {
+  const current = revealedHistoryCount(state, scope)
+  return { scope, revealed: current + (Number.isSafeInteger(page) && page > 0 ? page : HISTORY_PAGE) }
 }
 
 /**
