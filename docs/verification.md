@@ -468,15 +468,19 @@ Read-only measurements against the local persisted data (346 tasks, 39 roots, 17
 
 The same synthetic 200 roots × 8 tasks in one Session took about 9.5 s under the previous per-root grouping and takes 5.9 ms for the full legacy snapshot now; with the latest-only window it takes 0.34 ms.
 
-Installation: official `remove_bundle` then `install_bundle` returned `application: applied` with version 0.1.31 and no warnings; Host Config lists `include:mega` and the Client `conversation.view` Slot shows Chat `0`, Trajectory `10`, Mega `20` active. The running Host still had the Typert manifest cached from before this change; the browser pass therefore exercised the Client's older-wire fallback, not the Host window parameter. A DSH Host restart is required for the new Host-side windowing to take effect; the window path itself is covered by the unit and integration tests above.
+Installation: official `remove_bundle` then `install_bundle` returned `application: applied` with version 0.1.31 and no warnings; Host Config lists `include:mega` and the Client `conversation.view` Slot shows Chat `0`, Trajectory `10`, Mega `20` active. Immediately after installation the running Host still served its cached Typert manifest, so the first browser pass exercised the Client's older-wire fallback. After the user restarted DSH, a second read-only pass verified the live Host-side window from the page's WebSocket frames:
 
-Real GUI read-only pass (a fresh headless page opened with the `dsh web` launch token, read-only except selecting a Session/view and clicking the history button):
+- Session `session-af2953dd...`: the `megaBoard/watch` request carried `sessionId` and `window: { history: 0 }`; the first frame was 451,145 bytes and the board showed one tree with `查看历史任务 (13)` — `treeCount` (14) arrived although only one tree was sent. Clicking once sent `window: { history: 3 }` and received a 1,719,572-byte frame; the board showed four trees with `(10)`. Switching 对话 → Mega sent a fresh `window: { history: 0 }` watch and returned to one tree with `(13)`. The equivalent full-session snapshot is 8.24 MB.
+- Global board: the request carried `window: { latestPerSession: true }`, received a 4,179,794-byte frame, showed two Boss cards (one per unarchived Session) and no history button.
+- Live connection throughout; the Console had one DSH-core `/api/changes.summary` 404 and no Mega error or warning.
+
+The first browser pass (before the Host restart, using the Client fallback):
 
 - Global board: 2 Boss cards for the 2 of 17 tree-owning Sessions that were not archived, in newest-first order, with no history button; live connection, zero console errors/warnings.
 - Session `session-af2953dd...` (14 roots, 144 tasks): the Mega view showed only the latest tree and `查看历史任务 (13)`. Two clicks showed 4 trees with `(10)`, then 7 trees with `(7)`. Switching to 对话 and back showed one tree and `(13)` again, live throughout.
-- Light and dark system themes were both checked with screenshots under `artifacts/board-window-2026-12-18/` (not committed).
+- Light and dark system themes were both checked with screenshots under `artifacts/board-window-2026-12-18/` (not committed); the post-restart pass added `session-after-host-restart.png` in the same directory.
 
-Not verified: the user's own already-open tabs; the Host-side windowed path in the running Host until it restarts.
+Not verified: the user's own already-open tabs.
 
 ## Not executed
 
